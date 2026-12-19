@@ -48,6 +48,9 @@ its frame rate, clips, tracks and controller references. The editor rejects the 
 if the converted timing requires fractional project frames. One undo removes the image
 and restores the previous timeline and clips.
 
+Switching projects while an Aseprite or image sequence import is pending discards
+the result. Reopening the same file also starts a new editing session.
+
 ## Runtime contract
 
 Controllers drive the authored node and its descendants; a descendant with its own controller

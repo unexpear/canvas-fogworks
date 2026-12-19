@@ -17,6 +17,10 @@ or a completed F1 clean-machine release gate. The initial slice retained schema 
 
 ## Export from the editor
 
+[Logic](BEHAVIOR-GRAPHS.md#build-your-first-graph) writes ordinary behavior graphs
+that run in the exported 3D game. Node positions and test runs stay in the editor.
+Check input, collisions and spawned actors in Play before exporting.
+
 Save the project, open the export drawer, and choose **Export offline 3D game (HTML)…**.
 Choose a folder without an existing `game-3d.html`. The exporter refuses an existing file;
 it does not replace an earlier export. Open the resulting HTML in a modern Chromium browser.

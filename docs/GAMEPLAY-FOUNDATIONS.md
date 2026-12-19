@@ -17,6 +17,12 @@ change existing entity values. Older readers reject new schema files instead of 
 
 ## Author and try it
 
+In 2D, hiding or despawning a group also removes its descendants from active play.
+Its platforms stop supporting bodies and its sensors stop triggering rules. Hidden
+templates remain available for spawning. During a slow frame, simulation stops at
+a result, level transition or debugger pause. The 3D player emits the last step’s
+sound cues once and drops unused catch-up time when stopped.
+
 The existing Entity gameplay panel now exposes:
 
 - **interact** events: press F near the nearest eligible target in editor Play or either player.

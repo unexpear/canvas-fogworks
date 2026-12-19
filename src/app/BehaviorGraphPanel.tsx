@@ -9,7 +9,8 @@ import {GameplayVariable,gameplaySourceType} from "../core/document/GameplayData
 import {GameplaySourceEditor} from "./GameplaySourceEditor";
 import {behaviorDataBindingsError} from "../core/document/BehaviorDataBindings";
 import {BehaviorFunction} from "../core/document/BehaviorFunctions";
-import {FunctionCallEditor,defaultFunctionCall} from "./FunctionCallEditor";
+import {FunctionCallEditor} from "./FunctionCallEditor";
+import { addLogicNode, logicCatalog, logicTitle, logicVersion, removeLogicNode } from "./LogicModel";
 export interface BehaviorAssetProps { functions?:readonly BehaviorFunction[]; variables?:readonly GameplayVariable[]; assets?:readonly BehaviorAsset[]; onAssetsChange?:(assets:BehaviorAsset[],binding?:Entity)=>void; }
 function caption(node: BehaviorNode): string {
     if (node.kind === "event") return `On ${node.event} (${node.other})`;
@@ -29,9 +30,7 @@ export function BehaviorGraphPanel({entity,onChange,assets=[],onAssetsChange,var
     const graph = asset?.graph ?? entity.behavior;
     const assetPicker=onAssetsChange && <label>Reusable graph <select aria-label="Reusable behavior graph" value={entity.behaviorAssetId??""} onChange={e=>{const {behavior,behaviorAssetId,...rest}=entity;onChange(e.target.value?{...rest,behaviorAssetId:e.target.value}:{...rest,behavior:graph});}}><option value="">Local graph</option>{assets.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select></label>;
     const save = (next: BehaviorGraph) => {
-        if(next.nodes.some(n=>(n.kind==="event"&&isLifecycleEvent(n.event))||n.kind==="emit"))next={...next,version:3};
-        if(next.nodes.some(n=>n.kind==="assign"||n.kind==="compare")||graph?.version===4)next={...next,version:4};
-        if(next.nodes.some(n=>n.kind==="call")||graph?.version===5)next={...next,version:5};
+        next = {...next,version:logicVersion(next)};
         const error = behaviorGraphError(next)??behaviorDataBindingsError(next,variables,[],functions); setError(error ?? "");
         if (!error) { if(asset && onAssetsChange)onAssetsChange(assets.map(a=>a.id===asset.id?{...a,graph:next}:a)); else {const {behaviorAssetId,...rest}=entity;onChange({...rest,behavior:next});} }
     };
@@ -42,32 +41,13 @@ export function BehaviorGraphPanel({entity,onChange,assets=[],onAssetsChange,var
     </fieldset>;
     const node = graph.nodes.find(n=>n.id===selected) ?? graph.nodes[0];
     const replace = (next: BehaviorNode) => save({...graph,nodes:graph.nodes.map(n=>n.id===next.id?next:n)});
-    const add = (kind: BehaviorNode["kind"]) => {
-        let index=1; while(graph.nodes.some(n=>n.id===`${kind}${index}`))index++;
-        const id=`${kind}${index}`;
-        if(kind==="call"){
-            const next=functions.map(f=>defaultFunctionCall(id,f,variables)).find(c=>c!==null);
-            if(next){save({...graph,version:5,nodes:[...graph.nodes,next]});setSelected(id);}return;
-        }
-        const next:BehaviorNode = kind === "event" ? {id,kind,event:"enter",other:"player",next:null}
-            : kind === "branch" ? {id,kind,condition:{kind:"player"},onTrue:null,onFalse:null}
-            : kind === "assign" ? {id,kind,scope:variables[0]?.scope??"entity",variable:variables[0]?.id??"health",operation:"set",value:{kind:"literal",value:variables[0]?.initial??0},next:null}
-            : kind === "compare" ? {id,kind,left:{kind:"literal",value:0},right:{kind:"literal",value:0},operator:"equal",onTrue:null,onFalse:null}
-            : kind === "emit" ? {id,kind,name:"signal",target:"self",next:null}
-            : kind === "delay" ? {id,kind,seconds:1,next:null}
-            : kind === "repeat" ? {id,kind,count:3,body:null,next:null}
-            : {id,kind,target:"self",action:{kind:"checkpoint"},next:null};
-        save({...graph,version:(kind==="delay"||kind==="repeat")&&graph.version===1?2:graph.version,nodes:[...graph.nodes,next]});setSelected(id);
-    };
-    const linkControl = (label:string,value:string|null,change:(id:string|null)=>void) => <label>{label} <select aria-label={label} value={value??""} onChange={e=>change(e.target.value||null)}>
-        <option value="">End</option>{graph.nodes.filter(n=>n.kind!=="event"&&n.id!==node?.id).map(n=><option key={n.id} value={n.id}>{n.id}: {caption(n)}</option>)}
-    </select></label>;
+    const library = logicCatalog(variables,functions);
+    const quickAdd = ["event-enter","branch","action-checkpoint","delay","repeat","emit","assign","compare","call"]
+        .map(id=>library.find(item=>item.id===id)!);
     const remove = () => {
-        const clear = (id:string|null) => id===node.id?null:id;
-        save({...graph,nodes:graph.nodes.filter(n=>n.id!==node.id).map(n=>(n.kind==="branch"||n.kind==="compare")
-            ? {...n,onTrue:clear(n.onTrue),onFalse:clear(n.onFalse)} : n.kind==="repeat" ? {...n,body:clear(n.body),next:clear(n.next)} : {...n,next:clear(n.next)})});setSelected("");
+        save(removeLogicNode(graph,node.id));
+        setSelected("");
     };
-    const setAction = (action:BehaviorAction) => { if(node?.kind==="action")replace({...node,action}); };
     const indexes = new Map(graph.nodes.map((n,i)=>[n.id,i]));
     return <fieldset className="fogworks-behavior-panel" style={{marginTop:8,padding:6,minWidth:0}}><legend>Behavior graph</legend>
         <style>{`.fogworks-behavior-panel label{display:block}.fogworks-behavior-panel select,.fogworks-behavior-panel input,.fogworks-behavior-panel button{max-width:100%;margin:3px 0}.fogworks-behavior-panel fieldset{min-width:0}`}</style>
@@ -91,8 +71,43 @@ export function BehaviorGraphPanel({entity,onChange,assets=[],onAssetsChange,var
             </svg>
         </div>
         <p>Green branch link: true. Orange: false. Select a node to edit its connections.</p>
-        {(["event","branch","action","delay","repeat","emit","assign","compare","call"] as const).map(kind=><button key={kind} disabled={(kind==="call"&&!functions.some(f=>defaultFunctionCall("call",f,variables)))||(kind==="assign"&&!variables.length)||graph.nodes.length>=64||(kind==="event"&&graph.nodes.filter(n=>n.kind==="event").length>=16)} onClick={()=>add(kind)}>Add {kind} node</button>)}
+        {quickAdd.map(item=><button key={item.id} title={item.disabled}
+            disabled={!!item.disabled || graph.nodes.length>=64 || (item.kind==="event" && graph.nodes.filter(n=>n.kind==="event").length>=16)}
+            onClick={()=>{const next=addLogicNode(graph,item);save(next.graph);setSelected(next.id);}}>Add {item.kind} node</button>)}
         {node && <fieldset><legend>{node.id}</legend>
+            <BehaviorNodeFields {...{graph,node,functions,variables,replace}} />
+            <button onClick={remove}>Remove selected behavior node</button>
+        </fieldset>}
+        <p>Unconnected nodes stay available for editing. Graphs run after existing rules; cycles are refused. Scores earlier in a graph are visible to its later branches.</p>
+        {error && <p role="alert">{error}</p>}
+    </fieldset>;
+}
+
+/** Shared inspector for the compact panel and the full visual scripting canvas. */
+export function BehaviorNodeFields({ graph, node, replace, functions, variables, objects }: {
+    graph: BehaviorGraph;
+    node: BehaviorNode;
+    replace: (next: BehaviorNode) => void;
+    functions: readonly BehaviorFunction[];
+    variables: readonly GameplayVariable[];
+    objects?: ReadonlyMap<string, string>;
+}) {
+    const destinations = graph.nodes.filter(n=>n.kind!=="event" && n.id!==node.id);
+    const linkControl = (label:string,value:string|null,change:(id:string|null)=>void) => {
+        const name = label.replace("Behavior ", "");
+        return <label>{name.charAt(0).toUpperCase()+name.slice(1)}
+            <select aria-label={label} value={value??""} onChange={e=>change(e.target.value||null)}>
+                <option value="">End</option>
+                {destinations.map(n=>{
+                    const title = logicTitle(n);
+                    const repeated = destinations.some(other=>other.id!==n.id && logicTitle(other)===title);
+                    return <option key={n.id} value={n.id}>{repeated ? title+" · "+n.id : title}</option>;
+                })}
+            </select>
+        </label>;
+    };
+    const setAction = (action:BehaviorAction) => { if(node?.kind==="action")replace({...node,action}); };
+    return <>
             {node.kind==="call"&&<><FunctionCallEditor value={node} functions={functions} variables={variables} onChange={replace}/>{linkControl("Behavior next",node.next,next=>replace({...node,next}))}</>}
             {node.kind==="event" && <>
                 <label>Event <select aria-label="Behavior event" value={node.event} onChange={e=>replace({...node,event:e.target.value as BehaviorEventKind,name:e.target.value==="custom"?"signal":undefined,range:undefined,...(e.target.value==="start"||isLifecycleEvent(e.target.value)?{other:"any" as const}:{})})}>
@@ -104,33 +119,34 @@ export function BehaviorGraphPanel({entity,onChange,assets=[],onAssetsChange,var
                 {linkControl("Behavior next",node.next,next=>replace({...node,next}))}
             </>}
             {node.kind==="branch" && <>
-                <select aria-label="Behavior condition" value={node.condition.kind} onChange={e=>replace({...node,condition:e.target.value==="player"?{kind:"player"}:{kind:"counter",key:"uses",atLeast:3}})}><option value="player">Other actor is Player</option><option value="counter">Counter at least</option></select>
+                <label>Condition <select aria-label="Behavior condition" value={node.condition.kind} onChange={e=>replace({...node,condition:e.target.value==="player"?{kind:"player"}:{kind:"counter",key:"uses",atLeast:3}})}><option value="player">Other actor is Player</option><option value="counter">Counter at least</option></select></label>
                 {node.condition.kind==="counter" && <>
-                    <input aria-label="Behavior counter key" value={node.condition.key} onChange={e=>replace({...node,condition:{...node.condition,kind:"counter",key:e.target.value,atLeast:node.condition.kind==="counter"?node.condition.atLeast:0}})}/>
-                    <input aria-label="Behavior counter threshold" type="number" min="0" max="1000000000" step="1" value={node.condition.atLeast} onChange={e=>replace({...node,condition:{kind:"counter",key:node.condition.kind==="counter"?node.condition.key:"uses",atLeast:Number(e.target.value)}})}/>
+                    <label>Counter <input aria-label="Behavior counter key" value={node.condition.key} onChange={e=>replace({...node,condition:{...node.condition,kind:"counter",key:e.target.value,atLeast:node.condition.kind==="counter"?node.condition.atLeast:0}})}/></label>
+                    <label>Threshold <input aria-label="Behavior counter threshold" type="number" min="0" max="1000000000" step="1" value={node.condition.atLeast} onChange={e=>replace({...node,condition:{kind:"counter",key:node.condition.kind==="counter"?node.condition.key:"uses",atLeast:Number(e.target.value)}})}/></label>
                 </>}
                 {linkControl("Behavior true",node.onTrue,onTrue=>replace({...node,onTrue}))}
                 {linkControl("Behavior false",node.onFalse,onFalse=>replace({...node,onFalse}))}
             </>}
             {node.kind==="action" && <>
-                <select aria-label="Behavior action" value={node.action.kind} onChange={e=>{const kind=e.target.value as BehaviorAction["kind"];setAction(kind==="score"?{kind,key:"uses"}:kind==="spawn"?{kind,templateId:"template"}:kind==="velocity"?{kind,x:0,y:0}:{kind});}}>
+                <label>Action <select aria-label="Behavior action" value={node.action.kind} onChange={e=>{const kind=e.target.value as BehaviorAction["kind"];setAction(kind==="score"?{kind,key:"uses"}:kind==="spawn"?{kind,templateId:"template"}:kind==="velocity"?{kind,x:0,y:0}:{kind});}}>
                     {["checkpoint","score","spawn","despawn","velocity","win","lose"].map(v=><option key={v}>{v}</option>)}
-                </select>
-                <select aria-label="Behavior target" value={node.target} onChange={e=>replace({...node,target:e.target.value as "self"|"other"})}><option>self</option><option>other</option></select>
-                {node.action.kind==="score" && <input aria-label="Behavior score key" value={node.action.key} onChange={e=>setAction({kind:"score",key:e.target.value})}/>}
-                {node.action.kind==="spawn" && <input aria-label="Behavior template ID" value={node.action.templateId} onChange={e=>setAction({kind:"spawn",templateId:e.target.value})}/>}
-                {node.action.kind==="velocity" && (["x","y"] as const).map(axis=><input key={axis} aria-label={`Behavior velocity ${axis}`} type="number" value={node.action.kind==="velocity"?node.action[axis]:0}
-                    onChange={e=>{if(node.action.kind==="velocity")setAction({...node.action,[axis]:Number(e.target.value)});}}/>)}
+                </select></label>
+                <label>Target <select aria-label="Behavior target" value={node.target} onChange={e=>replace({...node,target:e.target.value as "self"|"other"})}><option>self</option><option>other</option></select></label>
+                {node.action.kind==="score" && <label>Counter <input aria-label="Behavior score key" value={node.action.key} onChange={e=>setAction({kind:"score",key:e.target.value})}/></label>}
+                {node.action.kind==="spawn" && <label>Spawn template
+                    {objects ? <select aria-label="Behavior template ID" value={node.action.templateId} onChange={e=>setAction({kind:"spawn",templateId:e.target.value})}>
+                        {!objects.has(node.action.templateId) && <option value={node.action.templateId}>Choose a template…</option>}
+                        {[...objects].map(([id,label])=><option key={id} value={id}>{label}</option>)}
+                    </select> : <input aria-label="Behavior template ID" value={node.action.templateId} onChange={e=>setAction({kind:"spawn",templateId:e.target.value})}/>}
+                </label>}
+                {node.action.kind==="velocity" && (["x","y"] as const).map(axis=><label key={axis}>Velocity {axis.toUpperCase()} <input aria-label={`Behavior velocity ${axis}`} type="number" value={node.action.kind==="velocity"?node.action[axis]:0}
+                    onChange={e=>{if(node.action.kind==="velocity")setAction({...node.action,[axis]:Number(e.target.value)});}}/></label>)}
                 {linkControl("Behavior next",node.next,next=>replace({...node,next}))}
             </>}
-            {node.kind==="assign" && <><select aria-label="Assignment variable" value={node.scope+":"+node.variable} onChange={e=>{const v=variables.find(v=>v.scope+":"+v.id===e.target.value);if(v)replace({...node,scope:v.scope,variable:v.id,operation:"set",value:{kind:"literal",value:v.initial}});}}>{variables.map(v=><option key={v.scope+":"+v.id} value={v.scope+":"+v.id}>{v.scope}.{v.id}</option>)}</select><select aria-label="Assignment operation" value={node.operation} onChange={e=>replace({...node,operation:e.target.value as typeof node.operation})}>{["set","add","subtract","multiply","divide"].map(v=><option key={v} disabled={v!=="set"&&variables.find(d=>d.id===node.variable&&d.scope===node.scope)?.type!=="number"}>{v}</option>)}</select><GameplaySourceEditor label="Assignment" value={node.value} variables={variables} type={variables.find(v=>v.id===node.variable&&v.scope===node.scope)?.type} onChange={value=>replace({...node,value})}/>{linkControl("Behavior next",node.next,next=>replace({...node,next}))}</>}
-            {node.kind==="compare" && <><GameplaySourceEditor label="Left operand" value={node.left} variables={variables} onChange={left=>{const type=gameplaySourceType(left,variables),same=type===gameplaySourceType(node.right,variables);replace({...node,left,right:same?node.right:{kind:"literal",value:type==="number"?0:type==="boolean"?false:""},operator:type==="number"?node.operator:"equal"});}}/><GameplaySourceEditor label="Right operand" value={node.right} variables={variables} type={gameplaySourceType(node.left,variables)} onChange={right=>replace({...node,right})}/><select aria-label="Comparison operator" value={node.operator} onChange={e=>replace({...node,operator:e.target.value as typeof node.operator})}>{["equal","notEqual","less","lessEqual","greater","greaterEqual"].map(v=><option key={v}>{v}</option>)}</select>{linkControl("Behavior true",node.onTrue,onTrue=>replace({...node,onTrue}))}{linkControl("Behavior false",node.onFalse,onFalse=>replace({...node,onFalse}))}</>}
-            {node.kind==="emit" && <><label>Send event <input aria-label="Behavior send name" value={node.name} onChange={e=>replace({...node,name:e.target.value})}/></label><select aria-label="Behavior send target" value={node.target} onChange={e=>replace({...node,target:e.target.value as "self"|"other"})}><option>self</option><option>other</option></select>{linkControl("Behavior next",node.next,next=>replace({...node,next}))}</>}
+            {node.kind==="assign" && <><label>Variable <select aria-label="Assignment variable" value={node.scope+":"+node.variable} onChange={e=>{const v=variables.find(v=>v.scope+":"+v.id===e.target.value);if(v)replace({...node,scope:v.scope,variable:v.id,operation:"set",value:{kind:"literal",value:v.initial}});}}>{variables.map(v=><option key={v.scope+":"+v.id} value={v.scope+":"+v.id}>{v.scope}.{v.id}</option>)}</select></label><label>Operation <select aria-label="Assignment operation" value={node.operation} onChange={e=>replace({...node,operation:e.target.value as typeof node.operation})}>{["set","add","subtract","multiply","divide"].map(v=><option key={v} disabled={v!=="set"&&variables.find(d=>d.id===node.variable&&d.scope===node.scope)?.type!=="number"}>{v}</option>)}</select></label><GameplaySourceEditor label="Assignment" value={node.value} variables={variables} type={variables.find(v=>v.id===node.variable&&v.scope===node.scope)?.type} onChange={value=>replace({...node,value})}/>{linkControl("Behavior next",node.next,next=>replace({...node,next}))}</>}
+            {node.kind==="compare" && <><GameplaySourceEditor label="Left operand" value={node.left} variables={variables} onChange={left=>{const type=gameplaySourceType(left,variables),same=type===gameplaySourceType(node.right,variables);replace({...node,left,right:same?node.right:{kind:"literal",value:type==="number"?0:type==="boolean"?false:""},operator:type==="number"?node.operator:"equal"});}}/><GameplaySourceEditor label="Right operand" value={node.right} variables={variables} type={gameplaySourceType(node.left,variables)} onChange={right=>replace({...node,right})}/><label>Operator <select aria-label="Comparison operator" value={node.operator} onChange={e=>replace({...node,operator:e.target.value as typeof node.operator})}>{["equal","notEqual","less","lessEqual","greater","greaterEqual"].map(v=><option key={v}>{v}</option>)}</select></label>{linkControl("Behavior true",node.onTrue,onTrue=>replace({...node,onTrue}))}{linkControl("Behavior false",node.onFalse,onFalse=>replace({...node,onFalse}))}</>}
+            {node.kind==="emit" && <><label>Send event <input aria-label="Behavior send name" value={node.name} onChange={e=>replace({...node,name:e.target.value})}/></label><label>Send to <select aria-label="Behavior send target" value={node.target} onChange={e=>replace({...node,target:e.target.value as "self"|"other"})}><option>self</option><option>other</option></select></label>{linkControl("Behavior next",node.next,next=>replace({...node,next}))}</>}
             {node.kind==="delay" && <><label>Delay seconds <input aria-label="Behavior delay seconds" type="number" min={1/60} max={3600} step="any" value={node.seconds} onChange={e=>replace({...node,seconds:Number(e.target.value)})}/></label>{linkControl("Behavior next",node.next,next=>replace({...node,next}))}</>}
             {node.kind==="repeat" && <><label>Repeat count <input aria-label="Behavior repeat count" type="number" min={1} max={100} value={node.count} onChange={e=>replace({...node,count:Number(e.target.value)})}/></label>{linkControl("Behavior body",node.body,body=>replace({...node,body}))}{linkControl("Behavior next",node.next,next=>replace({...node,next}))}<p>Body ends return to this repeat. Next runs after all iterations.</p></>}
-            <button onClick={remove}>Remove selected behavior node</button>
-        </fieldset>}
-        <p>Unconnected nodes stay available for editing. Graphs run after existing rules; cycles are refused. Scores earlier in a graph are visible to its later branches.</p>
-        {error && <p role="alert">{error}</p>}
-    </fieldset>;
+    </>;
 }

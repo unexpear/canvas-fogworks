@@ -99,6 +99,8 @@ export class PenTool implements Tool {
         this.dragging = false;
     }
 
+    deactivate(): void { this.cancel(); }
+
     onKeyDown(e: KeyboardEvent): void {
         if (e.key === "Enter") { this.commit(false); return; }
         // ONLY A STROKE IN PROGRESS CLAIMS THE PRESS. `cancel` is harmless with no points, but

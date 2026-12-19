@@ -197,15 +197,21 @@ export class PixelSelectTool implements Tool {
         }
     }
 
+    deactivate(): void {
+        const s = this.session;
+        if (s) {
+            this.session = null;
+            this.write(s.nodeId, s.base);
+        }
+    }
+
     onKeyDown(e: KeyboardEvent): void {
         // ESCAPE CANCELS THE DRAG IF THERE IS ONE and clears the selection otherwise. Two meanings
         // for one key, and they cannot be confused: mid-drag it puts the base mask back, so the
         // author gets the selection they had before the gesture rather than none at all.
         if (e.key !== "Escape") return;
-        const s = this.session;
-        if (s) {
-            this.session = null;
-            this.write(s.nodeId, s.base);
+        if (this.session) {
+            this.deactivate();
             e.preventDefault();               // claimed: Escape cancels rather than deselecting
             return;
         }

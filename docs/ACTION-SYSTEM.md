@@ -292,29 +292,23 @@ full document without replaying actions.
   `revertToOriginal()`, which commits as a normal revision (so the revert is itself
   undoable). `hasTruncatedHistory()` tells the UI when to offer it.
 
-- **Coalescing — opt-in by the CALLER, not inferred from the action type.**
-  `dispatchAction(action, { coalesce: true })` lets consecutive edits with the *same
-  coalesce key* within `COALESCE_WINDOW_MS = 400` replace the previous revision instead of
-  appending, so a slider drag or a run of keystrokes is **one** undo step. The key is
-  `actionId:nodeId` for a single-node action, or — for a `TransactionAction`, which has no
-  single node — `TransactionAction:<name>`, so a continuous *multi-node* gesture (group
-  rotate emits one geometry+transform transaction per frame, named gesture-specifically as
-  `rotate-group:<sorted ids>`) also collapses to one undo. Only continuous UI opts in; every
-  other dispatch — including the discrete `move-nodes`/`delete-nodes` transactions — defaults
-  to a separate revision.
+- **Grouping changes into one undo step.** A discrete edit gets its own revision.
+  During a brush stroke or a live handle drag, create one fresh `Symbol()` on press and
+  pass it as `{ coalesce: gesture }` on every sample. This also works when the first
+  sample changes nothing. A pause leaves the gesture intact. A new press starts a
+  separate step even at the same location and time. The symbol stays in memory.
+  Text fields and sliders use `{ coalesce: true }` for gaps of 0–400 ms between edits.
+  Timed edits cannot merge into a pointer gesture.
 
-  > CANCELLING a live-committed gesture does NOT rely on the coalesce window. The tool captures a
-  > checkpoint (`getHistoryCheckpoint` = the current revision id) at grab; Escape calls
-  > `rollbackToCheckpoint`, which **discards** every revision committed since (no undo AND no redo
-  > trace) and restores that document. This is what makes a rotate cancel reliable regardless of a
-  > mid-drag pause, and makes a grab-then-Escape with no drag a true no-op instead of a phantom
-  > revision. (Unlike undo, which steps the cursor back but leaves the revisions redoable.)
+  Both modes require consecutive edits at the current history head with the same
+  `actionId:nodeId` or transaction name. For example, a group rotation uses
+  `rotate-group:<sorted ids>`. Navigating history breaks the run.
 
-  > This used to be an allow-list of action classes, which was wrong:
-  > `UpdateNodeGeometryAction` has two producers — the inspector (continuous) *and* a
-  > drag committing on mouse-up (discrete) — so the class cannot tell you the input
-  > cadence, and two deliberate drags silently collapsed into one undo step. Only the
-  > call site knows.
+- **Cancelling live edits.** `cancelGesture(gesture)` removes the current gesture
+  and restores the preceding snapshot if retained. It returns false after history
+  navigation, an unrelated edit or a grab with no changes. Escape on an idle handle
+  therefore preserves redo. Use `rollbackToCheckpoint(id)` only when the intent is
+  to discard **all** revisions after an explicitly chosen checkpoint.
 - `undo()/redo()`: move the cursor and return `hydrateDocument(snapshot)`.
 
 **Critical invariant — hydrate deep-clones.** `hydrateDocument` parses the stored

@@ -169,7 +169,7 @@ function coalesceKey(payload: ActionPayload): string | null {
     // one atomic step) then collapses into a single undo step — the multi-node analogue of a slider
     // drag's `Action:nodeId` key. The name is made gesture-specific by the caller (the sorted root
     // ids), so two different groups don't merge. Only ever consulted when the caller opts in
-    // (coalesce:true); the discrete transactions (move-nodes, delete-nodes) don't, so they're unchanged.
+    // to grouping. Discrete transactions keep their own revisions.
     if (payload.actionId === "TransactionAction") {
         const name = p ? p.name : undefined;
         return typeof name === "string" && name.length > 0 ? `TransactionAction:${name}` : null;
@@ -201,6 +201,8 @@ export class HistoryManager {
      * silently rewriting a revision the user just navigated to.
      */
     private lastCommittedId: string | null = null;
+    // Only the current head can accept more samples. A gesture never enters stored JSON.
+    private lastGesture: symbol | undefined;
 
     constructor(initialDoc: ReadonlyDocument, limits?: HistoryLimits) {
         this.limits = limits ?? DEFAULT_HISTORY_LIMITS;
@@ -214,35 +216,28 @@ export class HistoryManager {
     }
 
     /**
-     * @param allowCoalesce Opt-in from the dispatch call site: true only for
-     *   continuous UI (a slider drag, typing in a field) where one gesture emits
-     *   many actions. Discrete gestures must leave it false.
+     * A symbol groups samples of a single press and release. Boolean true retains
+     * timed grouping for controls without explicit boundaries, such as text fields.
      */
     public commitRevision(
         actionPayload: ActionPayload,
         documentState: ReadonlyDocument,
-        allowCoalesce = false
+        allowCoalesce: boolean | symbol = false
     ): void {
         // Encoding may throw (for example, a circular payload). Keep the redo branch
         // intact until all fallible preparation has succeeded.
         const now = Date.now();
         const revision = encodeRevision(documentState, actionPayload, now);
 
-        // Collapse a rapid run of edits to the same node property into a single
-        // undo step. Index 0 is the INITIAL revision and is never merged into.
         const previous = this.revisions[this.currentIndex];
-        const key = allowCoalesce ? revision.mergeKey : null;
-        if (
-            key !== null &&
-            this.currentIndex > 0 &&
-            previous !== undefined &&
-            previous.mergeKey === key &&
-            previous.id === this.lastCommittedId &&
-            // Bounded at BOTH ends: a backwards clock step would otherwise make
-            // `now - previous.timestamp` negative and coalesce unrelated edits.
-            now - previous.timestamp >= 0 &&
-            now - previous.timestamp <= COALESCE_WINDOW_MS
-        ) {
+        const gesture = typeof allowCoalesce === "symbol" ? allowCoalesce : undefined;
+        const elapsed = now - previous.timestamp;
+        const sameRun = gesture !== undefined
+            ? this.lastGesture === gesture
+            : allowCoalesce === true && this.lastGesture === undefined
+                && elapsed >= 0 && elapsed <= COALESCE_WINDOW_MS;
+        if (sameRun && this.currentIndex > 0 && previous.id === this.lastCommittedId
+            && revision.mergeKey !== null && previous.mergeKey === revision.mergeKey) {
             this.revisions[this.currentIndex] = revision;
         } else {
             this.revisions.length = this.currentIndex + 1;
@@ -253,6 +248,7 @@ export class HistoryManager {
 
         this.currentIndex = this.revisions.length - 1;
         this.lastCommittedId = revision.id;
+        this.lastGesture = gesture;
     }
 
     public undo(): ProjectDocument | null {
@@ -319,9 +315,7 @@ export class HistoryManager {
     /**
      * Hard-cancel: discard EVERY revision committed after `revisionId` and return that revision's
      * document. Unlike undo (which leaves the discarded revisions redoable), this erases them
-     * entirely — the way a live-committed gesture (rotate) is cancelled so it leaves no undo AND no
-     * redo trace, regardless of how the coalesce window split its frames. Returns null when the id is
-     * not in the retained history (e.g. trimmed under memory pressure), so the caller can fall back.
+     * entirely. Returns null if trimming discarded the requested revision.
      * `lastCommittedId` is cleared (like undo) so a later coalesced edit never merges into the head.
      */
     public rollbackTo(revisionId: string): ProjectDocument | null {
@@ -331,6 +325,13 @@ export class HistoryManager {
         this.currentIndex = index;
         this.lastCommittedId = null;
         return hydrateDocument(this.revisions[index].document);
+    }
+
+    /** Only the last uninterrupted gesture can be cancelled. An idle grab leaves redo intact. */
+    public getGestureCheckpoint(gesture: symbol): string | null {
+        if (typeof gesture !== "symbol" || this.currentIndex === 0 || this.lastGesture !== gesture
+            || this.revisions[this.currentIndex].id !== this.lastCommittedId) return null;
+        return this.revisions[this.currentIndex - 1].id;
     }
 
     public canUndo(): boolean {

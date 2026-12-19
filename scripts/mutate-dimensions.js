@@ -822,17 +822,17 @@ const MUTANTS = [
       to: "const corner = this.cellUnder(e, canvasRect, nodeId, false);",
       note: "the far corner is asked for strictly, so a drag off the map freezes in BOTH axes and the last column cannot be filled" },
     { id: "RC3", file: "src/editor/tools/TileTool.ts",
-      from: "if (rect && rect.dispatched && rect.netZero) {",
-      to: "if (rect && rect.dispatched && !rect.netZero) {",
+      from: "if (rect?.netZero && this.dispatcher.cancelGesture(rect.gesture))",
+      to: "if (rect && !rect.netZero && this.dispatcher.cancelGesture(rect.gesture))",
       note: "the release throws away a rectangle that painted something and keeps the undo step of one that painted nothing" },
     { id: "RC4", file: "src/editor/tools/TileTool.ts",
-      from: "new SetTilemapAction(doc, nodeId, next), { coalesce: rect.dispatched }",
+      from: "new SetTilemapAction(doc, nodeId, next), { coalesce: rect.gesture }",
       to: "new SetTilemapAction(doc, nodeId, next), { coalesce: false }",
       note: "every frame of the drag is its own undo step — undoing one rectangle takes as many presses as the pointer had samples" },
     { id: "RC5", file: "src/editor/tools/TileTool.ts",
-      from: "        if (!result.success) return;\n        rect.dispatched = true;",
-      to: "        rect.dispatched = true;\n        if (!result.success) return;",
-      note: "a REFUSED first frame still opens the step, so the rectangle coalesces into whatever the author did before it" },
+      from: 'gesture: Symbol("tile rectangle")',
+      to: 'gesture: Symbol.for("tile rectangle")',
+      note: "two separate rectangles on one layer share a gesture and undo together, even after a no-op press" },
     // ESCAPE'S ROUTING (2026-08-10). Found live, after the rectangle's own Escape test passed in
     // jest and did nothing in the app: `deselect` stands aside only when NOTHING is selected, and a
     // cancellable gesture always has a selection, so the shortcut consumed every press and no tool

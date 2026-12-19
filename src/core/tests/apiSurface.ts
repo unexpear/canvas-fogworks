@@ -511,6 +511,9 @@ export function __apiSurfacePin(): void {
 
     // --- Dispatcher & history ----------------------------------------------
     expectType<MutationResult>(dispatcher.dispatchAction(actions[0], { coalesce: true }));
+    const gesture = Symbol("drag");
+    expectType<MutationResult>(dispatcher.dispatchAction(actions[0], { coalesce: gesture }));
+    expectType<boolean>(dispatcher.cancelGesture(gesture));
     expectType<() => void>(dispatcher.onChange(() => { }));
     expectType<ProjectDocument | null>(dispatcher.undo());
     expectType<ProjectDocument | null>(dispatcher.redo());
@@ -526,6 +529,8 @@ export function __apiSurfacePin(): void {
     const history = new HistoryManager(doc, DEFAULT_HISTORY_LIMITS);
     expectType<HistoryLimits>(DEFAULT_HISTORY_LIMITS);
     expectType<void>(history.commitRevision({ actionId: "x", payload: null, timestamp: 0 }, doc, false));
+    expectType<void>(history.commitRevision({ actionId: "x", payload: null, timestamp: 0 }, doc, gesture));
+    expectType<string | null>(history.getGestureCheckpoint(gesture));
     expectType<ProjectDocument>(history.getOriginal());
     expectType<boolean>(history.hasTruncatedHistory());
     expectType<number>(history.getRevisionCount());

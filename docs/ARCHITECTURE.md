@@ -90,15 +90,17 @@ Everything in the engine — now and in every future milestone — rests on thes
   previews) — never document state.
 - **Dispatcher** enforces the lifecycle and is the sole mutator.
 - **Document** is passive data.
-- **HistoryManager** stores snapshots and serves undo/redo (plus `rollbackTo(checkpoint)` — a hard
-  cancel that discards revisions since a checkpoint, used to erase a cancelled live-committed gesture).
+- **HistoryManager** stores snapshots and supports undo, redo and explicit rollback.
+  `ActionDispatcher.cancelGesture` checks ownership of the latest revision before rollback.
   `retainedAccounting()` reports exact UTF-8 JSON bytes for each distinct retained snapshot.
   `stackBudgetEstimateBytes` is the UTF-16 total the 128 MB trim compares; the pinned original is
   added only after trim detaches it. Process heap is a separate measurement.
 - **Renderer** reads the document plus `EditorState`-derived `RendererState` and paints via the
   selected backend (SVG or Canvas).
 - **App (React)** wires the pieces and re-renders on a tick. It subscribes to
-  `dispatcher.onChange` so **document** changes repaint from any source. It is also a
+  `dispatcher.onChange` so **document** changes repaint from any source. A project generation
+  invalidates pending file pickers, imports and mesh or HDR reloads on a project switch,
+  even when the same file is reopened. The app is also a
   second input surface: the inspector constructs and dispatches Actions directly (through
   the `nodeEdit` routing seam, so every field works on an instance COPY too), and the
   toolbar/wheel handlers mutate `EditorState`. The inspector reaches every `Style` field,
@@ -168,7 +170,8 @@ target — an axis-aligned `core.line` whose box has zero area — stays selecta
 (`nodesInRect` — the nodes whose world AABB overlaps a rect), and resize/rotate-handle
 grabbing (`handleAtPoint` over `selectionHandles`, the SAME handle geometry the renderer
 draws, so pick and draw can't drift). Rotate spins the node about its world-AABB centre and
-live-commits a coalesced `UpdateNodeTransformAction` (a continuous drag = one undo). Tools convert the pointer once via the shared
+live-commits an `UpdateNodeTransformAction`. Each press gets a fresh history symbol so
+pauses and rapid successive drags both preserve the intended undo boundaries. Tools convert the pointer once via the shared
 `screenToWorld` (the inverse of `screen = z·world − vp`). Because nothing reads
 `data-node-id`/`data-resize-handle`, the editor works unchanged under the Canvas backend — even the
 handle hover cursor (an idle-hover `handleAtPoint` → `EditorState.hoverCursor`, applied by the app,

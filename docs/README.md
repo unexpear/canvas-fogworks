@@ -9,11 +9,11 @@
 > **Frozen contracts · schema v90 (app v0.0.5) · current through project recovery, gameplay rules, offline 2D export and native mesh playback.**
 
 Current workflow scope, limits, commands and measured budgets: [Production workflows](PRODUCTION-WORK.md).
-Timers, bounded repeats, reusable project graphs, saved continuations and editor debugging:
-[Behavior graphs](BEHAVIOR-GRAPHS.md).
+[Build a no-code game behavior](BEHAVIOR-GRAPHS.md#build-your-first-graph) with
+Logic, test its branches and reuse it across objects.
 For playback limits and controls, see [shared audio](PLAYER-RUNTIME.md#shared-audio)
 and [named input actions](GAMEPLAY-FOUNDATIONS.md#named-input-actions). The
-[testing guide](TESTING.md) covers history retention, texture bursts and collision checks.
+[testing guide](TESTING.md) covers gesture undo, project switches, simulation stops, asset reuse and rendering checks.
 The [full engine development plan](ENGINE-ROADMAP.md) covers long-term goals, major gaps,
 dependencies and acceptance gates.
 > The contract documents below describe the *current, verified* implementation and lock

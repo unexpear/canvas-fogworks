@@ -30,6 +30,8 @@ import { ReadonlyDocument } from "../../core/document/Document";
 import { selectionRoots } from "../../core/document/SceneGraph";
 
 export interface Tool {
+    /** End any gesture before another tool takes over and receives the release. */
+    deactivate?(): void;
     // `computed` is the geometry the controller already resolved for its handle hit-test;
     // a tool that needs geometry should reuse it rather than recompute (see SelectTool.pick).
     onMouseDown?(e: MouseEvent, canvasRect?: DOMRect, computed?: ComputedState): void;
@@ -67,11 +69,8 @@ export class ToolController {
     private resizeLinear: Mat2D = IDENTITY;
     private resizeOriginFraction: { x: number; y: number } = { x: 0.5, y: 0.5 };
 
-    // Rotate mode — grabbing the rotate knob spins the node about its world-AABB centre.
-    // Each move live-commits a coalesced UpdateNodeTransformAction, so a CONTINUOUS drag is one
-    // undo step (subject to the history coalesce window, exactly like a slider drag).
-    // Vertex drag — moving one on-curve point of a `core.path`. Live-committed and coalesced
-    // like rotate, so a continuous drag is one undo step.
+    // Live edits share one identity from the press until release or cancellation.
+    private handleGesture = Symbol("handle");
     private vertexNodeId: string | null = null;
     /** The gradient handle being dragged (schema 56), or null. */
     private gradNodeId: string | null = null;
@@ -89,11 +88,6 @@ export class ToolController {
     private rotateCenterY = 0;
     private rotateStartAngle = 0;   // pointer angle about the centre at grab
     private rotateInitial = 0;      // the node's rotation at grab
-    // History checkpoint captured at grab (single OR group rotate). Both gestures live-commit per
-    // frame, so Escape cancels by rolling history back to here — erasing the gesture's revisions
-    // entirely (no undo/redo trace), which is reliable regardless of the coalesce window. null = no
-    // gesture / no checkpoint (fall back to a manual revert).
-    private rotateCheckpointId: string | null = null;
 
     // Group rotate — grabbing the GROUP knob spins EVERY selected root rigidly about the group
     // box's centre (each root's rotation gains the same delta AND its centre orbits the pivot; see
@@ -135,10 +129,13 @@ export class ToolController {
     }
 
     setTool(tool: Tool): void {
+        if (tool === this.activeTool) return;
+        this.activeTool?.deactivate?.();
         this.activeTool = tool;
     }
 
     onMouseDown(e: MouseEvent, canvasRect: DOMRect): void {
+        this.handleGesture = Symbol("handle");
         // Pan takes precedence over everything (any tool, node, or handle): hold Space and drag,
         // or drag with the middle mouse button.
         if (this.spaceHeld || e.button === MIDDLE_BUTTON) {
@@ -274,7 +271,6 @@ export class ToolController {
                         this.rotateCenterY = c.bounds.y + c.bounds.height / 2;
                         this.rotateInitial = node.transform?.rotation ?? 0;
                         this.rotateStartAngle = Math.atan2(w.y - this.rotateCenterY, w.x - this.rotateCenterX);
-                        this.rotateCheckpointId = this.dispatcher.getHistoryCheckpoint(); // pre-gesture head, for Escape
                         this.editorState.isDragging = true;
                         e.preventDefault();
                         return;
@@ -417,7 +413,7 @@ export class ToolController {
                     : copyMeshPoint(p));
             this.dispatcher.dispatchAction(
                 new SetMeshAction(doc, this.meshNodeId, { cols: node.mesh.cols, rows: node.mesh.rows, points }),
-                { coalesce: true });
+                { coalesce: this.handleGesture });
             this.refresh();
             return;
         }
@@ -444,7 +440,7 @@ export class ToolController {
             const next = withHandleAt(fill, this.gradHandle, p.x, p.y);
             if (!next) return;
             const action = styleActionFor(doc, this.gradNodeId, { fill: next });
-            if (action) this.dispatcher.dispatchAction(action, { coalesce: true });
+            if (action) this.dispatcher.dispatchAction(action, { coalesce: this.handleGesture });
             this.refresh();
             return;
         }
@@ -469,7 +465,7 @@ export class ToolController {
             const actions: Action[] = [];
             if (geo) actions.push(geo);
             actions.push(new UpdateNodePathAction(doc, this.vertexNodeId, norm.path));
-            this.dispatcher.dispatchAction(new TransactionAction(doc, `vertex:${this.vertexNodeId}`, actions), { coalesce: true });
+            this.dispatcher.dispatchAction(new TransactionAction(doc, `vertex:${this.vertexNodeId}`, actions), { coalesce: this.handleGesture });
             this.refresh();
             return;
         }
@@ -484,7 +480,7 @@ export class ToolController {
             const rotation = this.rotateInitial + (angle - this.rotateStartAngle);
             // Live-commit, coalesced → a continuous drag is one undo step; onChange repaints.
             const rotateAction = transformActionFor(doc, this.rotateNodeId, { rotation });
-            if (rotateAction) this.dispatcher.dispatchAction(rotateAction, { coalesce: true });
+            if (rotateAction) this.dispatcher.dispatchAction(rotateAction, { coalesce: this.handleGesture });
             return;
         }
 
@@ -631,7 +627,6 @@ export class ToolController {
         this.groupPivotY = box.y + box.height / 2;
         this.groupRotateStartAngle = Math.atan2(wy - this.groupPivotY, wx - this.groupPivotX);
         this.groupRotateInputs = inputs;
-        this.rotateCheckpointId = this.dispatcher.getHistoryCheckpoint(); // pre-gesture head, for Escape
         // Gesture-specific coalesce key (sorted so it's stable), so a continuous drag collapses to one
         // undo but two DIFFERENT group selections don't merge (see HistoryManager.coalesceKey).
         this.groupRotateKey = `rotate-group:${[...roots].sort().join(",")}`;
@@ -655,13 +650,12 @@ export class ToolController {
             actions.push(new UpdateNodeGeometryAction(doc, p.id, { x: p.x, y: p.y }));
             actions.push(new UpdateNodeTransformAction(doc, p.id, { rotation: p.rotation }));
         }
-        this.dispatcher.dispatchAction(new TransactionAction(doc, this.groupRotateKey, actions), { coalesce: true });
+        this.dispatcher.dispatchAction(new TransactionAction(doc, this.groupRotateKey, actions), { coalesce: this.handleGesture });
     }
 
     private resetGroupRotate(): void {
         this.groupRotateMode = false;
         this.groupRotateInputs = [];
-        this.rotateCheckpointId = null;
     }
 
     /** Capture the group box + each root's start geometry for a group-resize gesture. */
@@ -824,27 +818,13 @@ export class ToolController {
                 this.refresh();
                 return;
             }
-            if (this.rotateMode && this.rotateNodeId) {
-                // Cancel = roll history back to the checkpoint captured at grab, which erases the
-                // gesture's live-committed revisions entirely (no undo AND no redo trace), reliably
-                // and independent of the coalesce window. Fallback (checkpoint trimmed, ~never):
-                // revert the angle the old way.
-                if (!this.cancelGesture()) {
-                    const doc = this.dispatcher.getDocument();
-                    const revert = transformActionFor(doc, this.rotateNodeId, { rotation: this.rotateInitial });
-                    if (revert) this.dispatcher.dispatchAction(revert, { coalesce: true });
-                }
+            if (this.rotateMode || this.groupRotateMode || this.gradNodeId !== null
+                || this.meshNodeId !== null || this.vertexNodeId !== null) {
+                this.dispatcher.cancelGesture(this.handleGesture);
                 this.resetRotate();
-                this.editorState.isDragging = false;
-                e.preventDefault();
-                this.refresh();
-                return;
-            }
-            if (this.groupRotateMode) {
-                // Same as single rotate: roll history back to the grab checkpoint (erases the
-                // gesture's revisions). Fallback: revert every root's pose via rotateGroup(delta 0).
-                if (!this.cancelGesture()) this.commitGroupRotate(0);
                 this.resetGroupRotate();
+                this.resetGradient();
+                this.resetVertex();
                 this.editorState.isDragging = false;
                 e.preventDefault();
                 this.refresh();
@@ -927,20 +907,9 @@ export class ToolController {
         this.editorState.snapGuides = null;
     }
 
-    /**
-     * Cancel a live-committed rotate by rolling history back to the checkpoint captured at grab —
-     * erasing the gesture's revisions entirely (undoable AND redoable). Returns false when there is no
-     * checkpoint or it was trimmed, so the caller can fall back to a manual revert. A grab with no
-     * committed frame rolls back to the same head → a true no-op (no spurious revision).
-     */
-    private cancelGesture(): boolean {
-        return this.rotateCheckpointId !== null && this.dispatcher.rollbackToCheckpoint(this.rotateCheckpointId);
-    }
-
     private resetRotate(): void {
         this.rotateMode = false;
         this.rotateNodeId = null;
-        this.rotateCheckpointId = null;
     }
 
     private deleteSelectedNodes(): void {

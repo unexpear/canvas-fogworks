@@ -200,6 +200,7 @@ import { rotateGroup, isGroupRotatable, scaleGroup, isGroupResizable } from "../
 import { computeSnap, snapPoint, guidesForRect, snapTargetsExcludingSubtree, snapTargetsExcludingSubtrees, isTranslationOnlyChain } from "../geometry/Snapping";
 import { rulerTicks, niceStep } from "../geometry/Ruler";
 import { MoveTool } from "../../editor/tools/MoveTool";
+import { PenTool } from "../../editor/tools/PenTool";
 import { buildRenderModel, PaintGradient, resolvePaintGradient, resolveTypography, Shape } from "../../renderer/RenderModel";
 import { BLEND_CODE, packTileIndices, GLSL_SOURCES, readableGLLog } from "../../renderer/emitWebGL";
 import { ShapeTool, SHAPE_KINDS, ShapeKind, PaintMode, polygonCommands, supportsPaintMode, clampStrokeWidth, DEFAULT_STROKE_WIDTH, STROKE_WIDTH_MAX } from "../../editor/tools/ShapeTool";
@@ -2063,6 +2064,38 @@ describe("ToolController rotate", () => {
         expect(rotOf(dispatcher)).toBe(0);
     });
 
+    test("cancelling a second quick rotation preserves the first and its undo step", () => {
+        const { dispatcher, tc } = harness();
+        const now = jest.spyOn(Date, "now").mockReturnValue(1000);
+        try {
+            tc.onMouseDown(md(50, -ROTATE_OFFSET_PX), rect);
+            tc.onMouseMove(md(100, 50), rect);
+            tc.onMouseUp(md(100, 50));
+            tc.onMouseDown(md(100 + ROTATE_OFFSET_PX, 50), rect);
+            tc.onMouseMove(md(50, 150), rect);
+            expect(rotOf(dispatcher)).toBeCloseTo(Math.PI, 10);
+            tc.onKeyDown(key("Escape"));
+            expect(rotOf(dispatcher)).toBeCloseTo(Math.PI / 2, 10);
+            dispatcher.undo();
+            expect(rotOf(dispatcher)).toBe(0);
+            dispatcher.redo();
+            expect(rotOf(dispatcher)).toBeCloseTo(Math.PI / 2, 10);
+            expect(dispatcher.canRedo()).toBe(false);
+        } finally { now.mockRestore(); }
+    });
+
+    test("Escape without moving a handle keeps the existing redo branch", () => {
+        const { dispatcher, tc, es } = harness();
+        tc.onMouseDown(md(50, -ROTATE_OFFSET_PX), rect);
+        tc.onMouseMove(md(100, 50), rect);
+        tc.onMouseUp(md(100, 50));
+        dispatcher.undo();
+        es.selectedNodeIds = ["A"];
+        tc.onMouseDown(md(50, -ROTATE_OFFSET_PX), rect);
+        tc.onKeyDown(key("Escape"));
+        expect(dispatcher.canRedo()).toBe(true);
+    });
+
     test("Escape reverts to a NON-zero initial rotation", () => {
         const { dispatcher, tc } = harness(Math.PI / 2);
         tc.onMouseDown(md(100 + ROTATE_OFFSET_PX, 50), rect);   // the knob follows the turned top edge
@@ -2077,11 +2110,11 @@ describe("ToolController rotate", () => {
         const nowSpy = jest.spyOn(Date, "now");
         try {
             nowSpy.mockReturnValue(1000);
-            tc.onMouseDown(md(50, -ROTATE_OFFSET_PX), rect); // checkpoint = the pre-gesture (INITIAL) revision
+            tc.onMouseDown(md(50, -ROTATE_OFFSET_PX), rect); // start a fresh rotation
             tc.onMouseMove(md(90, 10), rect);                // frame 1 @ t=1000
             nowSpy.mockReturnValue(2000);                    // +1000ms > COALESCE_WINDOW_MS(400)
-            tc.onMouseMove(md(100, 50), rect);               // frame 2 @ t=2000 → a SEPARATE revision (history split)
-            tc.onKeyDown(key("Escape"));                     // rollback to the checkpoint erases BOTH frames
+            tc.onMouseMove(md(100, 50), rect);               // frame 2 stays in the same gesture after the pause
+            tc.onKeyDown(key("Escape"));                     // cancel both frames
         } finally { nowSpy.mockRestore(); }
         expect(rotOf(dispatcher)).toBe(0);                   // reverted
         expect(dispatcher.canUndo()).toBe(false);            // NO resurrectable "rotated" revision via undo (a coalesced revert leaves one)
@@ -3404,7 +3437,7 @@ describe("ToolController group rotate", () => {
             tc.onMouseDown(md(150, -ROTATE_OFFSET_PX), rect);
             tc.onMouseMove(md(200, -30), rect); // frame 1 @ t=1000
             nowSpy.mockReturnValue(2000);        // >window
-            tc.onMouseMove(md(250, 50), rect);   // frame 2 @ t=2000 → a separate revision
+            tc.onMouseMove(md(250, 50), rect);   // frame 2 still belongs to the same gesture
             tc.onKeyDown(key("Escape"));         // rollback erases both
         } finally { nowSpy.mockRestore(); }
         expect(geoRot(dispatcher, "A")).toEqual({ x: 0, y: 0, rotation: 0 });   // fully reverted
@@ -10879,10 +10912,46 @@ describe("PathBuilder", () => {
         const src = readFileSync(resolve(__dirname, "../../app/App.tsx"), "utf8") + "\n" + readFileSync(resolve(__dirname, "../../app/FoldersDrawer.tsx"), "utf8");
         expect(src).toMatch(/pen: new PenTool\(/);
         expect(src).toMatch(/pendingPath: es\.pendingPath/);
-        // Switching tools mid-stroke must abandon it, or the preview outlives the tool.
-        expect(src).toMatch(/if \(name !== "pen" && leaving\) leaving\.cancel\(\)/);
         const model = readFileSync(resolve(__dirname, "../../renderer/RenderModel.ts"), "utf8");
         expect(model).toMatch(/state\.pendingPath && state\.pendingPath\.length > 1/);
+    });
+
+    test("switching tools drops unfinished pen, shape, marquee and move previews", () => {
+        const doc = createEmptyDocument();
+        doc.nodes.set("R", { id: "R", type: "core.rectangle", parent: null, children: [],
+            geometry: { x: 0, y: 0, width: 100, height: 100 }, style: { fill: "#000", opacity: 1 }, layout: {} });
+        doc.rootNodeUuids = ["R"];
+        const dispatcher = new ActionDispatcher(doc);
+        const es = createEditorState();
+        const refresh = () => { };
+        const controller = new ToolController(dispatcher, es, refresh);
+        const rect = { left: 0, top: 0 } as DOMRect;
+        const event = (n: number) => ({ clientX: n, clientY: n, button: 0, buttons: 1,
+            preventDefault() { }, target: { getAttribute: () => null } } as unknown as MouseEvent);
+        const drag = () => {
+            controller.onMouseDown(event(130), rect);
+            controller.onMouseMove(event(170), rect);
+        };
+        controller.setTool(new PenTool(dispatcher, es, refresh, () => "#000"));
+        drag();
+        expect(es.pendingPath).not.toBeNull();
+        controller.setTool(new ShapeTool(dispatcher, es, refresh, "rectangle"));
+        expect(es.pendingPath).toBeNull();
+        drag();
+        expect(es.previewRect).not.toBeNull();
+        controller.setTool(new SelectTool(dispatcher, es, refresh));
+        expect(es.previewRect).toBeNull();
+        drag();
+        expect(es.marqueeRect).not.toBeNull();
+        controller.setTool(new MoveTool(dispatcher, es, refresh));
+        expect(es.marqueeRect).toBeNull();
+        es.selectedNodeIds = ["R"];
+        drag();
+        expect(es.pendingGeometry).not.toBeNull();
+        controller.setTool({});
+        expect(es.pendingGeometry).toBeNull();
+        expect(es.isDragging).toBe(false);
+        expect(dispatcher.canUndo()).toBe(false);
     });
 });
 
@@ -23176,6 +23245,56 @@ describe("RasterTool — the drag that becomes paint", () => {
         expect(paintedCount(buf)).toBe(6);
     });
 
+    test("switching tools during a brush stroke ends it even if the release goes to another tool", () => {
+        const { dispatcher, es, tool } = harness();
+        const controller = new ToolController(dispatcher, es, () => { });
+        controller.setTool(tool);
+        controller.onMouseDown(md(...at(1, 1)), rect);
+        controller.setTool(tool); // pressing the same tool shortcut should keep painting
+        controller.onMouseMove(md(...at(2, 1)), rect);
+        controller.setTool({});
+        controller.onMouseUp(md(...at(2, 1)));
+        controller.setTool(tool);
+        controller.onMouseMove({ ...md(...at(6, 1)), buttons: 0 }, rect);
+        expect(paintedCount(pixels(dispatcher))).toBe(2);
+        dispatcher.undo();
+        expect(paintedCount(pixels(dispatcher))).toBe(0);
+    });
+
+    test("rapid brush strokes stay separate even when the second press touches an already painted pixel", () => {
+        const { dispatcher, tool, computed } = harness();
+        const now = jest.spyOn(Date, "now").mockReturnValue(1000);
+        try {
+            tool.onMouseDown(md(...at(1, 1)), rect, computed);
+            tool.onMouseUp();
+            tool.onMouseDown(md(...at(1, 1)), rect, computed);
+            tool.onMouseMove(md(...at(3, 1)), rect);
+            tool.onMouseUp();
+            expect(paintedCount(pixels(dispatcher))).toBe(3);
+            dispatcher.undo();
+            expect(paintedCount(pixels(dispatcher))).toBe(1);
+            dispatcher.undo();
+            expect(paintedCount(pixels(dispatcher))).toBe(0);
+            dispatcher.redo();
+            dispatcher.redo();
+            expect(paintedCount(pixels(dispatcher))).toBe(3);
+        } finally { now.mockRestore(); }
+    });
+
+    test("a brush held still for a second resumes in the same undo step", () => {
+        const { dispatcher, tool, computed } = harness();
+        const now = jest.spyOn(Date, "now").mockReturnValue(1000);
+        try {
+            tool.onMouseDown(md(...at(1, 1)), rect, computed);
+            now.mockReturnValue(2000);
+            tool.onMouseMove(md(...at(5, 1)), rect);
+            tool.onMouseUp();
+            expect(paintedCount(pixels(dispatcher))).toBe(5);
+            dispatcher.undo();
+            expect(paintedCount(pixels(dispatcher))).toBe(0);
+        } finally { now.mockRestore(); }
+    });
+
     test("a continuous drag is ONE undo step, and undo removes the whole stroke", () => {
         const { dispatcher, tool, computed } = harness();
         const a = at(1, 1), b = at(3, 1), c = at(5, 1);
@@ -26234,6 +26353,35 @@ describe("The weight brush, as a gesture", () => {
         expect(boneAt(dispatcher.getDocument(), 0)).toEqual([]);
     });
 
+    test("switching tools during a weight stroke prevents later hover from painting", () => {
+        const { dispatcher, es, tool } = harness();
+        const controller = new ToolController(dispatcher, es, () => { });
+        controller.setTool(tool);
+        controller.onMouseDown(ev(10, 10), CANVAS);
+        controller.setTool({});
+        controller.onMouseUp(ev(10, 10));
+        controller.setTool(tool);
+        controller.onMouseMove({ ...ev(100, 0), buttons: 0 }, CANVAS);
+        expect(boneAt(dispatcher.getDocument(), 0)).toEqual(["B"]);
+        expect(boneAt(dispatcher.getDocument(), 1)).toEqual([]);
+    });
+
+    test("a weight stroke starting off the mesh cannot undo the preceding stroke", () => {
+        const { dispatcher, tool } = harness();
+        const now = jest.spyOn(Date, "now").mockReturnValue(1000);
+        try {
+            tool.onMouseDown(ev(0, 0), CANVAS);
+            tool.onMouseUp();
+            tool.onMouseDown(ev(-100, -100), CANVAS);
+            tool.onMouseMove(ev(100, 0), CANVAS);
+            tool.onMouseUp();
+            expect(boneAt(dispatcher.getDocument(), 1)).toEqual(["B"]);
+            dispatcher.undo();
+            expect(boneAt(dispatcher.getDocument(), 0)).toEqual(["B"]);
+            expect(boneAt(dispatcher.getDocument(), 1)).toEqual([]);
+        } finally { now.mockRestore(); }
+    });
+
     test("it BUILDS UP: three dabs weigh more than one", () => {
         // What makes a brush an instrument rather than a switch.
         const one = harness();
@@ -27402,6 +27550,39 @@ describe("The tile brush, as a gesture", () => {
         expect(filled(h.cells())).toEqual([]);
     });
 
+    test.each(["rect", "paint"] as const)("switching tools ends a tile %s gesture at its last edit", mode => {
+        const h = harness({ mode });
+        const controller = new ToolController(h.dispatcher, h.es, () => { });
+        controller.setTool(h.tool);
+        controller.onMouseDown(at(1, 1), CANVAS);
+        controller.setTool({});
+        controller.onMouseUp(at(1, 1));
+        controller.setTool(h.tool);
+        controller.onMouseMove(at(4, 2, { buttons: 0 }), CANVAS);
+        expect(filled(h.cells())).toEqual(["1,1=3"]);
+        h.dispatcher.undo();
+        expect(filled(h.cells())).toEqual([]);
+    });
+
+    test.each(["rect", "paint"] as const)("separate %s gestures starting on a painted tile each undo once", mode => {
+        const h = harness({ mode });
+        const now = jest.spyOn(Date, "now").mockReturnValue(1000);
+        try {
+            h.tool.onMouseDown(at(1, 1), CANVAS);
+            h.tool.onMouseUp();
+            h.tool.onMouseDown(at(1, 1), CANVAS);
+            h.tool.onMouseMove(at(2, 1), CANVAS);
+            now.mockReturnValue(3000);
+            h.tool.onMouseMove(at(3, 1), CANVAS);
+            h.tool.onMouseUp();
+            expect(filled(h.cells())).toEqual(["1,1=3", "2,1=3", "3,1=3"]);
+            h.dispatcher.undo();
+            expect(filled(h.cells())).toEqual(["1,1=3"]);
+            h.dispatcher.undo();
+            expect(filled(h.cells())).toEqual([]);
+        } finally { now.mockRestore(); }
+    });
+
     test("a RECTANGLE fills between its corners, dragged either way", () => {
         // `rectCells` did this arithmetic from the day the grid landed and had no caller outside its
         // own tests — which is to say it was not a feature. This is the gesture that makes it one.
@@ -27492,8 +27673,7 @@ describe("The tile brush, as a gesture", () => {
         h.tool.onKeyDown({ key: "Escape", preventDefault() { claimed++; } } as unknown as KeyboardEvent);
         expect(claimed).toBe(1);
         expect(filled(h.cells())).toEqual([]);
-        // NO TRACE, which is the difference between cancelling and undoing — the rotate handle's
-        // bargain, and the reason the checkpoint is taken at the press.
+        // Cancellation discards the gesture entirely.
         expect(h.dispatcher.canUndo()).toBe(false);
         // …and the release that follows an Escape does not resurrect the gesture.
         h.tool.onMouseUp();
@@ -27507,10 +27687,7 @@ describe("The tile brush, as a gesture", () => {
     });
 
     test("a rectangle whose FIRST frame changes nothing still opens its own undo step", () => {
-        // RC5 survived the test above, and the reason is worth keeping: there, the gesture ended
-        // back at the base and the release rolled it back, so the damage — coalescing into the
-        // PREVIOUS edit — was hidden behind a rollback that swallowed everything anyway. It shows
-        // only when a refused first frame is followed by a real one.
+        // Even when the press writes nothing, the next sample belongs to this rectangle.
         const h = harness({ mode: "rect" });
         const map0 = h.dispatcher.getDocument().nodes.get("T")!.tilemap!;
         h.dispatcher.dispatchAction(new SetTilemapAction(h.dispatcher.getDocument(), "T",
@@ -27521,9 +27698,7 @@ describe("The tile brush, as a gesture", () => {
         h.tool.onMouseMove(at(3, 2), CANVAS);                // the first frame that really commits
         h.tool.onMouseUp();
         expect(filled(h.cells())).toHaveLength(6);
-        // ONE UNDO TAKES THE RECTANGLE AND LEAVES THE EDIT BEFORE IT. Counting a refused frame as
-        // "dispatched" would open the step with coalescing already on, merging the whole rectangle
-        // into whatever the author did last — and this undo would swallow both.
+        // The pre-existing tile must survive an undo.
         h.dispatcher.undo();
         expect(filled(h.cells())).toEqual(["1,1=3"]);
     });
@@ -29110,6 +29285,23 @@ describe("The marquee, as a gesture — four shapes, four operators, no history 
     }
     /** The mask currently selected, or null. */
     const maskOf = (es: EditorState) => es.pixelSelection?.mask ?? null;
+
+    test("switching tools restores the prior pixel selection only for an unfinished drag", () => {
+        const { dispatcher, es, tool } = harness();
+        const controller = new ToolController(dispatcher, es, () => { });
+        controller.setTool(tool);
+        controller.onMouseDown(at(1, 1), RECT);
+        controller.onMouseMove(at(2, 2), RECT);
+        controller.onMouseUp(at(2, 2));
+        controller.setTool({});
+        expect(selectedCount(maskOf(es)!)).toBe(4);
+        controller.setTool(tool);
+        controller.onMouseDown(at(1, 1), RECT);
+        controller.onMouseMove(at(4, 2), RECT);
+        expect(selectedCount(maskOf(es)!)).toBe(8);
+        controller.setTool({});
+        expect(selectedCount(maskOf(es)!)).toBe(4);
+    });
 
     test("a rectangle drag selects the pixels the pointer spanned, in the SURFACE's grid", () => {
         const h = harness();

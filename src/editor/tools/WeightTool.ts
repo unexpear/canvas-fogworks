@@ -45,7 +45,7 @@ export interface WeightBrush {
 }
 
 export class WeightTool implements Tool {
-    private painting = false;
+    private gesture: symbol | null = null;
 
     constructor(
         private dispatcher: ActionDispatcher,
@@ -65,34 +65,30 @@ export class WeightTool implements Tool {
     onMouseDown(e: MouseEvent, canvasRect?: DOMRect): void {
         if (e.button !== 0 || !canvasRect) return;
         if (!this.target() || !this.brush().bone) return;
-        this.painting = true;
+        this.gesture = Symbol("weights");
         e.preventDefault();
-        this.dab(e, canvasRect, false);
+        this.dab(e, canvasRect, this.gesture);
     }
 
     onMouseMove(e: MouseEvent, canvasRect?: DOMRect): void {
-        if (!this.painting || !canvasRect) return;
-        this.dab(e, canvasRect, true);
+        if (!this.gesture || !canvasRect) return;
+        this.dab(e, canvasRect, this.gesture);
     }
 
     onMouseUp(): void {
-        this.painting = false;
+        this.gesture = null;
     }
 
-    /**
-     * One dab.
-     *
-     * `coalesce` is false for the FIRST one and true after, so the whole stroke is a single undo
-     * step — the same bargain the rotate handle and the raster brush make. Opening with a
-     * coalescing dab would merge this stroke into whatever the author did before it.
-     */
-    private dab(e: MouseEvent, canvasRect: DOMRect, coalesce: boolean): void {
+    deactivate(): void { this.onMouseUp(); }
+
+    /** A press outside the mesh can leave the first actual dab until a later move. */
+    private dab(e: MouseEvent, canvasRect: DOMRect, coalesce: symbol): void {
         const nodeId = this.target();
         const brush = this.brush();
-        if (!nodeId || !brush.bone) { this.painting = false; return; }
+        if (!nodeId || !brush.bone) { this.gesture = null; return; }
         const doc = this.dispatcher.getDocument();
         const mesh = doc.nodes.get(nodeId)?.mesh;
-        if (!mesh) { this.painting = false; return; }
+        if (!mesh) { this.gesture = null; return; }
 
         // WHERE THE HANDLES ARE, from the call that draws them. `meshHandles` returns them in no
         // guaranteed order, so each is placed by its own index rather than by position in the list.

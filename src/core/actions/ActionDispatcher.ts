@@ -37,11 +37,10 @@ export class ActionDispatcher {
     }
 
     /**
-     * @param options.coalesce Set true ONLY from continuous UI (slider drag, typing)
-     *   where one user gesture emits many actions; consecutive edits to the same
-     *   node then collapse into a single undo step. Discrete gestures must omit it.
+     * For live pointer edits pass one fresh symbol per gesture. True uses the
+     * time window for continuous controls. Omit coalesce for discrete edits.
      */
-    public dispatchAction(action: Action, options?: { coalesce?: boolean }): MutationResult {
+    public dispatchAction(action: Action, options?: { coalesce?: boolean | symbol }): MutationResult {
         if (!(action instanceof Action)) {
             return { updatedNodeIds: new Set(), propertyDeltas: new Map(), success: false };
         }
@@ -70,7 +69,7 @@ export class ActionDispatcher {
             this.historyManager.commitRevision(
                 historyPayload,
                 this.currentDocumentState,
-                options?.coalesce === true
+                options?.coalesce ?? false
             );
         } catch (e) {
             // The document may have been partially mutated. Roll back to the last
@@ -168,20 +167,20 @@ export class ActionDispatcher {
         return this.historyManager.canUndo();
     }
 
-    /**
-     * A history checkpoint (the current revision id) to capture BEFORE a live-committed gesture, and
-     * later hand to `rollbackToCheckpoint` to cancel it. See the rotate cancel in `ToolController`.
-     */
+    /** Cancel only the named gesture at the head, preserving unrelated edits and redo. */
+    public cancelGesture(gesture: symbol): boolean {
+        const checkpoint = this.historyManager.getGestureCheckpoint(gesture);
+        return checkpoint !== null && this.rollbackToCheckpoint(checkpoint);
+    }
+
+    /** Capture the current revision id for an explicit rollback. */
     public getHistoryCheckpoint(): string {
         return this.historyManager.getCurrentRevisionId();
     }
 
     /**
      * Hard-cancel back to a checkpoint from `getHistoryCheckpoint`: discard every revision committed
-     * since, restore that document, and notify listeners with a real dirty set. Used to cancel a
-     * live-committed gesture (rotate) so it leaves NO undo/redo trace, regardless of the coalesce
-     * window. Returns false when the checkpoint is no longer retained (trimmed) so the caller can
-     * fall back to a manual revert.
+     * since, restore that document and notify listeners. A trimmed revision is unavailable.
      */
     public rollbackToCheckpoint(revisionId: string): boolean {
         const previous = this.currentDocumentState;

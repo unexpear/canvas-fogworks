@@ -48,6 +48,43 @@ test("coalesced edits replace one snapshot instead of retaining both", () => {
     expect(coalesced.serializedUtf8Bytes).toBeGreaterThan(0);
 });
 
+test("a gesture groups across pauses and stays separate from a timed edit", () => {
+    const dispatcher = new ActionDispatcher(namedDocument("Signal"));
+    const gesture = Symbol("move");
+    const move = (x: number, coalesce: symbol | boolean) =>
+        dispatcher.dispatchAction(new MoveNodeAction(dispatcher.getDocument(), "n", x, 0), { coalesce });
+    const clock = jest.spyOn(Date, "now").mockReturnValue(1000);
+    try {
+        expect(move(1, true).success).toBe(true);
+        expect(move(2, gesture).success).toBe(true);
+        clock.mockReturnValue(9000);
+        expect(move(3, gesture).success).toBe(true);
+        expect(move(4, true).success).toBe(true);
+        expect(dispatcher.cancelGesture(gesture)).toBe(false);
+        expect(dispatcher.retainedHistoryAccounting().revisionCount).toBe(4);
+        expect(dispatcher.undo()?.nodes.get("n")?.geometry.x).toBe(3);
+        expect(dispatcher.cancelGesture(gesture)).toBe(false);
+        expect(dispatcher.canRedo()).toBe(true);
+        expect(dispatcher.undo()?.nodes.get("n")?.geometry.x).toBe(1);
+        expect(dispatcher.redo()?.nodes.get("n")?.geometry.x).toBe(3);
+        expect(dispatcher.cancelGesture(gesture)).toBe(false);
+    } finally { clock.mockRestore(); }
+});
+
+test("only the gesture that owns the last edit can cancel it", () => {
+    const dispatcher = new ActionDispatcher(namedDocument("Signal"));
+    const first = Symbol("move"), second = Symbol("move");
+    dispatcher.dispatchAction(new MoveNodeAction(dispatcher.getDocument(), "n", 1, 0), { coalesce: first });
+    const before = dispatcher.retainedHistoryAccounting();
+    dispatcher.dispatchAction(new MoveNodeAction(dispatcher.getDocument(), "n", 2, 0), { coalesce: second });
+    expect(dispatcher.cancelGesture(first)).toBe(false);
+    expect(dispatcher.cancelGesture(second)).toBe(true);
+    expect(dispatcher.getDocument().nodes.get("n")?.geometry.x).toBe(1);
+    expect(dispatcher.retainedHistoryAccounting()).toEqual(before);
+    expect(dispatcher.canRedo()).toBe(false);
+    expect(dispatcher.cancelGesture(first)).toBe(false);
+});
+
 test("after trim the detached original is still in the retained total", () => {
     const dispatcher = new ActionDispatcher(namedDocument("Signal"), { maxBytes: 1, minEntries: 5, maxEntries: 10_000 });
     for (let i = 0; i < 20; i++) {

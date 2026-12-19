@@ -1,6 +1,7 @@
 # Gameplay foundations and 3D level authoring — delivery goal
 
 <!-- describes: src/core/document, src/core/runtime, src/core/actions, src/runtime, src/player, src/player3d, src/app/BehaviorGraphPanel.tsx, scripts/smoke-player.js -->
+<!-- Reviewed 2026-12-19. Actor visibility and simulation stop conditions changed. Level data and progress formats are unchanged. -->
 <!-- Reviewed 2026-12-19. The shared 2D runtime ignores out-of-bounds cell overrides after a map resize. Progress and gameplay record formats are unchanged. -->
 <!-- Reviewed 2026-12-19. Version tags set the display version. Gameplay data and the document schema are unchanged. -->
 <!-- Reviewed 2026-12-19. The desktop host now loads the same URL it checks for progress and stream requests. Gameplay commands and the five delivery goals are unchanged. -->

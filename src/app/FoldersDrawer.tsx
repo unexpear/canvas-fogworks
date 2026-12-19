@@ -183,7 +183,10 @@ const UNITY_IMAGE = /\.(png|jpg|jpeg|gif|webp|svg)$/i;
  */
 export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImportTrack, onSetRegion, onImportSvg,
     editContentFont, onImportTiles, paintColour, onPickColour, selectedRasterId, onQuantize,
-    onImportSequence, onImportAseprite, onImport3D, onImportEnvironment3D, getProjectPath }: {
+    onImportSequence, onImportAseprite, onImport3D, onImportEnvironment3D, getProjectPath,
+    isProjectCurrent = () => true }: {
+    /** Called after an asynchronous read or folder picker, before using the live document. */
+    isProjectCurrent?: () => boolean;
     getProjectPath: () => string | null;
     onPlaceImage: (dataUrl: string, name: string) => void;
     /** A numbered run of files as one animated node: its name, frame zero's data URL, its track. */
@@ -747,6 +750,7 @@ export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImpo
                                             + `${TILE_PLACE_MAX} this will place at once.`);
                                         return;
                                     }
+                                    if (!isProjectCurrent()) return;
                                     onImportTiles(tiles, newTilesets, map.background,
                                         map.width > 0 && map.tileWidth > 0
                                             ? { width: map.width * map.tileWidth,
@@ -792,6 +796,7 @@ export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImpo
                                 setBusy(true);
                                 try {
                                     const loaded = await loadAsset3D(api, modelFolder, file.path);
+                                    if (!isProjectCurrent()) return;
                                     await onImport3D(file.path, file.name.replace(/\.(gltf|glb)$/i, ""), loaded);
                                     setImportNote(`Imported ${loaded.mesh.instances.length} primitive${loaded.mesh.instances.length === 1 ? "" : "s"}`
                                         + (loaded.notes.length ? ` · ${loaded.notes[0]}` : ""));
@@ -824,6 +829,7 @@ export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImpo
                             setBusy(true);
                             try {
                                 const image = await loadEnvironment3D(api, environmentFolder, file.path);
+                                if (!isProjectCurrent()) return;
                                 await onImportEnvironment3D(file.path, file.name.replace(/\.hdr$/i, ""), image);
                                 setImportNote(`Imported HDR environment ${image.width}×${image.height}`);
                             } catch (error) { setImportNote(String(error instanceof Error ? error.message : error)); }
@@ -904,6 +910,7 @@ export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImpo
                                         track.push({ frame: f, values: { src: canvas.toDataURL("image/png") } });
                                     }
                                     if (track.length === 0) { setImportNote("That file has no frames to import."); return; }
+                                    if (!isProjectCurrent()) return;
                                     onImportAseprite({
                                         name: (aseFiles.find(x => x.path === filePath)?.name ?? "aseprite")
                                             .replace(/\.(aseprite|ase)$/i, ""),
@@ -1025,7 +1032,7 @@ export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImpo
                     <button
                         onClick={async () => {
                             const folder = await api.pickFolder();
-                            if (!folder) return;
+                            if (!folder || !isProjectCurrent()) return;
                             setBusy(true);
                             try {
                                 // The SAME pure exporter the tests exercise; the main process only writes.
@@ -1040,7 +1047,7 @@ export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImpo
                         setBusy(true);
                         try {
                             const folder = await api.pickFolder();
-                            if (folder) setExported(await api.writePngIntoFolder(folder, "design.png", await exportCanvasPng(getDocument())));
+                            if (folder && isProjectCurrent()) setExported(await api.writePngIntoFolder(folder, "design.png", await exportCanvasPng(getDocument())));
                         } catch (error) { setExported(`PNG export failed: ${String(error)}`); }
                         finally { setBusy(false); }
                     }}>Export whole canvas as PNG…</button>
@@ -1048,7 +1055,7 @@ export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImpo
                         setBusy(true);
                         try {
                             const folder = await api.pickFolder();
-                            if (folder) setExported(await api.exportGame(folder, serializeDocument(getDocument()), getProjectPath()));
+                            if (folder && isProjectCurrent()) setExported(await api.exportGame(folder, serializeDocument(getDocument()), getProjectPath()));
                         } catch (error) { setExported(`Game export failed: ${String(error)}`); }
                         finally { setBusy(false); }
                     }}>Export offline 2D game (HTML)…</button>
@@ -1056,7 +1063,7 @@ export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImpo
                         setBusy(true);
                         try {
                             const folder = await api.pickFolder();
-                            if (folder) setExported(await api.exportGame3D(folder, serializeDocument(getDocument()), getProjectPath(), registeredFontPayloads()));
+                            if (folder && isProjectCurrent()) setExported(await api.exportGame3D(folder, serializeDocument(getDocument()), getProjectPath(), registeredFontPayloads()));
                         } catch (error) { setExported(`3D game export failed: ${String(error)}`); }
                         finally { setBusy(false); }
                     }}>Export offline 3D game (HTML)…</button>
@@ -1071,7 +1078,7 @@ export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImpo
                         data-export-tmx="1"
                         onClick={async () => {
                             const folder = await api.pickFolder();
-                            if (!folder) return;
+                            if (!folder || !isProjectCurrent()) return;
                             setBusy(true);
                             try {
                                 // The SAME pure exporter the round-trip test exercises; the main
@@ -1120,7 +1127,7 @@ export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImpo
                                 return;
                             }
                             const folder = await api.pickFolder();
-                            if (!folder) return;
+                            if (!folder || !isProjectCurrent()) return;
                             setBusy(true);
                             try {
                                 setExported(await writeSheet(getDocument(), plan, folder));
@@ -1244,6 +1251,7 @@ export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImpo
                                                 try {
                                                     const prepared = await prepareSequenceImport(api, assetFolder!, assets, s);
                                                     if (!prepared.ok) { setImportNote(prepared.error); return; }
+                                                    if (!isProjectCurrent()) return;
                                                     onImportSequence(prepared.name, prepared.first, prepared.track);
                                                     setImportNote(prepared.note);
                                                 } finally { setBusy(false); }
@@ -1263,7 +1271,9 @@ export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImpo
                                 onClick={async () => {
                                     setBusy(true);
                                     try {
-                                        onPlaceImage(await api.readImageDataUrl(assetFolder!, a.path), a.name);
+                                        const image = await api.readImageDataUrl(assetFolder!, a.path);
+                                        if (!isProjectCurrent()) return;
+                                        onPlaceImage(image, a.name);
                                         setImportNote(`Placed ${a.relative}.`);
                                     } catch (err) {
                                         setImportNote(`Could not read ${a.relative}: ${String(err instanceof Error ? err.message : err)}`);

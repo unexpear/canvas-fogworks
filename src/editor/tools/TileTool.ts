@@ -45,7 +45,7 @@
  * A GESTURE THAT ENDS UP CHANGING NOTHING LEAVES NO HISTORY, which needs saying because this one can
  * reach that state after having committed: drag a rectangle out over cells that already hold the
  * brush, pull it back to the anchor, release. Every other tool here simply never dispatches in that
- * case. This one rolls back to the checkpoint it took at the press, which is also what Escape does.
+ * case. This one cancels its own live revision, which is also what Escape does.
  *
  * NO DOM. Events and a rect in, actions out, so the whole gesture is drivable from a test.
  */
@@ -95,16 +95,13 @@ interface RectDrag {
      * pulling the rectangle back in unpaints what the larger one covered.
      */
     base: Tilemap;
-    /** The history head before the first preview, so Escape — or a net-zero release — leaves no trace. */
-    checkpoint: string;
-    /** Whether any preview has been committed, which is what decides `coalesce`. */
-    dispatched: boolean;
+    gesture: symbol;
     /** Whether the last preview came out identical to `base`. */
     netZero: boolean;
 }
 
 export class TileTool implements Tool {
-    private painting = false;
+    private gesture: symbol | null = null;
     /** The last cell this stroke reached, so the next sample can fill the gap to it. */
     private last: { col: number; row: number } | null = null;
     /** The rectangle gesture in flight, or null. */
@@ -184,15 +181,15 @@ export class TileTool implements Tool {
             // THE PRESS ITSELF PAINTS ONE CELL, so a click with no drag is a single-cell fill rather
             // than a gesture that appears to do nothing until the pointer moves.
             this.rect = {
-                anchor: cell, base: copyTilemap(map), checkpoint: this.dispatcher.getHistoryCheckpoint(),
-                dispatched: false, netZero: true
+                anchor: cell, base: copyTilemap(map), gesture: Symbol("tile rectangle"),
+                netZero: true
             };
             this.previewRect(nodeId, cell);
             return;
         }
-        this.painting = true;
+        this.gesture = Symbol("tile stroke");
         this.last = cell;
-        this.write(nodeId, [cell], false);
+        this.write(nodeId, [cell], this.gesture);
     }
 
     onMouseMove(e: MouseEvent, canvasRect?: DOMRect): void {
@@ -207,37 +204,33 @@ export class TileTool implements Tool {
             if (corner) this.previewRect(nodeId, corner);
             return;
         }
-        if (!this.painting) return;
+        if (!this.gesture) return;
         const nodeId = this.target();
-        if (!nodeId) { this.painting = false; return; }
+        if (!nodeId) { this.gesture = null; return; }
         const cell = this.cellUnder(e, canvasRect, nodeId);
         // OFF THE GRID KEEPS THE STROKE ALIVE but paints nothing, and drops the anchor so coming
         // back does not draw a line across the map from wherever the pointer left it.
         if (!cell) { this.last = null; return; }
         const from = this.last;
         this.last = cell;
-        if (!from) { this.write(nodeId, [cell], true); return; }
+        if (!from) { this.write(nodeId, [cell], this.gesture); return; }
         // THE RUN BETWEEN THE TWO SAMPLES, ends inclusive. `linePoints` returns the start again,
         // which is harmless: writing a cell the value it already holds is not a change, and
         // `withTiles` answers null for an edit that changes nothing.
         this.write(nodeId, linePoints(from.col, from.row, cell.col, cell.row)
-            .map(([col, row]) => ({ col, row })), true);
+            .map(([col, row]) => ({ col, row })), this.gesture);
     }
 
     onMouseUp(): void {
-        this.painting = false;
+        this.gesture = null;
         this.last = null;
         const rect = this.rect;
         this.rect = null;
-        // A RECTANGLE THAT COMMITTED AND THEN CAME BACK TO WHERE IT STARTED leaves the checkpoint
-        // behind it, because the alternative is an undo step that undoes nothing — the same thing
-        // `SetTilemapAction.validate` refuses when a single edit changes nothing, reached here by a
-        // path that goes through several edits to arrive at no change.
-        if (rect && rect.dispatched && rect.netZero) {
-            this.dispatcher.rollbackToCheckpoint(rect.checkpoint);
-            this.refresh();
-        }
+        // Pulling a rectangle back to its original cells should leave no empty undo.
+        if (rect?.netZero && this.dispatcher.cancelGesture(rect.gesture)) this.refresh();
     }
+
+    deactivate(): void { this.onMouseUp(); }
 
     /** Escape abandons the rectangle, leaving neither paint nor history — as the rotate handle does. */
     onKeyDown(e: KeyboardEvent): void {
@@ -245,7 +238,7 @@ export class TileTool implements Tool {
         const rect = this.rect;
         this.rect = null;
         e.preventDefault();
-        if (rect.dispatched) this.dispatcher.rollbackToCheckpoint(rect.checkpoint);
+        this.dispatcher.cancelGesture(rect.gesture);
         this.refresh();
     }
 
@@ -268,13 +261,9 @@ export class TileTool implements Tool {
         const next = this.edited(rect.base, cells) ?? rect.base;
         rect.netZero = next === rect.base;
         const result = this.dispatcher.dispatchAction(
-            new SetTilemapAction(doc, nodeId, next), { coalesce: rect.dispatched }
+            new SetTilemapAction(doc, nodeId, next), { coalesce: rect.gesture }
         );
-        // ONLY A COMMITTED FRAME OPENS THE STEP. Counting a refused one would coalesce the first
-        // real edit into whatever the author did before the gesture.
-        if (!result.success) return;
-        rect.dispatched = true;
-        this.refresh();
+        if (result.success) this.refresh();
     }
 
     /** Replace the connected run of whatever was clicked — one click, one history entry. */
@@ -317,14 +306,8 @@ export class TileTool implements Tool {
         return withTiles(base, edits);
     }
 
-    /**
-     * Write cells onto the LIVE map, and dispatch only if something changed.
-     *
-     * `coalesce` is false for the first commit of a gesture and true after, so a stroke is ONE undo
-     * step — the bargain the rotate handle, the raster brush and the weight brush all make. Opening
-     * with a coalescing commit would merge the stroke into whatever the author did before it.
-     */
-    private write(nodeId: string, cells: readonly { col: number; row: number }[], coalesce: boolean): void {
+    /** A bucket fill is discrete. Every changed segment of a stroke shares its symbol. */
+    private write(nodeId: string, cells: readonly { col: number; row: number }[], coalesce: symbol | false): void {
         const doc = this.dispatcher.getDocument();
         const map = doc.nodes.get(nodeId)?.tilemap;
         if (!map || cells.length === 0) return;

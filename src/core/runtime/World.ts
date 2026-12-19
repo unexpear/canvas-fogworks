@@ -151,6 +151,7 @@
  */
 
 import { DeepReadonly, ReadonlyDocument, ProjectDocument } from "../document/Document";
+import { dropHidden } from "../document/Components";
 import { Node, UserData } from "../document/Node";
 import { ReadonlyTilemap, TILE_EMPTY, tileAt, visibleCells } from "../document/Tilemap";
 import { Tileset, findTileset, tilesetTile } from "../document/Tileset";
@@ -858,14 +859,11 @@ export function playBounds(
 }
 
 export function worldFrom(doc: ReadonlyDocument): WorldState {
+    // A hidden group can hold visible-by-default children. Match the render
+    // hierarchy before creating any bodies or animation players.
+    doc = dropHidden(doc);
     const bodies = new Map<string, Body>();
     for (const node of doc.nodes.values()) {
-        // A HIDDEN NODE IS NOT IN THE WORLD (M18 slice 34). `hidden` already means "out of the
-        // DISPLAYED scene, subtree and all" — and a TEMPLATE is hidden precisely to be a mould
-        // rather than a thing. Minting it anyway made the mushroom template a live body that fell
-        // from its parking spot through the sky and was COLLECTED mid-level, template and all —
-        // found the first time a level parked a dynamic template, measured in the arc replay.
-        if (node.hidden) continue;
         if (bodyTypeOf(node) !== "dynamic") continue;
         const at = worldOffsetOf(doc, node.id);
         if (!at) continue;                        // refused, and `runtimeExclusions` says why

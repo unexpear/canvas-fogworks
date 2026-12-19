@@ -5,7 +5,8 @@
  */
 
 import { ReadonlyDocument } from "../core/document/Document";
-import { ASSET_3D_ID_MAX, Asset3D } from "../core/document/Spatial3D";
+import { ASSET_3D_ID_MAX, Asset3D, IDENTITY_TRANSFORM_3D } from "../core/document/Spatial3D";
+import { copySpatial3D } from "../renderer/Gizmo3D";
 import { Action } from "../core/actions/Action";
 import { SetAssets3DAction } from "../core/actions/SetAssets3DAction";
 import { AddNodeAction } from "../core/actions/AddNodeAction";
@@ -32,23 +33,9 @@ export function environment3DImportActions(doc: ReadonlyDocument, relative: stri
     const existing = [...doc.nodes.values()].find(node => node.spatial3d?.environment);
     const nodeId = existing?.id ?? newId();
     const asset: Asset3D = { id: assetId, kind: "texture", source: relative, name };
-    const previous = existing?.spatial3d;
-    const spatial: import("../core/document/Spatial3D").Spatial3D = previous
-        ? { transform: { position: { ...previous.transform.position }, rotation: { ...previous.transform.rotation },
-            scale: { ...previous.transform.scale } },
-            ...(previous.camera ? { camera: { ...previous.camera } } : {}),
-            ...(previous.light ? { light: { ...previous.light, color: { ...previous.light.color } } } : {}),
-            ...(previous.renderable ? { renderable: { meshAssetId: previous.renderable.meshAssetId,
-                ...(previous.renderable.materialAssetIds
-                    ? { materialAssetIds: [...previous.renderable.materialAssetIds] } : {}) } } : {}),
-            ...(previous.collider ? { collider: previous.collider.kind === "box"
-                ? { kind: "box" as const, halfExtents: { ...previous.collider.halfExtents } }
-                : { ...previous.collider } } : {}),
-            environment: { textureAssetId: assetId, intensity: previous.environment!.intensity,
-                rotationDegrees: previous.environment!.rotationDegrees } }
-        : { transform: { position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 },
-            scale: { x: 1, y: 1, z: 1 } },
-            environment: { textureAssetId: assetId, intensity: 1, rotationDegrees: 0 } };
+    // Changing the environment must preserve every other component on the same node.
+    const spatial = copySpatial3D(existing?.spatial3d ?? { transform: IDENTITY_TRANSFORM_3D });
+    spatial.environment = { intensity: 1, rotationDegrees: 0, ...spatial.environment, textureAssetId: assetId };
     const actions: Action[] = [new SetAssets3DAction(doc, [...(doc.assets3d ?? []) as Asset3D[], asset])];
     if (!existing) actions.push(new AddNodeAction(doc, "core.rectangle", 0, 0, 1, 1, "none", nodeId));
     actions.push(new SetSpatial3DAction(doc, nodeId, spatial));

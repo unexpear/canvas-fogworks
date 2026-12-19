@@ -77,6 +77,9 @@ broke a test whose subject was still true. Both are fixed.
 
 ## Paint side — against Pixelorama
 
+Each raster, tile or weight stroke gets its own undo step, including strokes begun on
+an unchanged pixel or cell. Pausing mid-stroke keeps the same step.
+
 | Feature | Canvas Fogworks | Note |
 |---|---|---|
 | Pencil / brush, eraser, size, roundness | **have** | `RasterTool`, `paint/Brush` |

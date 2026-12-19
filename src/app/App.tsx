@@ -16,6 +16,8 @@ import { stepGameplay } from "../core/runtime/GameplaySession";
 import { RuntimeAudio } from "./RuntimeAudio";
 import { SetSaveMigrationsAction } from "../core/actions/SetSaveMigrationsAction";
 import { SaveMigrationsPanel } from "./SaveMigrationsPanel";
+import { LogicEditor, LogicCommands } from "./LogicEditor";
+import { LogicIcon } from "./LogicLibrary";
 import { BehaviorDebugPanel } from "./BehaviorDebugPanel";
 import { advanceBehaviors2D } from "../core/runtime/GameplaySession";
 import { advanceBehaviors3D } from "../core/runtime/Gameplay3D";
@@ -428,6 +430,10 @@ export function App() {
  */
     const [lastShape, setLastShape] = useState<ShapeKind>("rectangle");
     const [workspace, setWorkspace] = useState<Workspace>("design");
+    const [logicOpen, setLogicOpen] = useState(false);
+    const logicCommands = useRef<LogicCommands>(null);
+    const logicOpenRef = useRef(false);
+    logicOpenRef.current = logicOpen;
     /**
      * The `core.text` node being edited ON THE CANVAS, or null.
      *
@@ -571,9 +577,11 @@ export function App() {
     const world3dRef = useRef<World3DState | null>(null);
     const world3dLastAtRef = useRef<number | null>(null);
     const campaignRef = useRef(emptyCampaign());
-    /** Invalidates an asynchronous rehydrate when another project replaces the document. */
-    const meshHydrationGenerationRef = useRef(0);
+    // A path can be reused, even by reopening the same file during an import.
+    const projectGenerationRef = useRef(0);
+    const projectGeneration = projectGenerationRef.current;
     type GizmoDragBase = {
+        gesture: symbol;
         nodeId: string;
         start: Spatial3D;
         clientX: number;
@@ -586,6 +594,7 @@ export function App() {
     })) | null>(null);
     const orbitTarget3dRef = useRef({ x: 0, y: 0, z: 0 });
     const cameraDrag3dRef = useRef<null | {
+        gesture: symbol;
         nodeId: string; start: Spatial3D; target: { x: number; y: number; z: number };
         clientX: number; clientY: number; viewportHeight: number; mode: "orbit" | "pan"; buttonMask: number;
     }>(null);
@@ -727,7 +736,7 @@ export function App() {
 
     // Both the controller and individual tools own unfinished gestures. Native events can
     // arrive immediately after Open, before React has rendered the new document.
-    type EditorTools = Record<string, Tool> & { pen: PenTool };
+    type EditorTools = Record<string, Tool>;
     const projectToolsRef = useRef<{ controller: ToolController; tools: EditorTools } | null>(null);
     const resetProjectTools = () => {
         const controller = new ToolController(dispatcher, es, refresh);
@@ -1110,11 +1119,7 @@ export function App() {
         }
     }, [dispatcher, es, refresh]);
     const setTool = useCallback((name: string) => {
-        // Switching away mid-stroke abandons it: a preview that outlived its tool would hang
-        // on screen with nothing able to finish or cancel it.
         const { tools, controller } = projectToolsRef.current!;
-        const leaving = tools.pen;
-        if (name !== "pen" && leaving) leaving.cancel();
         controller.setTool(tools[name] ?? tools.select);
         es.activeTool = name;
         setToolName(name);
@@ -1156,6 +1161,7 @@ export function App() {
                             : orbitTarget3dRef.current;
                         orbitTarget3dRef.current = orbitTarget;
                         cameraDrag3dRef.current = {
+                            gesture: Symbol("camera"),
                             nodeId: frame.cameraNodeId, start: copySpatial3D(cameraNode.spatial3d), target: orbitTarget,
                             clientX: e.clientX, clientY: e.clientY, viewportHeight: rect.height,
                             mode: e.shiftKey ? "pan" : "orbit", buttonMask: e.button === 1 ? 4 : 1
@@ -1180,6 +1186,7 @@ export function App() {
                     if (node?.spatial3d && (rotateHandle || axisHandle)) {
                         const s = node.spatial3d;
                         const base = {
+                            gesture: Symbol("gizmo"),
                             nodeId: selected,
                             start: copySpatial3D(s),
                             clientX: e.clientX,
@@ -1234,7 +1241,7 @@ export function App() {
                     : { spatial: orbitCamera3D(cameraDrag.start, cameraDrag.target, dx, dy), target: cameraDrag.target };
                 orbitTarget3dRef.current = result.target;
                 dispatcher.dispatchAction(new SetSpatial3DAction(
-                    dispatcher.getDocument(), cameraDrag.nodeId, result.spatial), { coalesce: true });
+                    dispatcher.getDocument(), cameraDrag.nodeId, result.spatial), { coalesce: cameraDrag.gesture });
                 refresh(); e.preventDefault(); return;
             }
             const drag = gizmoDrag3dRef.current;
@@ -1246,7 +1253,7 @@ export function App() {
                         ? scaledSpatial3D(drag.start, drag.handle, e.clientX - drag.clientX, e.clientY - drag.clientY)
                         : translatedSpatial3D(drag.start, drag.handle, e.clientX - drag.clientX, e.clientY - drag.clientY);
                 dispatcher.dispatchAction(new SetSpatial3DAction(
-                    dispatcher.getDocument(), drag.nodeId, next), { coalesce: true });
+                    dispatcher.getDocument(), drag.nodeId, next), { coalesce: drag.gesture });
                 refresh();
                 e.preventDefault();
                 return;
@@ -1260,6 +1267,7 @@ export function App() {
         };
         const syncPlayInput = () => { es.input = platformerInput(inputActionsRef.current!); };
         const handleKeyDown = (e: KeyboardEvent) => {
+            if (logicOpenRef.current) return;
             const toolController = projectToolsRef.current!.controller;
             // WHILE PLAYING THE KEYBOARD IS THE GAME'S, and it takes the key before any shortcut
             // sees it. THE COLLISION IS THE ARROWS, and it is not a tidiness question: an arrow is
@@ -1306,8 +1314,7 @@ export function App() {
                     if (e.defaultPrevented) return;
                     const drag = gizmoDrag3dRef.current;
                     if (drag) {
-                        dispatcher.dispatchAction(new SetSpatial3DAction(
-                            dispatcher.getDocument(), drag.nodeId, drag.start), { coalesce: true });
+                        dispatcher.cancelGesture(drag.gesture);
                         gizmoDrag3dRef.current = null;
                         refresh();
                         e.preventDefault();
@@ -1315,8 +1322,7 @@ export function App() {
                     }
                     const cameraDrag = cameraDrag3dRef.current;
                     if (cameraDrag) {
-                        dispatcher.dispatchAction(new SetSpatial3DAction(
-                            dispatcher.getDocument(), cameraDrag.nodeId, cameraDrag.start), { coalesce: true });
+                        if (dispatcher.cancelGesture(cameraDrag.gesture)) orbitTarget3dRef.current = cameraDrag.target;
                         cameraDrag3dRef.current = null; refresh(); e.preventDefault(); return;
                     }
                     const cancel = resolveShortcut(e);
@@ -1878,6 +1884,7 @@ export function App() {
 
     /** Called after a successful replacement, including recovery and built-in exercises. */
     const resetProjectRuntime = () => {
+        setLogicOpen(false);
         runtimeProjectRef.current.reset();
         campaignRef.current = emptyCampaign();
         audioRef.current?.stop();
@@ -1895,7 +1902,7 @@ export function App() {
         gizmoDrag3dRef.current = null;
         cameraDrag3dRef.current = null;
         orbitTarget3dRef.current = { x: 0, y: 0, z: 0 };
-        meshHydrationGenerationRef.current++;
+        projectGenerationRef.current++;
         meshLibrary3dRef.current.clear();
         environmentLibrary3dRef.current.clear();
     };
@@ -1939,6 +1946,11 @@ export function App() {
              * renderer is a real state, and it should degrade to a dead click, not a crash.
              */
             api.onMenuCommand((command: string) => {
+                if (logicOpenRef.current && !command.startsWith("file.")) {
+                    logicCommands.current?.run(command);
+                    return;
+                }
+                if (command === "file.export") setLogicOpen(false);
                 switch (command) {
                     case "file.new": startUntitledProject(); return;
                     case "file.save": {
@@ -2035,10 +2047,10 @@ export function App() {
                     resetProjectRuntime();
                     projectSession.adopt();
                     setFileStatus("Opened.");
-                    const generation = meshHydrationGenerationRef.current;
+                    const generation = projectGenerationRef.current;
                     const assets = dispatcher.getDocument().assets3d ?? [];
                     void rehydrateAssets3D(api, filePath, assets).then(({ meshes, failures }) => {
-                        if (generation !== meshHydrationGenerationRef.current
+                        if (generation !== projectGenerationRef.current
                             || currentFilePathRef.current !== filePath) return;
                         // Preserve anything imported while the persisted files were loading.
                         for (const [id, mesh] of meshLibrary3dRef.current) meshes.set(id, mesh);
@@ -2049,7 +2061,7 @@ export function App() {
                         refresh();
                     }).catch(error => console.error("3D asset reload failed:", error));
                     void rehydrateEnvironments3D(api, filePath, assets).then(({ environments, failures }) => {
-                        if (generation !== meshHydrationGenerationRef.current
+                        if (generation !== projectGenerationRef.current
                             || currentFilePathRef.current !== filePath) return;
                         for (const [id, image] of environmentLibrary3dRef.current) environments.set(id, image);
                         environmentLibrary3dRef.current = environments;
@@ -2218,7 +2230,12 @@ export function App() {
         const api = window.electronAPI;
         const projectFilePath = currentFilePathRef.current;
         if (!api || !projectFilePath) throw new Error("Save the project before importing a 3D model.");
+        const generation = projectGenerationRef.current;
         const relative = await api.project3DSource(projectFilePath, filePath);
+        if (generation !== projectGenerationRef.current) return;
+        if (currentFilePathRef.current !== projectFilePath) {
+            throw new Error("The project moved during import. Choose the file again to resolve its new path.");
+        }
         const doc = dispatcher.getDocument();
         const plan = asset3DImportActions(doc, relative, name, generateUUID, loaded.materials);
         if (dispatcher.dispatchAction(new TransactionAction(doc, "import-3d", plan.actions)).success) {
@@ -2235,7 +2252,12 @@ export function App() {
                                                     image: HdrEnvironmentImage) => {
         const api = window.electronAPI, projectFilePath = currentFilePathRef.current;
         if (!api || !projectFilePath) throw new Error("Save the project before importing an HDR environment.");
+        const generation = projectGenerationRef.current;
         const relative = await api.projectEnvironmentSource(projectFilePath, filePath);
+        if (generation !== projectGenerationRef.current) return;
+        if (currentFilePathRef.current !== projectFilePath) {
+            throw new Error("The project moved during import. Choose the file again to resolve its new path.");
+        }
         const doc = dispatcher.getDocument();
         const plan = environment3DImportActions(doc, relative, name, generateUUID);
         if (dispatcher.dispatchAction(new TransactionAction(doc, "import-hdr-environment", plan.actions)).success) {
@@ -2523,6 +2545,11 @@ export function App() {
                 ? (es.isDragging ? "grabbing" : "grab")
                 : "default");
 
+    const openLogic = () => {
+        es.playingTimeline = false;
+        setEditingTextId(null);
+        setLogicOpen(true);
+    };
     const toggleRuntime = () => {
         runtimeProjectRef.current.reset();
         campaignRef.current = emptyCampaign();
@@ -2601,6 +2628,8 @@ export function App() {
 
     return (
         <div style={{ display: "flex", flexDirection: "column", height: "100vh", background: UI.bg, color: UI.text }}>
+            {logicOpen && <LogicEditor initialId={selectedNodeId} dispatcher={dispatcher} onSave={saveProject}
+                fileStatus={fileStatus} onClose={()=>setLogicOpen(false)} commandRef={logicCommands}/>}
             {/* Tools and document commands. Its height is its own again: the tool options moved
                     to their own row below, so nothing this row does can push the canvas around. */}
                 <div style={{ display: "flex", alignItems: "center", alignContent: "flex-start", flexWrap: "wrap", rowGap: 4, padding: "4px 8px", background: UI.panel, borderBottom: `1px solid ${UI.line}`, gap: 4 }}>
@@ -2632,6 +2661,12 @@ export function App() {
                     onAddLight={addLight3D}
                     onCompose2D={composeSelected2DIn3D}
                 />
+                <button aria-label="Open Logic editor" title={es.playing ? "Stop Play to edit logic" : "Logic · Visual scripting"}
+                    disabled={es.playing} onClick={openLogic}
+                    style={{display:"inline-flex",alignItems:"center",gap:5,background:"#2d2946",border:"1px solid #484165",
+                        borderRadius:4,color:"#cfbeff",fontSize:11,padding:"3px 8px",cursor:es.playing?"default":"pointer"}}>
+                    <LogicIcon name="logic" size={14}/> Logic
+                </button>
                 {es.selectedNodeIds.length === 1
                     && dispatcher.getDocument().nodes.get(es.selectedNodeIds[0])?.type === "core.boolean" && (
                     // A LIVE boolean is selected: offer the operation itself. This is the whole
@@ -3278,6 +3313,8 @@ export function App() {
                     <div style={{ width: 240, background: UI.panel, borderLeft: `1px solid ${UI.line}`, padding: 10, overflow: "auto" }}>
                         <div style={PANEL_HEADING}>Folders</div>
                         <FoldersDrawer
+                            key={projectGeneration}
+                            isProjectCurrent={() => projectGeneration === projectGenerationRef.current}
                             getProjectPath={() => currentFilePathRef.current}
                             onPlaceImage={placeAsset}
                             getDocument={() => dispatcher.getDocument()}
@@ -3315,6 +3352,11 @@ export function App() {
                         <div style={{ fontSize: 11, lineHeight: 1.6 }}>
                             <div style={{ color: "#666", marginBottom: 6 }}>{nodeTypeLabel(node.type)} — {selectedNodeId.slice(0, 8)}</div>
 
+                            {dispatcher.getDocument().nodes.has(selectedNodeId) && !es.playing &&
+                                <button onClick={openLogic} style={{display:"flex",alignItems:"center",gap:6,color:"#c7b7ff",
+                                    background:"#27233e",border:"1px solid #41385f",padding:"5px 9px",borderRadius:4,cursor:"pointer"}}>
+                                    <LogicIcon name="logic"/>{node.entity?.behavior || node.entity?.behaviorAssetId ? "Edit logic" : "Add logic"}
+                                </button>}
                             <InspectorSection title="Identity">
                                 <label style={INSPECTOR_LABEL}>Name</label>
                                 <TextInput

@@ -182,10 +182,14 @@ export function queryCollisions3D(world: World3DState, nodeId: string): string[]
     return hits.sort();
 }
 
+function canStepWorld3D(world: World3DState): boolean {
+    return !world.behaviorState?.debug.paused && world.outcome === "running" && !world.transitionTo;
+}
+
 /** One fixed simulation step. Static colliders reject dynamic movement axis-by-axis. */
 export function stepWorld3D(doc: ReadonlyDocument, world: World3DState,
                             inputs: ReadonlyMap<string, Input3D> = new Map()): World3DState {
-    if (world.behaviorState?.debug.paused || world.outcome !== "running" || world.transitionTo) return world;
+    if (!canStepWorld3D(world)) return takeWorldSounds(world).world;
     const authored = doc; doc = materializeGameplay3D(doc, world);
     const bodies = new Map<string, Body3D>();
     const diagnostics: string[] = [];
@@ -298,6 +302,7 @@ export function takeWorldSounds(world: World3DState): { world: World3DState; sou
 /** Runs a bounded fixed-step accumulator, preventing a stalled frame from spiralling. */
 export function advanceWorld3D(doc: ReadonlyDocument, world: World3DState, elapsedSeconds: number,
                                inputs: ReadonlyMap<string, Input3D> = new Map()): World3DState {
+    if (!canStepWorld3D(world)) return takeWorldSounds(world).world;
     let accumulator = Math.min(MAX_STEPS_PER_FRAME_3D * FIXED_STEP_3D,
         world.accumulator + Math.max(0, elapsedSeconds));
     let next = world, count = 0;
@@ -305,6 +310,12 @@ export function advanceWorld3D(doc: ReadonlyDocument, world: World3DState, elaps
     while (accumulator + 1e-12 >= FIXED_STEP_3D && count++ < MAX_STEPS_PER_FRAME_3D) {
         next = stepWorld3D(doc, next, inputs); accumulator -= FIXED_STEP_3D;
         for (const sound of next.sounds ?? []) if (sounds.length < MAX_RULE_SOUNDS) sounds.push(sound);
+        // Keep the step's cues exactly once and discard time after the stop. A
+        // debugger resume should only advance by time spent running.
+        if (!canStepWorld3D(next)) {
+            accumulator = 0;
+            break;
+        }
     }
     const carried = { ...next };
     delete carried.sounds;

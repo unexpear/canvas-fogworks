@@ -73,6 +73,10 @@ Neither structural typing nor bundling proves a hostile host safe.
 
 ## Lifecycle and failure behavior retained
 
+Within each mesh or HDR reload, IDs with the same source string share one read and
+decode of the source and its dependencies. Treat the returned buffers as read-only.
+Each ID still receives its own failure report. The next reload reads the source again.
+
 1. Each transition increments a generation before the level read.
 2. The destination is deserialized, then model/material sources and HDR libraries stage privately.
 3. Only the current generation publishes document, resolved key and both libraries together.

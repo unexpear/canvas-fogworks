@@ -322,10 +322,15 @@ export class ShapeTool implements Tool {
 
     onKeyDown(e: KeyboardEvent): void {
         if (e.key === "Escape" && this.isDragging) {
-            this.cancel();
+            this.deactivate();
             e.preventDefault();               // claimed: Escape cancels rather than deselecting
-            this.refresh();
         }
+    }
+
+    deactivate(): void {
+        if (!this.isDragging) return;
+        this.cancel();
+        this.refresh();
     }
 
     private cancel(): void {

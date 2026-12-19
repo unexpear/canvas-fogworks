@@ -7,7 +7,7 @@ import { createEmptyDocument } from "../core/document/Document";
 import { Node } from "../core/document/Node";
 import { MeshPrimitive, MESH_IDENTITY } from "../core/import/MeshData";
 import { buildFrame3D, captureFrame3D, litColor3D, MAT4_IDENTITY, MeshLibrary3D, multiplyMat4,
-    pickCapture3D, projectionMatrix3D, transformMatrix3D } from "./Scene3D";
+    pickCapture3D, projectionMatrix3D, transformMatrix3D, transformPoint4 } from "./Scene3D";
 import { pickColor3D, pickIndex3D, webGL3DShaderSources } from "./emitWebGL3D";
 import { animatedTriangle } from "../core/examples/AnimatedTriangle";
 
@@ -173,6 +173,8 @@ describe("3D viewport frame", () => {
         expect(frame.draws[0].model[0]).toBeCloseTo(2);
         expect(frame.draws[0].model[5]).toBeCloseTo(1);
         expect(frame.draws[1]).toMatchObject({ nodeId: "billboard", unlit: true });
+        expect(frame.draws[1].primitive).toBe(frame.draws[0].primitive);
+        expect(frame.draws[1].model).not.toEqual(frame.draws[0].model);
     });
 
     test("samples a skinned glTF on the gpu and keeps the bind-pose positions", () => {
@@ -244,4 +246,89 @@ test("a directional light fits more vertices than can be passed as function argu
     for (let i = 0; i < dense.length; i += primitive.positions.length) dense.set(primitive.positions, i);
     const expected = shadowFor(primitive.positions);
     shadowFor(dense).forEach((value, i) => expect(value).toBeCloseTo(expected[i], 9));
+});
+
+test("the shadow fit weights repeated placements by vertex count and includes both depth extremes", () => {
+    const doc = createEmptyDocument(), sun = node("sun", 0);
+    delete sun.spatial3d!.renderable;
+    sun.spatial3d!.light = { kind: "directional", color: { x: 1, y: 1, z: 1 }, intensity: 1 };
+    const left = node("left", -3), right = node("right", 9);
+    left.spatial3d!.transform.position.x = -5;
+    right.spatial3d!.transform.position.x = 7;
+    right.spatial3d!.transform.scale.x = 2;
+    for (const n of [sun, left, right]) {
+        doc.nodes.set(n.id, n);
+        doc.rootNodeUuids.push(n.id);
+    }
+    const shared = { name: "triangle", matrix: [...MESH_IDENTITY], primitive };
+    const frame = buildFrame3D(doc, new Map([
+        ["left", { instances: [shared, shared] }],
+        ["right", { instances: [shared] }]
+    ]), 64, 64);
+    const projection = frame.shadow!.lightViewProjection;
+    // The centroid of the nine world-space points is (-1, -1/3, 1).
+    // (9, -1, 9) is farthest. The near side faces the positive Z axis.
+    const padding = 0.02 * Math.hypot(10, -2 / 3, 8);
+    expect(transformPoint4(projection, -6 - padding, -1 - padding, -3 - padding)[0]).toBeCloseTo(-1, 10);
+    const near = transformPoint4(projection, 9 + padding, 1 + padding, 9 + padding);
+    expect(near[0]).toBeCloseTo(1, 10);
+    expect(near[1]).toBeCloseTo(1, 10);
+    expect(near[2]).toBeCloseTo(-1, 10);
+    expect(transformPoint4(projection, 0, 0, -3 - padding)[2]).toBeCloseTo(1, 10);
+});
+
+test("reference captures pick the skinned pose and leave the shared rest mesh intact", () => {
+    const doc = createEmptyDocument(), model = node("model", 0);
+    doc.nodes.set(model.id, model); doc.rootNodeUuids = [model.id];
+    const draw = { name: "triangle", matrix: [...MESH_IDENTITY], primitive };
+    const frame = buildFrame3D(doc, new Map([["model", { instances: [draw] }]]), 64, 64);
+    const bind = captureFrame3D(frame, 64, 64);
+    const palette = new Float32Array(4 * 16);
+    for (let joint = 0; joint < 4; joint++) {
+        palette.set(MESH_IDENTITY, 16 * joint);
+        palette[16 * joint + 12] = joint;
+    }
+    frame.draws[0].skin = {
+        joints: new Float32Array([3, 2, 1, 0, 3, 2, 1, 0, 3, 2, 1, 0]),
+        weights: new Float32Array([0.5, 0.25, 0.125, 0.125, 0.5, 0.25, 0.125, 0.125, 0.5, 0.25, 0.125, 0.125]),
+        palette
+    };
+    const posed = captureFrame3D(frame, 64, 64);
+    expect(pickCapture3D(bind, 32, 32)).toBe("model");
+    expect(pickCapture3D(posed, 32, 32)).toBeNull();
+    expect(pickCapture3D(posed, 55, 32)).toBe("model");
+    // Four translation influences move each vertex by 3/2 + 2/4 + 1/8.
+    const baked = { ...draw, primitive: { ...primitive, positions: primitive.positions.map(
+        (value, i) => i % 3 === 0 ? value + 2.125 : value) } };
+    const cpu = buildFrame3D(doc, new Map([["model", { instances: [baked] }]]), 64, 64);
+    expect(posed).toEqual(captureFrame3D(cpu, 64, 64));
+    delete frame.draws[0].skin;
+    expect(captureFrame3D(frame, 64, 64)).toEqual(bind);
+});
+
+test("reference depth rejects fragments beyond either camera clip plane", () => {
+    const doc = createEmptyDocument(), camera = node("camera", 5, true);
+    camera.spatial3d!.camera = { kind: "orthographic", near: 1, far: 10, verticalSize: 4 };
+    const near = node("near", 4.5), far = node("far", -5.5);
+    for (const n of [camera, near, far]) {
+        doc.nodes.set(n.id, n); doc.rootNodeUuids.push(n.id);
+    }
+    const mesh = { instances: [{ name: "triangle", matrix: [...MESH_IDENTITY], primitive }] };
+    const capture = () => captureFrame3D(buildFrame3D(doc, new Map([["near", mesh], ["far", mesh]]), 64, 64), 64, 64);
+    expect(pickCapture3D(capture(), 32, 32)).toBeNull();
+    near.hidden = true;
+    expect(pickCapture3D(capture(), 32, 32)).toBeNull();
+    far.spatial3d!.transform.position.z = 0;
+    expect(pickCapture3D(capture(), 32, 32)).toBe("far");
+});
+
+test("an edge-on double-sided triangle cannot claim a pixel with undefined depth", () => {
+    const doc = createEmptyDocument(), model = node("model", 0);
+    doc.nodes.set(model.id, model); doc.rootNodeUuids = [model.id];
+    const edge = { ...primitive, positions: new Float32Array([-1, 0, 0, 0, 0, 1, 1, 0, 0]) };
+    const frame = buildFrame3D(doc, new Map([["model", {
+        instances: [{ name: "edge", matrix: [...MESH_IDENTITY], primitive: edge }]
+    }]]), 65, 65);
+    frame.draws[0].doubleSided = true;
+    expect(pickCapture3D(captureFrame3D(frame, 65, 65), 32, 32)).toBeNull();
 });

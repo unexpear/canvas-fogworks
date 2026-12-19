@@ -132,10 +132,15 @@ export class SelectTool implements Tool {
     onKeyDown(e: KeyboardEvent): void {
         // Escape cancels an in-flight marquee (parity with move/resize/draw); selection is left as-is.
         if (e.key === "Escape" && this.marqueeActive) {
-            this.resetMarquee();
+            this.deactivate();
             e.preventDefault();               // claimed: Escape cancels rather than deselecting
-            this.refresh();
         }
+    }
+
+    deactivate(): void {
+        if (!this.marqueeActive) return;
+        this.resetMarquee();
+        this.refresh();
     }
 
     /** Drop any in-flight marquee (both the gesture flag and the drawn overlay rect). */

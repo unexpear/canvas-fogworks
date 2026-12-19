@@ -9,6 +9,8 @@ import { loadAsset3D, rehydrateAssets3D, environment3DImportActions, loadEnviron
     rehydrateEnvironments3D } from "./Asset3DImportWorkflow";
 import { asset3DImportActions } from "./Asset3DImportWorkflow";
 import { createEmptyDocument } from "../core/document/Document";
+import { IDENTITY_TRANSFORM_3D, Spatial3D } from "../core/document/Spatial3D";
+import { solidLeaf3D } from "../core/geometry/SolidTree3D";
 import { ActionDispatcher } from "../core/actions/ActionDispatcher";
 import { TransactionAction } from "../core/actions/TransactionAction";
 
@@ -72,6 +74,78 @@ describe("3D asset import workflow", () => {
         expect(broken.failures[0]).toMatchObject({ assetId: plan.assetId, source: "environment/studio.hdr" });
     });
 
+    test.each<[string, Omit<Spatial3D, "transform">]>([
+        ["solid collision", { solidTree: solidLeaf3D("wall", { kind: "wall", width: 5, height: 3, depth: 1 }),
+            blockoutCollision: true }],
+        ["blockout", { blockout: { kind: "ramp", width: 3, height: 2, depth: 1 }, blockoutCollision: false }],
+        ["animation", { renderable: { meshAssetId: "model" }, animation: { clip: 2, speed: 1.5, loop: false } }],
+        ["composed sprite", { composition2d: { mode: "billboard", pixelsPerUnit: 24, lit: true } }]
+    ])("replacing an HDR environment preserves %s on its node through undo and redo", (_, components) => {
+        const doc = createEmptyDocument();
+        const environment = { textureAssetId: "old", intensity: 0.6, rotationDegrees: 30 };
+        const spatial3d = { transform: IDENTITY_TRANSFORM_3D, ...components, environment };
+        doc.assets3d = [{ id: "old", kind: "texture", source: "old.hdr" },
+            { id: "model", kind: "mesh", source: "triangle.gltf" }];
+        doc.nodes.set("sky", { id: "sky", type: "core.rectangle", parent: null, children: [],
+            geometry: { x: 0, y: 0, width: 5, height: 5 }, style: { fill: "none", opacity: 1 }, layout: {}, spatial3d });
+        doc.rootNodeUuids.push("sky");
+        const dispatcher = new ActionDispatcher(doc);
+        const plan = environment3DImportActions(doc, "new.hdr", "New", () => "new");
+        expect(plan.nodeId).toBe("sky");
+        expect(dispatcher.dispatchAction(new TransactionAction(doc, "replace HDR", plan.actions)).success).toBe(true);
+        const current = () => dispatcher.getDocument().nodes.get("sky")!.spatial3d;
+        const expected = { ...spatial3d, environment: { ...environment, textureAssetId: "new" } };
+        expect(current()).toEqual(expected);
+        expect(environment.textureAssetId).toBe("old");
+        dispatcher.undo();
+        expect(current()).toEqual(spatial3d);
+        dispatcher.redo();
+        expect(current()).toEqual(expected);
+    });
+
+    test("one HDR read per exact source in a load, with errors attributed to every id", async () => {
+        const readProjectEnvironmentFile = jest.fn(async (_project: string, source: string) =>
+            source === "bad.hdr" ? "AA==" : hdrBase64());
+        const assets = ["sky.hdr", "bad.hdr", "sky.hdr", "sky.HDR", "bad.hdr", "skip.png"]
+            .map((source, index) => ({ kind: "texture" as const, id: String(index), source }));
+        const { environments, failures } = await rehydrateEnvironments3D({ readProjectEnvironmentFile }, "a.vde", assets);
+        expect(readProjectEnvironmentFile.mock.calls).toEqual([
+            ["a.vde", "sky.hdr"], ["a.vde", "bad.hdr"], ["a.vde", "sky.HDR"]
+        ]);
+        expect([...environments.keys()]).toEqual(["0", "2", "3"]);
+        expect(environments.get("0")).toBe(environments.get("2"));
+        expect(failures.map(f => f.assetId)).toEqual(["1", "4"]);
+        const again = await rehydrateEnvironments3D({ readProjectEnvironmentFile }, "b.vde", assets);
+        expect(readProjectEnvironmentFile).toHaveBeenCalledTimes(6);
+        expect(again.environments.get("0")).not.toBe(environments.get("0"));
+    });
+
+    test("one mesh decode per source includes its sidecars and retries failed reads on the next load", async () => {
+        const model = JSON.parse(fixture);
+        const buffer = model.buffers[0].uri.split(",")[1];
+        model.buffers[0].uri = "mesh.bin";
+        const reader = {
+            readProject3DFile: jest.fn(async (_project: string, _source: string) => asBase64(JSON.stringify(model)))
+                .mockRejectedValueOnce("unavailable"),
+            readProject3DSidecar: jest.fn(async () => buffer)
+        };
+        const assets = ["a.gltf", "b.gltf", "a.gltf", "b.gltf"]
+            .map((source, index) => ({ kind: "mesh" as const, id: String(index), source }));
+        const { meshes, failures } = await rehydrateAssets3D(reader, "scene.vde", assets);
+        expect(reader.readProject3DFile.mock.calls).toEqual([["scene.vde", "a.gltf"], ["scene.vde", "b.gltf"]]);
+        expect(reader.readProject3DSidecar).toHaveBeenCalledTimes(1);
+        expect(reader.readProject3DSidecar).toHaveBeenCalledWith("scene.vde", "b.gltf", "mesh.bin");
+        expect(failures.map(f => [f.assetId, f.error.message])).toEqual([["0", "unavailable"], ["2", "unavailable"]]);
+        expect([...meshes.keys()]).toEqual(["1", "3"]);
+        expect(meshes.get("1")).toBe(meshes.get("3"));
+        const restored = await rehydrateAssets3D(reader, "scene.vde", assets);
+        expect(restored.failures).toEqual([]);
+        expect([...restored.meshes.keys()]).toEqual(["0", "1", "2", "3"]);
+        expect(restored.meshes.get("1")).not.toBe(meshes.get("1"));
+        expect(restored.meshes.get("0")).not.toBe(restored.meshes.get("1"));
+        expect(reader.readProject3DSidecar).toHaveBeenCalledTimes(3);
+    });
+
     test("reuses an existing authored camera", () => {
         const doc = createEmptyDocument();
         let id = 0;
@@ -132,8 +206,36 @@ describe("3D asset import workflow", () => {
         const loadedExternal = await loadAsset3D({
             read3DFile: async () => asBase64(JSON.stringify(embedded)), read3DSidecar: sidecar
         }, "chosen", "models/triangle.gltf");
+        expect(sidecar).toHaveBeenCalledTimes(1);
         expect(sidecar).toHaveBeenCalledWith("chosen", "models/triangle.gltf", "albedo.jpg");
         expect(loadedExternal.mesh.materials?.[0].baseColorTexture).toBe("data:image/jpeg;base64,BAUG");
+    });
+
+    test("an embedded texture reads only its byte range across the base64 chunk boundary", async () => {
+        const json = JSON.parse(fixture);
+        const image = Buffer.alloc(32771, 0xfa);
+        image[0] = 0xff;
+        image[1] = 0xd8;
+        image[2] = 0xff;
+        const vertices = Buffer.from(json.buffers[0].uri.split(",")[1], "base64");
+        const payload = Buffer.concat([vertices, Buffer.alloc(2), image, Buffer.alloc(3)]);
+        json.buffers = [{ uri: "mesh.bin", byteLength: payload.byteLength }];
+        const bufferView = json.bufferViews.length;
+        json.bufferViews.push({ buffer: 0, byteOffset: vertices.length + 2, byteLength: image.length });
+        json.images = [{ bufferView }];
+        json.textures = [{ source: 0 }];
+        json.materials[0].pbrMetallicRoughness.baseColorTexture = { index: 0 };
+        const sidecar = jest.fn(async () => payload.toString("base64"));
+        const result = await loadAsset3D({
+            read3DFile: async () => asBase64(JSON.stringify(json)), read3DSidecar: sidecar
+        }, "chosen", "model.gltf");
+        expect(sidecar).toHaveBeenCalledTimes(1);
+        expect(result.mesh.materials?.[0].baseColorTexture).toBe("data:image/jpeg;base64," + image.toString("base64"));
+    });
+
+    test("invalid base64 cannot silently load as a shorter valid model", async () => {
+        await expect(loadAsset3D({ read3DFile: async () => asBase64(fixture) + "!", read3DSidecar: jest.fn() },
+            "chosen", "model.gltf")).rejects.toThrow();
     });
 
     test("resolves an external buffer through the confined sidecar channel", async () => {

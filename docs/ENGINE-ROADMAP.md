@@ -1,6 +1,7 @@
 # Canvas Fogworks — full engine development plan
 
 <!-- describes: src/core/document, src/core/runtime, src/core/export, src/core/script, src/runtime, src/renderer, src/app/RuntimeAudio.ts, package.json -->
+<!-- Reviewed 2026-12-19. Shared source decoding and faster shadow fitting leave the large-scene acceptance criteria in place. -->
 <!-- Reviewed 2026-12-19. Tag builds package the editor for Windows and Linux. Signing, clean-machine game acceptance and hardware verification remain separate. -->
 <!-- re-read 2026-10-04: the inspector authors the save-migration list. Package signature verification fail-closes without a certificate, publisher and matching trust anchor. World-partition cells can stream declared buffer/image/HDR payloads around a caller focus. The packaged player does not drive that focus. No clean-machine EXE, release certificate or publisher is recorded. Full prefabs remain open. F1 stays open. -->
 <!-- re-read 2026-10-02: player progress can adopt an explicitly listed previous content hash.
@@ -54,8 +55,9 @@ Behavior-graph follow-up 2026-09-16: schema 80 delivers an optional visual event
 graph per entity, validated acyclic connections, shared 2D/3D execution and undo/save authoring.
 Follow-up 2026-09-19: schema 81 adds simulation-time delays, bounded repeats, reusable project graph
 assets, saved continuations and editor breakpoint/step/trace/counter debugging. See
-[Behavior graphs](BEHAVIOR-GRAPHS.md). ENG-04/Q06 remain partial: full behavior lifecycle,
-callable graph functions, richer variables, scripting equivalence and cross-project assets remain open.
+[Behavior graphs](BEHAVIOR-GRAPHS.md). The Logic editor now exposes lifecycle events,
+typed variables, reusable function calls, direct wiring and isolated tests. ENG-04/Q06
+still track scripting equivalence and cross-project assets.
 
 Build one product for **visual/pixel design and 2D/3D game authoring**, with Unreal-level
 breadth and production quality as a long-term ambition. Neither authoring track is being

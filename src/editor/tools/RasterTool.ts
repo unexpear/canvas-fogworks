@@ -54,6 +54,7 @@ export const STROKE_REACH = 512;
 
 /** A stroke in progress, plus everything needed to keep mapping the pointer into it. */
 interface PaintSession {
+    gesture: symbol;
     nodeId: string;
     space: SurfaceSpace;
     buffer: PixelBuffer;
@@ -129,7 +130,7 @@ export class RasterTool implements Tool {
         // A press that lands nowhere near the surface has no region to capture, and starting a
         // session without one would paint marks no undo could reach.
         if (!stroke) return;
-        this.session = { nodeId: found.nodeId, space: found.space, buffer, stroke, last: p };
+        this.session = { gesture: Symbol("paint"), nodeId: found.nodeId, space: found.space, buffer, stroke, last: p };
         // The press itself paints, so a CLICK leaves a dot — which is what a click with a pencil
         // means, and what `endStroke` would otherwise defer until release.
         this.paintTo(p[0], p[1]);
@@ -159,6 +160,8 @@ export class RasterTool implements Tool {
         if (!this.session) return;
         this.session = null;
     }
+
+    deactivate(): void { this.onMouseUp(); }
 
     /** Abandon mid-stroke. The document keeps what was already committed — that paint really
      *  happened and is on the history; only the session is dropped. */
@@ -206,16 +209,7 @@ export class RasterTool implements Tool {
         extendStroke(s.buffer, mirror, to[0], to[1], linePoints);
     }
 
-    /**
-     * Send the stroke so far to the document.
-     *
-     * KNOWN AND SHARED WITH EVERY LIVE-COMMITTED GESTURE HERE: the coalesce window is timed, so two
-     * separate quick strokes on the SAME node merge into one undo step. The picture is right either
-     * way — a later stroke's buffer was decoded from the document after the earlier one, so its
-     * cumulative patch already contains it — but the undo is coarser than the gesture. Closing the
-     * window on release would need a new dispatcher call that rotate, vertex-drag and the inspector
-     * sliders would all want too; it is one change for all of them, not one for this tool.
-     */
+    /** Commit the cumulative patch under this press, including after a pause. */
     private commit(): void {
         const s = this.session!;
         const patch = endStroke(s.buffer, s.stroke, linePoints);
@@ -223,9 +217,7 @@ export class RasterTool implements Tool {
         // at all: `PaintSurfaceAction` refuses an empty patch precisely so undo has nothing to skip.
         if (isEmptyPatch(patch)) return;
         const doc = this.dispatcher.getDocument();
-        // COALESCED ALWAYS, so a continuous drag is one undo step — the same call the rotate and
-        // vertex-drag gestures make on every frame of theirs.
-        this.dispatcher.dispatchAction(new PaintSurfaceAction(doc, s.nodeId, patch), { coalesce: true });
+        this.dispatcher.dispatchAction(new PaintSurfaceAction(doc, s.nodeId, patch), { coalesce: s.gesture });
         this.refresh();
     }
 }

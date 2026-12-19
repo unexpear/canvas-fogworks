@@ -5,6 +5,18 @@
 > Status reconciled **2026-09-05** against the shared animation-controller implementation and the 2026-08-21
 > mutation-battery close-out; engine **v0.0.5**, schema **90**.
 
+**2026-12-19 visual scripting.** The [Logic editor](docs/BEHAVIOR-GRAPHS.md)
+adds drag-and-drop wiring, a searchable node library, four examples and event tests
+with highlighted execution paths. It uses the same behavior graphs as the 2D and
+3D players. The existing project format and schema 90 remain unchanged.
+
+**2026-12-19 editing, gameplay and 3D.** Undo groups brush samples and live handle edits
+by gesture. Switching projects invalidates pending drawer imports and export destinations.
+Hidden and despawned 2D actors leave play, and reaching a stop condition prevents extra
+simulation steps in the same frame. Repeated mesh and HDR sources share decoded data
+within a load. The renderer reuses geometry when fitting shadows and drawing billboards.
+See the [regression checks](docs/TESTING.md#engine-regressions). Schema 90 is unchanged.
+
 **2026-12-19 editor and 2D follow-up.** Animation exercises open as unsaved projects.
 Project switches drop pending gestures. The raster codec processes runs in bounded blocks,
 and redraws reuse unchanged surface checksums and WebGL textures. Play and the exported

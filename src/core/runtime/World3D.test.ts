@@ -3,6 +3,7 @@
 import { createEmptyDocument } from "../document/Document";
 import { Node } from "../document/Node";
 import { bodyContact3D } from "./BodyContact3D";
+import { controlBehavior } from "./BehaviorRuntime";
 import { advanceWorld3D, applyWorld3D, digestWorld3D, queryCollisions3D, respawnRun3D, restartRun3D, takeWorldSounds } from "./World3D";
 
 function node(id: string, x: number, dynamic = false): Node {
@@ -146,5 +147,62 @@ describe("3D runtime world", () => {
         const taken = takeWorldSounds(first);
         expect(taken.world.sounds).toBeUndefined();
         expect(advanceWorld3D(doc, taken.world, 1 / 60).sounds).toBeUndefined();
+    });
+
+    test.each(["won", "lost", "transition"] as const)("catch-up emits the final cue once on %s", result => {
+        const doc = createEmptyDocument(), hero = node("hero", 0, true), trigger = node("trigger", 0);
+        const cue = { source: "data:audio/wav;base64,AAAA", volume: 0.4 };
+        trigger.entity = {
+            body: "static", goal: result !== "lost", deadly: result === "lost",
+            ...(result === "transition" ? { transitionTo: "next.vde" } : {}),
+            rules: [{ event: "enter", other: "any", target: "self", action: { kind: "sound", ...cue } }]
+        };
+        doc.nodes.set(hero.id, hero); doc.nodes.set(trigger.id, trigger);
+        doc.rootNodeUuids = [hero.id, trigger.id];
+        const first = advanceWorld3D(doc, restartRun3D(doc), 5 / 60);
+        expect(first.outcome).toBe(result === "transition" ? "running" : result);
+        expect(first.transitionTo).toBe(result === "transition" ? "next.vde" : null);
+        expect(first.time).toBe(1 / 60);
+        expect(first.sounds).toEqual([cue]);
+        const later = advanceWorld3D(doc, first, 1 / 60);
+        expect(later.sounds).toBeUndefined();
+        expect(later.time).toBe(first.time);
+    });
+
+    test("identical cues from separate live simulation steps are preserved", () => {
+        const doc = createEmptyDocument(), hero = node("hero", 0, true), trigger = node("trigger", 0);
+        const cue = { source: "data:audio/wav;base64,AAAA", volume: 0.4 };
+        trigger.entity = { body: "static", rules: [
+            { event: "contact", other: "any", target: "self", action: { kind: "sound", ...cue } }
+        ] };
+        doc.nodes.set(hero.id, hero); doc.nodes.set(trigger.id, trigger);
+        doc.rootNodeUuids = [hero.id, trigger.id];
+        expect(advanceWorld3D(doc, restartRun3D(doc), 3 / 60).sounds).toEqual([cue, cue, cue]);
+    });
+
+    test("a breakpoint drops unused catch-up time and preserves one copy of each real cue", () => {
+        const doc = createEmptyDocument(), hero = node("hero", 0, true);
+        const cue = { source: "data:audio/wav;base64,AAAA", volume: 0.4 };
+        hero.entity = { body: "dynamic",
+            rules: [{ event: "start", other: "any", target: "self", action: { kind: "sound", ...cue } }],
+            behavior: { version: 2, enabled: true, nodes: [
+                { id: "start", kind: "event", event: "start", other: "any", next: "continue" },
+                { id: "continue", kind: "action", target: "self", action: { kind: "score", key: "resumed" }, next: null }
+            ] } };
+        doc.nodes.set(hero.id, hero); doc.rootNodeUuids = [hero.id];
+        const initial = { ...restartRun3D(doc), behaviorState:
+            controlBehavior(undefined, "enable", { owner: hero.id, node: "continue" }) };
+        const stopped = advanceWorld3D(doc, initial, 3.5 / 60);
+        expect(stopped.behaviorState?.debug.paused).toBe(true);
+        expect(stopped.sounds).toEqual([cue]);
+        const paused = advanceWorld3D(doc, stopped, 1.75 / 60);
+        expect(paused.accumulator).toBe(0);
+        expect(paused.sounds).toBeUndefined();
+        const resumed = { ...paused, behaviorState: controlBehavior(paused.behaviorState, "continue") };
+        const halfStep = advanceWorld3D(doc, resumed, 0.5 / 60);
+        expect(halfStep.time).toBe(stopped.time);
+        const complete = advanceWorld3D(doc, halfStep, 0.5 / 60);
+        expect(complete.time).toBe(2 / 60);
+        expect(complete.tallies?.get("resumed")).toBe(1);
     });
 });

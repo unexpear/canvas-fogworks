@@ -217,11 +217,15 @@ export class MoveTool implements Tool {
 
     onKeyDown(e: KeyboardEvent): void {
         if (e.key === "Escape" && this.isDragging) {
-            // Nothing was mutated — just drop the preview and cancel.
-            this.endDrag();
+            this.deactivate();
             e.preventDefault();               // claimed: Escape cancels rather than deselecting
-            this.refresh();
         }
+    }
+
+    deactivate(): void {
+        if (!this.isDragging) return;
+        this.endDrag();
+        this.refresh();
     }
 
     private endDrag(): void {

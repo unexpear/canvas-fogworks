@@ -1543,13 +1543,14 @@ class SetActiveThemeAction extends Action { constructor(doc: ReadonlyDocument, t
 ```ts
 class ActionDispatcher {
   constructor(initialDoc: ProjectDocument);
-  dispatchAction(action: Action, options?: { coalesce?: boolean }): MutationResult; // never throws; coalesce collapses a run of same-target edits (a node action by `actionId:nodeId`, a TransactionAction by its name) into one undo
+  dispatchAction(action: Action, options?: { coalesce?: boolean | symbol }): MutationResult;
+  cancelGesture(gesture: symbol): boolean;  // removes only the matching uninterrupted head edit
   onChange(listener: (r: MutationResult) => void): () => void;  // returns unsubscribe
   undo(): ProjectDocument | null;
   redo(): ProjectDocument | null;
   canUndo(): boolean;
   canRedo(): boolean;
-  getHistoryCheckpoint(): string;                      // current revision id; capture BEFORE a live-committed gesture
+  getHistoryCheckpoint(): string;                      // current revision id for explicit rollback
   rollbackToCheckpoint(revisionId: string): boolean;   // hard-cancel: discard revisions since the checkpoint (no undo/redo trace); false if trimmed
   getDocument(): ReadonlyDocument;   // deep-readonly; mutation requires an Action
   loadDocument(doc: ProjectDocument): void;            // New/Open: replace + reset history
@@ -1560,7 +1561,8 @@ class ActionDispatcher {
 
 class HistoryManager {
   constructor(initialDoc: ProjectDocument);
-  commitRevision(payload: ActionPayload, documentState: ReadonlyDocument, allowCoalesce?: boolean): void;
+  commitRevision(payload: ActionPayload, documentState: ReadonlyDocument, allowCoalesce?: boolean | symbol): void;
+  getGestureCheckpoint(gesture: symbol): string | null;
   current(): ProjectDocument | null;   // cursor position, used to roll back a failed apply
   undo(): ProjectDocument | null;   // deep-cloned snapshot
   redo(): ProjectDocument | null;   // deep-cloned snapshot
@@ -1650,7 +1652,8 @@ function lerpViewport(a, b, t: number): EditorState["viewport"];  // offsets LIN
 function screenToWorld(vp, canvasRect: { left: number; top: number }, clientX: number, clientY: number): { x: number; y: number }; // the one sanctioned screen→world inverse, shared by all tools
 
 interface Tool {                             // all methods optional
-  onMouseDown?(e: MouseEvent, canvasRect?: DOMRect): void;
+  deactivate?(): void;                       // called when switching to a different tool
+  onMouseDown?(e: MouseEvent, canvasRect?: DOMRect, computed?: ComputedState): void;
   onMouseMove?(e: MouseEvent, canvasRect?: DOMRect): void;
   onMouseUp?(e: MouseEvent): void;
   onKeyDown?(e: KeyboardEvent): void;
@@ -1673,9 +1676,8 @@ class ToolController {
   // routes pointer/key events; owns viewport PAN (space+drag / middle-mouse), corner-RESIZE and
   // ROTATE (both via DOM-free `handleAtPoint` over the selection, NOT `data-resize-handle`; rotate
   // spins about the node's world-AABB centre and live-commits a coalesced `UpdateNodeTransformAction`
-  // = one undo per continuous drag; Escape cancels an in-flight resize/rotate — a rotate cancel rolls
-  // history back to a checkpoint captured at grab, erasing the gesture's revisions with no undo/redo
-  // trace regardless of the coalesce window, and a grab+Escape with no drag is a true no-op), Delete/Backspace, and on an
+  // as one undo step per drag. Escape cancels the active handle edit if it still owns
+  // the latest revision. An idle handle keeps redo intact. Also routes Delete/Backspace and on an
   // IDLE hover sets `EditorState.hoverCursor` from `handleAtPoint` so the Canvas backend shows handle cursors —
   // each a mode that intercepts before the active tool. For a MULTI-root selection the per-node handles are
   // replaced by ONE group rotate knob (`groupHandleAtPoint`): grabbing it rotates every root rigidly about the
@@ -1696,7 +1698,10 @@ class TileTool implements Tool {
     constructor(dispatcher, editorState, refresh,
         brush: () => TileBrush, onPick: (index: number, flip: number) => void);
 }
-interface TileBrush { index: number; flip: number; mode: "paint" | "fill"; erasing: boolean }
+interface TileBrush {
+  index: number; flip: number; mode: "paint" | "fill" | "rect";
+  erasing: boolean; terrain: boolean; material: number;
+}
 ```
 
 `TileTool` is the only caller of `SetTilemapAction`. **THE DOCUMENT IS THE PREVIEW**, as for the
@@ -1727,10 +1732,8 @@ it was at the press** rather than layered onto the last one. That is the whole d
 rectangle and a stroke: a stroke only ever adds, so painting onto what is there is right, while a
 rectangle pulled back in must UNPAINT what the larger one covered — applied to the live map it
 leaves the high-water mark behind and can only grow. The far corner is asked for LOOSELY
-(`cellCoordAt`) so a drag off the map keeps following the pointer, and **a gesture that ends up
-changing nothing rolls back to the checkpoint it took at the press** — this is the one tool here
-that can reach "no change" AFTER having committed, and an undo step that undoes nothing reads as a
-press of undo being ignored. Escape does the same thing mid-drag.
+(`cellCoordAt`) so a drag off the map keeps following the pointer, and a rectangle that finishes with the original cells cancels its
+own edit. Escape uses the same cancellation path during the drag.
 
 **Leaving the grid mid-stroke drops the anchor**, so coming back paints where the pointer is rather
 than striping a line across the map from where it left. **A press off the grid starts nothing.**
@@ -1792,9 +1795,10 @@ lands on the same result. **Release dispatches NOTHING** — a final identical p
 second history entry, making the first Ctrl+Z appear to do nothing. **The target is the SELECTION**,
 captured at press with its `SurfaceSpace`, not re-picked per event.
 
-Known and shared with every live-committed gesture here: the coalesce window is timed, so two
-quick separate strokes on the same node merge into one undo step. The picture is right either way;
-only the granularity is coarse.
+Raster, tile and weight strokes use a fresh symbol per press. Consecutive samples
+with the same symbol and history key form one undo step across pauses. The next
+press starts a new step. Typing and sliders keep their 400 ms window.
+
 `ShapeTool` is ONE tool parameterised by `ShapeKind` (`SHAPE_KINDS` = rectangle | ellipse |
 line | text | triangle | polygon | image | **raster**), since the corner-to-corner gesture, preview, Escape and zoom-independent
 minimum size are identical for all of them — only the node type, the paint and the content
@@ -3050,6 +3054,11 @@ only normalized project-relative source paths; decoded mesh arrays remain sessio
 through the project-confined Electron channels. It returns a fresh transient mesh map and per-asset
 failures, so a missing model cannot hide unrelated models. Import uses `project3DSource` to enforce
 the same project-relative boundary before the asset record is committed.
+
+Each mesh or HDR reload reads and decodes an exact source string once per call. IDs
+share the decoded buffers, which consumers must treat as read-only. Errors are reported
+for each affected ID and the next reload retries the source. Replacing an HDR preserves
+the node's other spatial components.
 
 `decodeRadianceHdr(bytes)` accepts bounded `FORMAT=32-bit_rle_rgbe` images in the common
 `-Y height +X width` orientation and decodes both modern per-channel scanline RLE and flat RGBE to

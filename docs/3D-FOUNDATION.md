@@ -109,6 +109,12 @@ transaction, renders through WebGL and selects nodes through GPU object-id picki
 camera scaling, hierarchy, front-face winding, depth winner and pick-id encoding; `smoke:3d`
 verifies indexed depth rendering and synchronous readback in Electron's real GPU path.
 
+The CPU reference applies the same four joint influences to GPU-skinned positions,
+ignores edge-on triangles and rejects fragments outside the depth range. It still
+skips triangles crossing the eye plane. Directional shadow fitting reuses local
+position sums for repeated primitives and finds the radius and light-space bounds
+in one pass. Planes and billboards share a quad within a frame.
+
 - Render one indexed mesh through the existing GPU backend.
 - Add perspective and orthographic cameras, depth buffering and object-id picking.
 - Keep selection, hierarchy, inspector and history on existing Canvas Fogworks interfaces.

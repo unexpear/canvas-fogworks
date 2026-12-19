@@ -320,6 +320,8 @@ export function buildFrame3D(doc: ReadonlyDocument, meshes: MeshLibrary3D, width
     // Model transforms, material overrides and picking ids still belong to each placement.
     const poses = new Map<MeshAsset3D, Map<string, readonly MeshInstance[]>>();
     const draws: Draw3D[] = [];
+    // Planes and billboards differ in model, crop and material only.
+    let compositionQuad: MeshPrimitive | undefined;
     for (const [id, node] of doc.nodes) {
         const renderable = node.spatial3d?.renderable;
         const composition = node.spatial3d?.composition2d;
@@ -342,11 +344,11 @@ export function buildFrame3D(doc: ReadonlyDocument, meshes: MeshLibrary3D, width
                 Number.parseInt(hex[1].slice(2, 4), 16) / 255, Number.parseInt(hex[1].slice(4, 6), 16) / 255,
                 (hex[2] ? Number.parseInt(hex[2], 16) / 255 : 1) * node.style.opacity] as const
                 : [1, 1, 1, node.style.opacity] as const;
-            const primitive: MeshPrimitive = { positions: new Float32Array([-.5, -.5, 0, .5, -.5, 0,
+            compositionQuad ??= { positions: new Float32Array([-.5, -.5, 0, .5, -.5, 0,
                 .5, .5, 0, -.5, .5, 0]), normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]),
                 uvs: new Float32Array([0, 1, 1, 1, 1, 0, 0, 0]), indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
                 material: null };
-            draws.push({ nodeId: id, model, primitive, color, unlit: !composition.lit,
+            draws.push({ nodeId: id, model, primitive: compositionQuad, color, unlit: !composition.lit,
                 baseColorTexture: node.type === "core.image" ? node.src ?? null : null,
                 ...(node.type === "core.image" && node.sourceRect ? { baseColorSourceRect: node.sourceRect } : {}),
                 metallicRoughnessTexture: null, baseColorTextureInfo: {
@@ -428,8 +430,7 @@ function directionalShadowFrame3D(draws: readonly Draw3D[], lights: readonly Fra
     const lightIndex = lights.findIndex(item => item.kind === "directional");
     const light = lights[lightIndex] as Extract<FrameLight3D, { kind: "directional" }> | undefined;
     if (!light || draws.length === 0) return null;
-    // Scan the same vertices for each stage of the fit. Per-vertex JS arrays
-    // and spreading them into Math.max exceeded the argument limit on dense scenes.
+    // A repeated animated placement shares its joint bounds within this frame.
     const skins = new Map<GpuSkin, { source: Float32Array; bounds: Float32Array }>();
     const geometry = draws.map(({ model, primitive, skin }) => {
         const source = primitive.positions;
@@ -441,25 +442,29 @@ function directionalShadowFrame3D(draws: readonly Draw3D[], lights: readonly Fra
         }
         return { model, positions: cached.bounds };
     });
-    function scan(visit: (x: number, y: number, z: number) => void) {
-        for (const { model, positions } of geometry) {
-            for (let i = 0; i < positions.length; i += 3) {
-                const p = transformPoint4(model, positions[i], positions[i + 1], positions[i + 2]);
-                visit(p[0], p[1], p[2]);
-            }
-        }
-    }
+    // Sum local positions once for all placements. Affine transforms are
+    // linear on homogeneous points, so the sum has w equal to the vertex count.
+    const sums = new Map<Float32Array, [number, number, number]>();
     let count = 0, sumX = 0, sumY = 0, sumZ = 0;
-    scan((px, py, pz) => { count++; sumX += px; sumY += py; sumZ += pz; });
+    for (const { model, positions } of geometry) {
+        let sum = sums.get(positions);
+        if (!sum) {
+            let x = 0, y = 0, z = 0;
+            for (let i = 0; i < positions.length; i += 3) {
+                x += positions[i]; y += positions[i + 1]; z += positions[i + 2];
+            }
+            sum = [x, y, z];
+            sums.set(positions, sum);
+        }
+        const n = positions.length / 3;
+        const world = transformPoint4(model, sum[0], sum[1], sum[2], n);
+        sumX += world[0]; sumY += world[1]; sumZ += world[2]; count += n;
+    }
     if (!count) return null;
-    const center = [sumX / count, sumY / count, sumZ / count];
-    let radius = 1;
-    scan((px, py, pz) => {
-        radius = Math.max(radius, Math.hypot(px - center[0], py - center[1], pz - center[2]));
-    });
-    const eye: [number, number, number] = [center[0] - light.direction[0] * radius * 2,
-        center[1] - light.direction[1] * radius * 2, center[2] - light.direction[2] * radius * 2];
-    const z = normalized3(eye[0] - center[0], eye[1] - center[1], eye[2] - center[2]);
+    // The orthographic eye can sit at the centroid. Backing it away shifts
+    // all depths and both clip planes by exactly the same amount.
+    const eye = [sumX / count, sumY / count, sumZ / count];
+    const z = [-light.direction[0], -light.direction[1], -light.direction[2]];
     const up = Math.abs(z[1]) < 0.99 ? [0, 1, 0] : [1, 0, 0];
     const x = normalized3(up[1] * z[2] - up[2] * z[1], up[2] * z[0] - up[0] * z[2],
         up[0] * z[1] - up[1] * z[0]);
@@ -471,17 +476,28 @@ function directionalShadowFrame3D(draws: readonly Draw3D[], lights: readonly Fra
         -(z[0] * eye[0] + z[1] * eye[1] + z[2] * eye[2]), 1];
     let minX = Infinity, minY = Infinity, minDepth = Infinity;
     let maxX = -Infinity, maxY = -Infinity, maxDepth = -Infinity;
-    scan((px, py, pz) => {
-        const p = transformPoint4(view, px, py, pz);
-        minX = Math.min(minX, p[0]); maxX = Math.max(maxX, p[0]);
-        minY = Math.min(minY, p[1]); maxY = Math.max(maxY, p[1]);
-        minDepth = Math.min(minDepth, -p[2]); maxDepth = Math.max(maxDepth, -p[2]);
-    });
-    const padding = Math.max(0.05, radius * 0.02);
+    // Fit the radius and all three light-space intervals in the same pass.
+    // The largest distance alone needs a square root.
+    let radiusSquared = 1;
+    for (const { model, positions } of geometry) {
+        for (let i = 0; i < positions.length; i += 3) {
+            const px = positions[i], py = positions[i + 1], pz = positions[i + 2];
+            const dx = model[0] * px + model[4] * py + model[8] * pz + model[12] - eye[0];
+            const dy = model[1] * px + model[5] * py + model[9] * pz + model[13] - eye[1];
+            const dz = model[2] * px + model[6] * py + model[10] * pz + model[14] - eye[2];
+            radiusSquared = Math.max(radiusSquared, dx * dx + dy * dy + dz * dz);
+            const u = x[0] * dx + x[1] * dy + x[2] * dz;
+            const v = y[0] * dx + y[1] * dy + y[2] * dz;
+            const depth = -(z[0] * dx + z[1] * dy + z[2] * dz);
+            minX = Math.min(minX, u); maxX = Math.max(maxX, u);
+            minY = Math.min(minY, v); maxY = Math.max(maxY, v);
+            minDepth = Math.min(minDepth, depth); maxDepth = Math.max(maxDepth, depth);
+        }
+    }
+    const padding = Math.max(0.05, Math.sqrt(radiusSquared) * 0.02);
     const left = minX - padding, right = maxX + padding;
     const bottom = minY - padding, top = maxY + padding;
-    const near = Math.max(0.01, minDepth - padding);
-    const far = Math.max(near + 0.01, maxDepth + padding);
+    const near = minDepth - padding, far = maxDepth + padding;
     const projection = [2 / (right - left), 0, 0, 0, 0, 2 / (top - bottom), 0, 0,
         0, 0, -2 / (far - near), 0, -(right + left) / (right - left),
         -(top + bottom) / (top - bottom), -(far + near) / (far - near), 1];
@@ -497,6 +513,27 @@ export function transformPoint4(m: readonly number[], x: number, y: number, z: n
 
 export interface Capture3D { width: number; height: number; rgba: Uint8Array; nodeIds: (string | null)[] }
 
+/** Apply the shader's four influences once per vertex for reference color and id captures. */
+function capturePositions(draw: Draw3D): Float32Array {
+    const source = draw.primitive.positions;
+    if (!draw.skin) return source;
+    const { joints, weights, palette } = draw.skin;
+    const posed = new Float32Array(source.length);
+    for (let i = 0, base = 0; i < source.length; i += 3, base += 4) {
+        const x = source[i], y = source[i + 1], z = source[i + 2];
+        let px = 0, py = 0, pz = 0;
+        for (let j = base; j < base + 4; j++) {
+            const w = weights[j], m = joints[j] * 16;
+            if (!w) continue;
+            px += w * (palette[m] * x + palette[m + 4] * y + palette[m + 8] * z + palette[m + 12]);
+            py += w * (palette[m + 1] * x + palette[m + 5] * y + palette[m + 9] * z + palette[m + 13]);
+            pz += w * (palette[m + 2] * x + palette[m + 6] * y + palette[m + 10] * z + palette[m + 14]);
+        }
+        posed[i] = px; posed[i + 1] = py; posed[i + 2] = pz;
+    }
+    return posed;
+}
+
 /** Deterministic triangle reference used by pixel tests and non-GPU diagnostics. */
 export function captureFrame3D(frame: Frame3D, width: number, height: number): Capture3D {
     width = Math.max(1, Math.floor(width)); height = Math.max(1, Math.floor(height));
@@ -507,7 +544,7 @@ export function captureFrame3D(frame: Frame3D, width: number, height: number): C
     const edge = (ax: number, ay: number, bx: number, by: number, px: number, py: number) =>
         (bx - ax) * (py - ay) - (by - ay) * (px - ax);
     for (const draw of frame.draws) {
-        const mvp = multiplyMat4(pv, draw.model), p = draw.primitive.positions, ix = draw.primitive.indices;
+        const mvp = multiplyMat4(pv, draw.model), p = capturePositions(draw), ix = draw.primitive.indices;
         for (let i = 0; i + 2 < ix.length; i += 3) {
             const v = [ix[i], ix[i + 1], ix[i + 2]].map(n => transformPoint4(mvp, p[n * 3], p[n * 3 + 1], p[n * 3 + 2]));
             if (v.some(q => !Number.isFinite(q[3]) || q[3] <= 0)) continue;
@@ -515,7 +552,10 @@ export function captureFrame3D(frame: Frame3D, width: number, height: number): C
                 y: (1 - (q[1] / q[3] * 0.5 + 0.5)) * height, z: q[2] / q[3] * 0.5 + 0.5 }));
             const area = edge(s[0].x, s[0].y, s[1].x, s[1].y, s[2].x, s[2].y);
             // WebGL's default front face is CCW in clip space; Y flips when mapped to pixels.
-            const backFacing = area >= -1e-12;
+            // A double-sided triangle viewed edge-on has no fragments. Dividing by
+            // zero would give NaN barycentric weights that pass every depth check.
+            if (!Number.isFinite(area) || Math.abs(area) <= 1e-12) continue;
+            const backFacing = area > 0;
             if (backFacing && !draw.doubleSided) continue;
             const minX = Math.max(0, Math.floor(Math.min(...s.map(q => q.x))));
             const maxX = Math.min(width - 1, Math.ceil(Math.max(...s.map(q => q.x))));
@@ -540,7 +580,7 @@ export function captureFrame3D(frame: Frame3D, width: number, height: number): C
                 const w2 = 1 - w0 - w1;
                 if (w0 < 0 || w1 < 0 || w2 < 0) continue;
                 const z = w0 * s[0].z + w1 * s[1].z + w2 * s[2].z, at = y * width + x;
-                if (z > depth[at]) continue;
+                if (!(z >= 0 && z <= 1 && z <= depth[at])) continue;
                 depth[at] = z; nodeIds[at] = draw.nodeId;
                 rgba[at * 4] = Math.round(color[0] * 255);
                 rgba[at * 4 + 1] = Math.round(color[1] * 255);

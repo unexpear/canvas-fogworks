@@ -6,6 +6,7 @@ import {
     worldFrom, stepWorld, applyWorld, applyCommands, movedIds, WorldState
 } from "./World";
 import { marioRules } from "./Rules";
+import { stepGameplay } from "./GameplaySession";
 import { applyCells, cellKey, applySpawns, regionsOf, facedIds, playBounds, runReadout } from "./World";
 import { partOf } from "./Parts";
 import { readFileSync } from "fs";
@@ -1266,10 +1267,13 @@ describe("spawn — the fifth verb, and the only one that ADDS", () => {
 
     it("and the APP steps against the spawned document, not the stored one", () => {
         const app = readFileSync(resolve(__dirname, "../../app/App.tsx"), "utf8") + "\n" + readFileSync(resolve(__dirname, "../../app/FoldersDrawer.tsx"), "utf8");
-        const session = readFileSync(resolve(__dirname, "GameplaySession.ts"), "utf8");
         expect(/stepGameplay\(base, world/.test(app)).toBe(true);
-        expect(/const live = applyCells\(applySpawns\(doc, previous\), previous\)/.test(session)).toBe(true);
-        expect(/stepWorld\(live, previous/.test(session)).toBe(true);
+        const doc = withTemplate();
+        const spawned = applyCommands(worldFrom(doc), [{ kind: "spawn", templateId: "coin", x: 0, y: 0 }]);
+        const stepped = stepGameplay(doc, spawned, { controlled: "a" });
+        expect(stepped.world.events).toContainEqual(expect.objectContaining({
+            kind: "enter", bodyId: "a", nodeId: "coin#0"
+        }));
         // BOTH halves: it must feed the picture too, or a coin is collided with and never seen.
         expect(app).toMatch(/applyWorld\(applySpawns\(timed, world\)/);
     });

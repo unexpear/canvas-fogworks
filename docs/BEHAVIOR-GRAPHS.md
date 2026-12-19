@@ -1,15 +1,10 @@
 # Behavior graphs
 
-Active five-part follow-up (2026-09-28): schema **88**, graph v5 and player-progress v6 are current.
-Lifecycle/custom events, typed entity/game values, assignment/comparison nodes,
-inspector declarations and debugger watches extend the earlier baseline below. Reusable function
-libraries persist and execute through both runtimes, including nested saved calls and debugger
-frames. Root calls and reusable function definitions are editable in the inspector. Game-scoped
-values and visited-level snapshots survive transitions in player-progress v6.
-See [the active delivery goal](GAMEPLAY-FIVE-PART-GOAL.md) for current progress
-and remaining verification; the five-part goal is not complete.
+Use **Logic** to make an object respond to a game event without writing code.
+Connect an event to an action, then add a condition if the result should depend on
+a score, a variable or the other actor. The same graphs work in 2D and 3D.
 
-<!-- describes: src/core/document/BehaviorGraph.ts, src/core/document/Entity.ts, src/core/runtime/BehaviorRunner.ts, src/core/runtime/BehaviorRuntime.ts, src/core/runtime/BehaviorProgress.ts, src/core/document/BehaviorAssets.ts, src/core/actions/SetBehaviorAssetsAction.ts, src/app/BehaviorDebugPanel.tsx, src/runtime/PlayerProgress.ts, src/runtime/CampaignProgress.ts, src/core/runtime/GameplaySession.ts, src/core/runtime/Gameplay3D.ts, src/core/runtime/Interaction.ts, src/core/runtime/World.ts, src/app/BehaviorGraphPanel.tsx, src/app/GameplayPanel.tsx, scripts/smoke-behavior.js -->
+<!-- describes: src/core/document/BehaviorGraph.ts, src/core/document/Entity.ts, src/core/runtime/BehaviorRunner.ts, src/core/runtime/BehaviorRuntime.ts, src/core/runtime/BehaviorProgress.ts, src/core/document/BehaviorAssets.ts, src/core/actions/SetBehaviorAssetsAction.ts, src/app/BehaviorDebugPanel.tsx, src/runtime/PlayerProgress.ts, src/runtime/CampaignProgress.ts, src/core/runtime/GameplaySession.ts, src/core/runtime/Gameplay3D.ts, src/core/runtime/Interaction.ts, src/core/runtime/World.ts, src/app/BehaviorGraphPanel.tsx, src/app/GameplayPanel.tsx, src/app/LogicCanvas.tsx, src/app/LogicLibrary.tsx, src/app/LogicEditor.tsx, src/app/LogicStyles.ts, src/app/LogicModel.ts, src/app/LogicPreview.ts, src/app/LogicLayout.ts, scripts/smoke-logic.js, scripts/smoke-behavior.js -->
 <!-- Reviewed 2026-12-19. Batching tile overrides and resolving animation per tileset leave graph events, action order and saved continuations unchanged. -->
 <!-- re-read 2026-10-04: the inspector authors the save-migration list. Graph execution is unchanged. Full prefabs remain open. -->
 <!-- re-read 2026-10-02: cross-build adoption lives beside player progress and does not change
@@ -18,9 +13,48 @@ and remaining verification; the five-part goal is not complete.
      behavior step. Graph execution, function libraries, typed values and progress contracts
      in this document are unchanged. -->
 
-Delivered 2026-09-16: the first event-driven visual logic system for both 2D and 3D gameplay.
-Updated 2026-09-19: simulation-time delays, bounded repeats, reusable project graph assets and an editor debugger are implemented; verification is recorded below.
-The earlier baseline below used app 0.0.5 and schema **81**. This is a bounded subset of ENG-04/Q06.
+## Build your first graph
+
+1. Open **Logic** in the toolbar. Pick an object without a graph from the object
+   menu at the top. If the scene is empty, choose **Add a square**.
+2. Choose **Three interactions**. Follow the wire from **On interact** to **Add score**.
+   **Check counter** tests whether the new `uses` count has reached three.
+3. Select **On interact** and click **Test event** three times. The highlighted path
+   goes through **False** to **Set checkpoint** twice, then **True** to **Win game**.
+   Click a step in **Execution path** to inspect it. **Reset** clears the test values.
+4. Select **Check counter**, change **Threshold** to 2, then test twice to see
+   the new path. **Undo** restores the original threshold. **Save** keeps your edits
+   in the project. **Done** returns to the scene.
+
+Try a different template on another object.
+
+- **Collectible** adds a point when the player enters, then removes the object.
+- **Checkpoint** remembers the player's position when they enter.
+- **Timed win** waits three seconds after the level starts, then wins the game.
+
+**Test event** runs every matching entry on an isolated copy with a player in range.
+It keeps trial counters and variables between triggers and advances a virtual clock
+through delays. It stops at 512 instructions. It reports requested actions without
+moving bodies, running other actors' graphs or writing progress. Use **Play** to
+check real interactions, collisions and effects in the 2D or 3D level.
+
+## Edit on the canvas
+
+- Search the library and click a node or drag it onto the grid. Right-click or
+  double-click empty space to search there. Select a card to edit its settings.
+- Drag an output to another card, or click the output and then the destination input.
+  Drop a wire on empty space to create and connect a node in one edit. Right-click
+  the wire or its output to disconnect it. Event nodes start paths and cannot receive wires.
+- Drag a card to move it. Drag the grid to pan and use the wheel to zoom.
+  **Fit** (F) shows the whole graph. **Arrange** lays it out from left to right.
+  Escape cancels a drag or a pending wire.
+- In **Details**, edit the selected node, duplicate it or delete it. Use **Data** to
+  declare variables or create reusable functions. **Graph** lets you share a graph
+  with other objects or choose **Local copy** to edit just this object.
+
+Graph edits use the project's undo and redo history. Changes to a shared graph
+affect every object that uses it. The editor remembers card positions locally.
+Moving cards leaves the saved project and its undo history unchanged.
 
 ## Typed gameplay data (active schema-83 addition)
 
@@ -78,7 +112,7 @@ body-targeting commands. Saves store only bounded typed frames, not executable d
 restoration checks signatures and call sites against the project. Visited-level campaign saves are
 player-progress v6; final-game acceptance remains in the delivery goal.
 
-## Use it
+## Use the compact inspector
 
 Select an entity, open its Runtime Entity inspector, and choose **Add behavior graph** under
 Gameplay rules. The starter increments the `uses` counter on interaction, then chooses a
@@ -90,8 +124,8 @@ unconnected. Add event, branch, action, delay and repeat nodes as needed. Connec
 node; true branches are green and false branches orange. Invalid connections show an error
 and retain the last valid graph. Removing a node clears incoming links in the same undo step.
 Enable/disable and remove-graph controls also use the existing entity Action and undo history.
-The preview uses automatic vertical placement; dragging wires/nodes and a separate graph canvas
-are not implemented in this slice.
+The compact **Behavior graph** preview stacks cards vertically. Open **Logic** to
+move cards and draw wires on the same graph.
 
 The owned [behavior-graph.vde example](../reference-projects/behavior-graph.vde) uses the existing
 `triangle.gltf` and `triangle.bin` beside it. Open it in 3D, select the lever to inspect its graph,
@@ -101,9 +135,19 @@ the standalone player. The earlier gameplay example remains available.
 
 ## Nodes and execution
 
+In 2D, hidden and despawned subtrees cannot trigger ordinary gameplay rules.
+A hidden template remains available to spawn an active copy. Explicit retirement
+events keep their separate lifecycle path. A breakpoint stops further simulation
+steps in the same host frame. Levels without graph bindings, behavior state or
+spawned actors skip the graph scheduler during 2D simulation.
+
 | Node | Behavior |
 |---|---|
-| Event | start, enter, leave, contact, separate or interact; any actor or Player; optional interaction range |
+| Event | Start, enter, leave, contact, separate, interact, spawn, update, despawn or a named custom event |
+| Send event | Send a named signal to this actor or the other actor |
+| Set variable | Write a typed value or apply arithmetic to a number |
+| Compare values | Choose the true or false path from a typed comparison |
+| Call function | Run a reusable function and write its results to declared variables |
 | Branch | Other actor is Player, or a named counter is at least an integer threshold |
 | Action | checkpoint, score, spawn, despawn, velocity, win or lose; self/other targets where applicable |
 | Delay | Wait 1/60–3600 simulation seconds, then follow next |
@@ -142,9 +186,12 @@ from different exported content. Spawned actors do not gain a separate start lif
 
 ## Stored contract and limits
 
-`Entity.behavior` is optional and contains `{version: 1 | 2, enabled: boolean, nodes: [...]}`.
-Delay/repeat nodes require graph version 2; adding them upgrades the graph. Alternatively an entity
-stores `behaviorAssetId`, referencing the document's optional `behaviorAssets` table (max 128 named
+The Logic editor uses the existing document schema v90, behavior graphs v1–v5
+and player-progress v6. An inline `Entity.behavior` stores its version, enabled flag and
+nodes. The editor upgrades the graph when needed. Delays and repeats require v2,
+lifecycle events and signals v3,
+typed data nodes v4 and function calls v5. Alternatively, an entity stores
+`behaviorAssetId`, referencing the document's optional `behaviorAssets` table (max 128 named
 entries). Inline graph and asset reference are mutually exclusive; missing references are refused.
 Node IDs are unique, 1–64 characters, beginning with a letter and containing only letters,
 digits, underscores and hyphens. Links contain a node ID or explicit `null`.
@@ -207,7 +254,9 @@ The real graph-authoring smoke checks visual connections, cycle refusal and seri
 the panel screenshot was inspected. The existing player smokes now use graph-driven 2D victory
 and 3D interaction/spawn/checkpoint paths, while the three-level 2D relay retains legacy-rule coverage.
 
-Run `npm run smoke:behavior` for the graph editor check. Optional `FOGWORKS_GRAPH_SCREENSHOT`
+The Electron check in `scripts/smoke-logic.js` tests the three-interaction example,
+drags wires to insert a delay, and checks undo, redo and saved connections after reopening.
+Run `npm run smoke:behavior` for the compact inspector check. Optional `FOGWORKS_GRAPH_SCREENSHOT`
 names a PNG output path. CI includes this check alongside the player and authoring smokes.
 The history-based documentation gate still requires a committed documentation baseline; this
 implementation does not bypass it or create a commit.
@@ -220,9 +269,9 @@ Current follow-up tests cover delay/repeat parity in both runtimes, v1/v2 progre
 validation, breakpoint/step/pause semantics, cancellation, bounded queues/execution and asset undo.
 The graph-authoring smoke also exercises delay/repeat authoring and shared-asset promotion/detach.
 
-Further ENG-04/Q06 work: full prefabs,
-cross-project asset management, script/graph equivalence and a
-freeform wiring canvas. Lifecycle events, typed variables, callable functions, visited-level
+See [the active delivery goal](GAMEPLAY-FIVE-PART-GOAL.md) for the remaining verification.
+Further ENG-04/Q06 work includes full prefabs, cross-project asset management and
+script/graph equivalence. Lifecycle events, typed variables, callable functions, visited-level
 campaign saves, named-input controls, explicit cross-build progress adoption, the inspector
 for that migration list, and progress-writer
 kill/relaunch checks are delivered. The kill check is not a power-loss proof. General NPC behavior trees remain separate work.

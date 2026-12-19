@@ -64,7 +64,10 @@ async function checkRasterRedraws(win) {
 }
 
 app.whenReady().then(async()=>{
-    const win=new BrowserWindow({show:false,x:-10000,y:-10000,width:800,height:600,webPreferences:{sandbox:true,backgroundThrottling:false}});
+    // The packaged game needs a steady animation clock. A hidden native window
+    // can stop getting frames, and showing it can steal focus from the desktop.
+    const win = new BrowserWindow({ show: false, width: 800, height: 600,
+        webPreferences: { sandbox: true, backgroundThrottling: false, offscreen: true } });
     try {
         const pngBundle=esbuild.buildSync({stdin:{resolveDir:root,contents:`import { visualReference } from './src/core/examples/ReferenceProjects'; import { exportCanvasPng } from './src/app/CanvasExport'; import { RuntimeAudio } from './src/app/RuntimeAudio'; window.RuntimeAudio=RuntimeAudio; window.pngSmoke=async(lit=false)=>{const doc=visualReference();if(lit){doc.lights=[{x:0,y:0,z:-1,color:'#ffffff',intensity:0.5}];doc.ambient=0;}return exportCanvasPng(doc);};`},bundle:true,platform:"browser",format:"iife",write:false}).outputFiles[0].text;
         await win.loadURL("data:text/html,<html></html>");await win.webContents.executeJavaScript(pngBundle);
@@ -89,9 +92,22 @@ app.whenReady().then(async()=>{
         ]}}});
         const content=serializeDocument(graphGame);
         const html=gameHtml({entry:"level0",levels:{level0:{content,links:{}}}},fs.readFileSync(path.join(root,"dist/app/player.js")).toString("base64"));
-        const file=path.join(temp,"game.html");fs.writeFileSync(file,html);await win.loadFile(file);win.showInactive();
-        const result=await win.webContents.executeJavaScript(`(async()=>{document.getElementById('start').click();document.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));const until=performance.now()+6000;while(performance.now()<until){if(document.getElementById('game').dataset.outcome==='won')return 'won';await new Promise(r=>setTimeout(r,30));}return document.getElementById('status').textContent;})()`);
-        if(result!=="won")throw new Error(`Packaged game failed: ${result}`);
+        const file = path.join(temp, "game.html");
+        fs.writeFileSync(file, html);
+        await win.loadFile(file);
+        const result = await win.webContents.executeJavaScript(`(async () => {
+            const game = document.getElementById("game");
+            document.getElementById("start").click();
+            document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+            const until = performance.now() + 6000;
+            while (performance.now() < until) {
+                if (game.dataset.outcome === "won") return "won";
+                await new Promise(resolve => setTimeout(resolve, 30));
+            }
+            return { status: document.getElementById("status").textContent,
+                time: game.dataset.time, outcome: game.dataset.outcome, visibility: document.visibilityState };
+        })()`);
+        if (result !== "won") throw new Error(`Packaged game failed: ${JSON.stringify(result)}`);
         const saved = await win.webContents.executeJavaScript(`(async()=>{
             document.dispatchEvent(new KeyboardEvent('keyup',{key:'ArrowRight',bubbles:true}));
             document.getElementById('checkpoint').click(); document.getElementById('save-progress').click();
