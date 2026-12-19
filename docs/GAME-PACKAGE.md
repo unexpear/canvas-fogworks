@@ -46,6 +46,12 @@ IDs contain lowercase ASCII letters, digits, `_` and `-`, start with a letter/di
 most 64 characters. Reserved prototype names are refused. Duplicate level/file IDs are errors.
 IDs are package keys, not filesystem paths. Authored asset IDs remain unchanged within documents.
 
+A caller using `createWorldPartitionSession` can set a focus or teleport. The session
+releases cells outside the unload radius before checking the next cell against its budget.
+It keeps the anchor, shares a single read and verified buffer for cells using one file,
+and reports cancellation immediately when a loading cell leaves the load radius.
+An underlying read may still finish. The player does not yet set focus from its camera.
+
 Each level contains:
 
 - `content`: a serialized project string accepted by the current document deserializer, with

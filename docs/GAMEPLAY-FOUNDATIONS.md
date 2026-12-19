@@ -5,7 +5,7 @@ action paths through the same 2D/3D commands. Schema 81 adds delays/repeats, reu
 and debugging; general behavior lifecycle remains open. Player-progress v2 retains pending graph
 continuations and accepts v1 saves without them.
 
-<!-- describes: src/core/document/Gameplay.ts, src/core/runtime/InputActions.ts, src/core/runtime/Interaction.ts, src/core/runtime/GameplaySession.ts, src/core/runtime/Gameplay3D.ts, src/core/runtime/World3D.ts, src/runtime/PlayerProgress.ts, src/runtime/CampaignProgress.ts, src/runtime/PlayerSession3D.ts, src/player3d, src/player, src/app/GameplayPanel.tsx -->
+<!-- describes: src/core/document/Gameplay.ts, src/core/runtime/InputActions.ts, src/core/runtime/InputKeyboard.ts, src/core/runtime/InputSettingsView.ts, src/core/runtime/Interaction.ts, src/core/runtime/GameplaySession.ts, src/core/runtime/Gameplay3D.ts, src/core/runtime/World3D.ts, src/runtime/PlayerProgress.ts, src/runtime/CampaignProgress.ts, src/runtime/PlayerSession3D.ts, src/player3d, src/player, src/app/GameplayPanel.tsx -->
 <!-- re-read 2026-10-04: schema 90 stores the migration list on the document. Player-progress formats are unchanged. Full prefabs remain open. -->
 <!-- re-read 2026-10-02: explicit save-build maps and progress-writer kill checks are described above. Schema 89 and progress v1–v6 records are unchanged. -->
 
@@ -42,8 +42,13 @@ remains editable in the project. This is a technical example, not a completed ga
 3D now executes the existing start/contact/enter/leave/separate rules, with win/lose, counters,
 despawn and X/Y velocity commands alongside the new actions. Contacts mean collider overlap,
 not a complete rigid-body collision-event API. Interaction does not require a collider or line
-of sight. The 3D audio action remains unsupported and is reported in runtime diagnostics.
-Spawned actors do not receive a separate start-event lifecycle yet.
+of sight. Both runtimes play embedded sound cues through [shared audio](PLAYER-RUNTIME.md).
+See [behavior graphs](BEHAVIOR-GRAPHS.md) for spawn and update events.
+
+Fast 3D boxes and spheres use smaller steps near static obstacles, even without gravity.
+The solver limits movement to 64 substeps and reports when a move would need more.
+Trigger events still depend on overlap at the sampled position. A thin trigger can be
+crossed between samples.
 
 ## Named input actions
 
@@ -58,7 +63,11 @@ players share a Controls panel that lists those actions, captures the next physi
 refuses to remove an action's last key. Version 1 bindings are stored in the host's
 `localStorage` under `canvas-fogworks.input-settings.v1`, outside the document schema. Malformed
 or newer payloads are ignored and the built-in bindings stay in effect. Rebinding and focus loss
-clear held keys. ArrowUp remains on both Move forward and Jump; the panel names that overlap
+clear held keys. Closing Controls, pressing Escape, switching tabs or losing focus cancels
+key capture. A restart, respawn or level change also releases movement. After any reset
+the player must press the key again. Keyboard auto-repeat cannot resume an action.
+The 3D standalone player additionally pauses on focus loss and requires Resume.
+ArrowUp remains on both Move forward and Jump; the panel names that overlap
 instead of silently splitting it. Editor Play uses these same named actions, so W is Move forward
 in 3D and is not an extra 2D jump key. Gamepads, touch and per-game action assets remain later work.
 Physical `KeyboardEvent.code` bindings follow key position, not the printed character on every

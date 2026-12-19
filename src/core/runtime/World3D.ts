@@ -64,36 +64,122 @@ export function world3DFrom(doc: ReadonlyDocument): World3DState {
     return animateWorld3D(doc, { bodies, time: 0, accumulator: 0, outcome: "running", transitionTo: null, cameraNodeId });
 }
 
-function extents(body: Body3D): Vec3 {
+function minimumExtent(body: Body3D): number {
     const scale = body.transform.scale;
-    if(body.solidParts){
-        let minimum=Infinity;
-        for(const part of body.solidParts)for(const face of part.faces)for(let i=0;i<face.length;i++){
-            const a=part.vertices[face[i]],b=part.vertices[face[(i+1)%face.length]];
-            minimum=Math.min(minimum,Math.hypot((a[0]-b[0])*scale.x,(a[1]-b[1])*scale.y,(a[2]-b[2])*scale.z));
+    if (body.solidParts) {
+        let minimum = Infinity;
+        for (const part of body.solidParts) for (const face of part.faces) for (let i = 0; i < face.length; i++) {
+            const a = part.vertices[face[i]], b = part.vertices[face[(i + 1) % face.length]];
+            minimum = Math.min(minimum, Math.hypot((a[0]-b[0])*scale.x, (a[1]-b[1])*scale.y, (a[2]-b[2])*scale.z));
         }
-        return {x:minimum,y:minimum,z:minimum};
+        return minimum;
     }
-    if (body.collider?.kind === "box") return {
-        x: Math.abs(body.collider.halfExtents.x * scale.x),
-        y: Math.abs(body.collider.halfExtents.y * scale.y),
-        z: Math.abs(body.collider.halfExtents.z * scale.z)
-    };
-    const radius = body.collider?.kind === "sphere" ? body.collider.radius
-        * Math.max(Math.abs(scale.x), Math.abs(scale.y), Math.abs(scale.z)) : 0;
-    return { x: radius, y: radius, z: radius };
+    if (!body.collider) return Infinity;
+    if (body.collider.kind === "sphere") return body.collider.radius
+        * Math.max(Math.abs(scale.x), Math.abs(scale.y), Math.abs(scale.z));
+    const half = body.collider.halfExtents;
+    return Math.min(Math.abs(half.x * scale.x), Math.abs(half.y * scale.y), Math.abs(half.z * scale.z));
 }
 
-function overlap(bodies:ReadonlyMap<string,Body3D>,a: Body3D, b: Body3D): boolean {
-    return bodyContact3D(bodies,a, b) !== null;
+// Every rotated vertex fits within sqrt(3) times its largest scaled coordinate.
+// Use two for headroom at the document's quaternion tolerance. Blockout origins
+// can be on the floor, so measure from the origin, not the centre of the bounds.
+function reach(body: Body3D): number {
+    const { scale } = body.transform;
+    if (body.solidParts) {
+        let maximum = 0;
+        for (const part of body.solidParts) for (const [x, y, z] of part.vertices) {
+            maximum = Math.max(maximum, Math.abs(x * scale.x), Math.abs(y * scale.y), Math.abs(z * scale.z));
+        }
+        return 2 * maximum;
+    }
+    if (!body.collider) return 0;
+    if (body.collider.kind === "sphere") return 2 * minimumExtent(body);
+    const half = body.collider.halfExtents;
+    return 2 * Math.max(Math.abs(half.x * scale.x), Math.abs(half.y * scale.y), Math.abs(half.z * scale.z));
+}
+
+function alignedOn(body: Body3D, axis: keyof Vec3): boolean {
+    if (body.solidParts) return false;
+    if (body.collider?.kind === "sphere") return true;
+    const q = body.transform.rotation;
+    // A rotation about the tested axis leaves its projection unchanged.
+    return (axis === "x" || q.x === 0) && (axis === "y" || q.y === 0) && (axis === "z" || q.z === 0);
+}
+
+function axisExtent(body: Body3D, axis: keyof Vec3): number {
+    return body.collider?.kind === "box"
+        ? Math.abs(body.transform.scale[axis] * body.collider.halfExtents[axis])
+        : minimumExtent(body);
+}
+
+function mayContact(a: Body3D, b: Body3D, sweep = false): boolean {
+    if ((!a.collider && !a.solidParts?.length) || (!b.collider && !b.solidParts?.length)) return false;
+    // Primitive pairs use local coordinates. A nested solid pair needs the exact
+    // world transforms, since a parent can move or shear the shapes during a step.
+    if ((a.solidParts || b.solidParts) && (a.parentBodyId || b.parentBodyId)) return true;
+    // For straight walls and floors the longest dimension can span the whole
+    // level. Use per-axis bounds to avoid limiting a fast move past a short wall.
+    let bound: number | undefined;
+    const p = a.transform.position, q = b.transform.position;
+    for (const axis of ["x", "y", "z"] as const) {
+        const aligned = alignedOn(a, axis) && alignedOn(b, axis);
+        const limit = aligned ? axisExtent(a, axis) + axisExtent(b, axis) : (bound ??= reach(a) + reach(b));
+        const delta = p[axis] - q[axis];
+        // Sliding parallel to a touching surface never creates penetration.
+        if (sweep && aligned && a.velocity[axis] === 0 && Math.abs(delta) >= limit) return false;
+        if (Math.abs(delta) <= limit + 1e-9) continue;
+        if (!sweep) return false;
+        const end = delta + a.velocity[axis] * FIXED_STEP_3D;
+        if (delta > 0 ? end > limit + 1e-9 : end < -limit - 1e-9) return false;
+    }
+    return true;
+}
+
+function contact(bodies: ReadonlyMap<string, Body3D>, a: Body3D, b: Body3D) {
+    return mayContact(a, b) ? bodyContact3D(bodies, a, b) : null;
+}
+
+/** A pass without corrections leaves every tested position unchanged. Only a
+ * correction on the final pass needs an extra check for unresolved contacts. */
+function resolveContacts(bodies: ReadonlyMap<string, Body3D>, body: Body3D, statics: Body3D[], restitution: number): boolean {
+    for (let pass = 0; pass < 4; pass++) {
+        let corrected = false;
+        for (const other of statics) {
+            const hit = contact(bodies, body, other);
+            if (!hit) continue;
+            corrected = true;
+            const n = hit.normal;
+            const worldContact = !!(body.solidParts || other.solidParts);
+            const push = { x: n[0] * hit.depth, y: n[1] * hit.depth, z: n[2] * hit.depth };
+            const correction = worldContact ? localDisplacement3D(bodies, body, push) : push;
+            body.transform.position.x += correction.x;
+            body.transform.position.y += correction.y;
+            body.transform.position.z += correction.z;
+            const velocity = worldContact ? worldDisplacement3D(bodies, body, body.velocity) : { ...body.velocity };
+            const toward = velocity.x * n[0] + velocity.y * n[1] + velocity.z * n[2];
+            if (toward < 0) {
+                const impulse = (1 + restitution) * toward;
+                velocity.x -= impulse * n[0];
+                velocity.y -= impulse * n[1];
+                velocity.z -= impulse * n[2];
+                body.velocity = worldContact ? localDisplacement3D(bodies, body, velocity) : velocity;
+            }
+        }
+        if (!corrected) return true;
+    }
+    return !statics.some(other => contact(bodies, body, other));
 }
 
 /** Returns stable node ids touching one collider in the current projected world. */
 export function queryCollisions3D(world: World3DState, nodeId: string): string[] {
     const body = world.bodies.get(nodeId);
     if (!body) return [];
-    return [...world.bodies.values()].filter(other => other.nodeId !== nodeId && overlap(world.bodies,body, other))
-        .map(other => other.nodeId).sort();
+    const hits: string[] = [];
+    for (const other of world.bodies.values()) {
+        if (other.nodeId !== nodeId && contact(world.bodies, body, other)) hits.push(other.nodeId);
+    }
+    return hits.sort();
 }
 
 /** One fixed simulation step. Static colliders reject dynamic movement axis-by-axis. */
@@ -105,10 +191,25 @@ export function stepWorld3D(doc: ReadonlyDocument, world: World3DState,
     const diagnostics: string[] = [];
     for (const [id, source] of world.bodies) bodies.set(id, { ...source, transform: copyTransform(source.transform),
         velocity: { ...source.velocity } });
-    const statics = [...bodies.values()].filter(body => {
+    const statics: Body3D[] = [], triggers: Body3D[] = [];
+    for (const body of bodies.values()) {
+        if (!body.collider && !body.solidParts?.length) continue;
         const entity = doc.nodes.get(body.nodeId)?.entity;
-        return !body.dynamic && (body.collider||body.solidParts?.length) && !entity?.goal && !entity?.deadly;
-    });
+        if (entity?.goal || entity?.deadly) triggers.push(body);
+        else if (!body.dynamic) statics.push(body);
+    }
+    const staticSolids = statics.some(other => !!other.solidParts);
+    // Movement can translate a parent, but cannot change its scale in this step.
+    // Reduce the static dimensions once per coordinate space, even on large maps.
+    let localMinimum: number | undefined, worldMinimum: number | undefined;
+    function extent(body: Body3D, worldSpace: boolean) {
+        return minimumExtent(body) * (worldSpace ? parentMinimumScale3D(bodies, body) : 1);
+    }
+    function staticMinimum(worldSpace: boolean) {
+        let minimum = Infinity;
+        for (const other of statics) minimum = Math.min(minimum, extent(other, worldSpace));
+        return minimum;
+    }
     for (const body of bodies.values()) {
         if (!body.dynamic) continue;
         const input = inputs.get(body.nodeId), speed = input?.speed ?? 4;
@@ -116,52 +217,48 @@ export function stepWorld3D(doc: ReadonlyDocument, world: World3DState,
         const rigid = entity?.gravity3d !== undefined || entity?.restitution3d !== undefined;
         body.velocity = input ? { x: input.x * speed,
             y: rigid && input.y === 0 ? body.velocity.y : input.y * speed, z: input.z * speed } : body.velocity;
-        const solidContact=!!body.solidParts||statics.some(other=>!!other.solidParts);
-        const substeps=()=>{
-            const minimum=Math.max(solidContact?Number.MIN_VALUE:.001,Math.min(...[body,...statics].filter(b=>b.collider||b.solidParts?.length)
-                .flatMap(b=>Object.values(extents(b)).map(size=>size*(solidContact?parentMinimumScale3D(bodies,b):1)))));
-            const velocity=solidContact?worldDisplacement3D(bodies,body,body.velocity):body.velocity;
-            return Math.max(1,Math.ceil(Math.hypot(velocity.x,velocity.y,velocity.z)*FIXED_STEP_3D/(minimum*.5)));
-        };
+        const solidContact = !!body.solidParts || staticSolids;
+        if (rigid) body.velocity.y -= (entity?.gravity3d ?? 0) * FIXED_STEP_3D;
+        // The axis solver can only shorten each component of its initial move.
+        // Rigid contact responses can redirect movement, so recheck after each push.
+        const candidates = rigid ? statics : statics.filter(other => mayContact(body, other, true));
+        let required = 1;
+        if (rigid || candidates.length) {
+            let minimum = extent(body, solidContact);
+            if (solidContact) minimum = Math.min(minimum, worldMinimum ??= staticMinimum(true));
+            else if (rigid) minimum = Math.max(.001, Math.min(minimum, localMinimum ??= staticMinimum(false)));
+            // For primitive axis movement, use the body's own inscribed radius.
+            // A thin static wall must not exhaust the movement budget.
+            const v = solidContact ? worldDisplacement3D(bodies, body, body.velocity) : body.velocity;
+            const distance = Math.hypot(v.x, v.y, v.z) * FIXED_STEP_3D;
+            required = Math.max(1, Math.ceil(distance * 2 / Math.max(Number.MIN_VALUE, minimum)));
+        }
+        if (required > 64) diagnostics.push(`${body.nodeId}: movement limited to 64 collision substeps`);
         if (rigid) {
-            body.velocity.y -= (entity?.gravity3d ?? 0) * FIXED_STEP_3D;
-            const required = substeps();
-            if (required > 64) diagnostics.push(`${body.nodeId}: movement limited to 64 collision substeps`);
             for (let sub = 0; sub < Math.min(64, required); sub++) {
                 const previous = { ...body.transform.position };
-                for (const axis of ["x", "y", "z"] as const) body.transform.position[axis] += body.velocity[axis] * FIXED_STEP_3D / required;
-                for (let pass = 0; pass < 4; pass++) for (const other of statics) {
-                    const contact = bodyContact3D(bodies,body, other); if (!contact) continue;
-                    const n = contact.normal;
-                    const worldContact=!!(body.solidParts||other.solidParts);
-                    const push={x:n[0]*contact.depth,y:n[1]*contact.depth,z:n[2]*contact.depth};
-                    const correction=worldContact?localDisplacement3D(bodies,body,push):push;
-                    body.transform.position.x += correction.x;
-                    body.transform.position.y += correction.y;
-                    body.transform.position.z += correction.z;
-                    const velocity=worldContact?worldDisplacement3D(bodies,body,body.velocity):{...body.velocity};
-                    const toward = velocity.x*n[0] + velocity.y*n[1] + velocity.z*n[2];
-                    if (toward < 0) {
-                        const impulse = (1 + (entity?.restitution3d ?? 0)) * toward;
-                        velocity.x -= impulse*n[0]; velocity.y -= impulse*n[1]; velocity.z -= impulse*n[2];
-                        body.velocity=worldContact?localDisplacement3D(bodies,body,velocity):velocity;
-                    }
+                for (const axis of ["x", "y", "z"] as const) {
+                    body.transform.position[axis] += body.velocity[axis] * FIXED_STEP_3D / required;
                 }
-                if (statics.some(other => overlap(bodies,body, other))) {
-                    body.transform.position = previous; body.velocity = { x: 0, y: 0, z: 0 };
-                    diagnostics.push(`${body.nodeId}: unresolved contact; retained last safe position`); break;
+                if (!resolveContacts(bodies, body, statics, entity?.restitution3d ?? 0)) {
+                    body.transform.position = previous;
+                    body.velocity = { x: 0, y: 0, z: 0 };
+                    diagnostics.push(`${body.nodeId}: unresolved contact; retained last safe position`);
+                    break;
                 }
             }
         } else {
-          const required=solidContact?substeps():1;
-          if(required>64)diagnostics.push(`${body.nodeId}: movement limited to 64 collision substeps`);
-          for(let sub=0;sub<Math.min(64,required);sub++)for (const axis of ["x", "y", "z"] as const) {
-            const old = body.transform.position[axis];
-            body.transform.position[axis] += body.velocity[axis] * FIXED_STEP_3D / required;
-            if (statics.some(other => overlap(bodies,body, other))) {
-                body.transform.position[axis] = old; body.velocity[axis] = 0;
+            for (let sub = 0; sub < Math.min(64, required); sub++) {
+                for (const axis of ["x", "y", "z"] as const) {
+                    if (body.velocity[axis] === 0) continue;
+                    const old = body.transform.position[axis];
+                    body.transform.position[axis] += body.velocity[axis] * FIXED_STEP_3D / required;
+                    if (candidates.some(other => contact(bodies, body, other))) {
+                        body.transform.position[axis] = old;
+                        body.velocity[axis] = 0;
+                    }
+                }
             }
-          }
         }
         const camera = world.cameraNodeId ? bodies.get(world.cameraNodeId) : undefined;
         const before = world.bodies.get(body.nodeId)?.transform.position;
@@ -174,8 +271,8 @@ export function stepWorld3D(doc: ReadonlyDocument, world: World3DState,
     let outcome: World3DState["outcome"] = world.outcome, transitionTo = world.transitionTo;
     for (const body of bodies.values()) {
         if (!body.dynamic || (!body.collider&&!body.solidParts?.length)) continue;
-        for (const other of bodies.values()) {
-            if (body === other || !overlap(bodies,body, other)) continue;
+        for (const other of triggers) {
+            if (body === other || !contact(bodies, body, other)) continue;
             const entity = doc.nodes.get(other.nodeId)?.entity;
             if (entity?.deadly) outcome = "lost";
             if (entity?.goal) {

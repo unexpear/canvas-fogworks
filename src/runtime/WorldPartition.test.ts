@@ -86,6 +86,7 @@ test("a read cancelled by teleport does not become resident, and the anchor is k
     const pending = session.setFocus([0, 0, 0]);
     await entered;
     const moved = session.teleport([100, 0, 0]);
+    expect(session.snapshot().statuses.near).toBe("cancelled");
     release(nearBytes);
     const first = await pending;
     const second = await moved;
@@ -134,4 +135,42 @@ test("a shared payload is counted once and an anchor failure does not publish ne
     expect(blocked.resident).toEqual([]);
     expect(blocked.statuses.anchor).toBe("failed");
     expect(blocked.statuses.near).toBe("absent");
+});
+
+test("one teleport reclaims distant cells before admitting a new cell under a tight budget", async () => {
+    const budgetBytes = anchorBytes.length + Math.max(nearBytes.length, farBytes.length);
+    const session = createWorldPartitionSession(table(), source(payloads()), { budgetBytes });
+    expect((await session.setFocus([0, 0, 0])).resident).toEqual(["anchor", "near"]);
+    const moved = await session.teleport([100, 0, 0]);
+    expect(moved.resident).toEqual(["anchor", "far"]);
+    expect(moved.statuses.near).toBe("absent");
+    expect(moved.payloadBytes).toBe(anchorBytes.length + farBytes.length);
+    expect((await session.setFocus([0, 0, 0])).resident).toEqual(["anchor", "near"]);
+});
+
+test("cells using the same streamed file share pending reads and then reuse verified bytes", async () => {
+    const files = new Map([["anchor-file", file("anchor-file", anchorBytes)], ["near-file", file("near-file", nearBytes)]]);
+    const joined = validateWorldPartition({
+        anchor: "anchor", loadRadius: 10, unloadRadius: 20,
+        cells: [
+            { id: "anchor", min: [-1, -1, -1], max: [1, 1, 1], file: "anchor-file" },
+            { id: "one", min: [2, -1, -1], max: [3, 1, 1], file: "near-file" },
+            { id: "two", min: [4, -1, -1], max: [5, 1, 1], file: "near-file" },
+            { id: "three", min: [14, -1, -1], max: [15, 1, 1], file: "near-file" }
+        ]
+    }, files);
+    const reads: string[] = [];
+    const session = createWorldPartitionSession(joined, source(payloads(), reads));
+    expect((await session.setFocus([0, 0, 0])).resident).toEqual(["anchor", "one", "two"]);
+    const moved = await session.setFocus([10, 0, 0]);
+    expect(moved.resident).toEqual(["anchor", "one", "three", "two"]);
+    expect(moved.payloadBytes).toBe(anchorBytes.length + nearBytes.length);
+    expect(reads).toEqual(["anchor-file", "near-file"]);
+});
+
+test("a payload that cannot fit never starts an unnecessary read", async () => {
+    const reads: string[] = [];
+    const session = createWorldPartitionSession(table(), source(payloads(), reads), { budgetBytes: anchorBytes.length });
+    expect((await session.setFocus([0, 0, 0])).statuses.near).toBe("over-budget");
+    expect(reads).toEqual(["anchor-file"]);
 });

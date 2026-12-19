@@ -79,6 +79,12 @@ Composed 2D visuals now sample timeline tracks and image source rectangles in th
 Sprite atlas crops share one uploaded texture and preserve nearest-neighbor filtering when authored.
 Schema 78 additionally imports native glTF TRS tracks and four-influence skins. Choose a clip in the 3D inspector, Run to play or scrub an enabled timeline to preview. STEP, LINEAR and CUBICSPLINE sampling and two-clip pose blending are supported. CPU skinning is bounded to 100,000 vertices and 128 joints per skin. Morph weights (at most 8 targets) are applied before skinning. Skins of at most 16 joints upload a palette and deform in the vertex shader; larger skins stay on the CPU path, which is the reference for the same formula. A 3D `fade` crossfades from the previous clip when the selected clip changes during a run. This is not a complete character-animation system.
 
+Within one frame, placements of the same mesh asset with matching playback settings
+reuse one sampled pose. Different clips, speeds and blends stay independent. The renderer
+recalculates poses on the next frame and applies each placement's transform separately.
+Restart and level changes clear held movement, so a repeating key cannot restart a walk
+cycle until the player presses it again.
+
 The implementation follows the existing inclusive `Clips.ts` contract. Transition condition/at-end
 behavior was checked against [Godot's animation state machine documentation](https://docs.godotengine.org/en/stable/tutorials/animation/animation_tree.html);
 preview timer lifetime against [React's Effect contract](https://react.dev/reference/react/useEffect);

@@ -69,6 +69,40 @@ test("F is edge-triggered across repeated keydown events", () => {
     session.interact=jest.fn();key("keydown","KeyF");key("keydown","KeyF");expect(session.interact).toHaveBeenCalledTimes(1);
     key("keyup","KeyF");key("keydown","KeyF");expect(session.interact).toHaveBeenCalledTimes(2);
 });
+test("repeats after a paused interval cannot move or interact until a fresh press", () => {
+    session.interact = jest.fn();
+    key("keydown", "KeyD");
+    key("keydown", "KeyF");
+    click("pause");
+    click("pause");
+    for (const code of ["KeyD", "KeyF"]) {
+        window.dispatchEvent(new KeyboardEvent("keydown", { code, repeat: true }));
+    }
+    tick(1);
+    expect(session.advance.mock.calls.at(-1)[1].x).toBe(0);
+    expect(session.interact).toHaveBeenCalledTimes(1);
+    key("keyup", "KeyF");
+    key("keydown", "KeyF");
+    expect(session.interact).toHaveBeenCalledTimes(2);
+});
+test("closing Controls cancels a pending capture and releases movement without changing bindings", () => {
+    dispose();
+    session.status = "running";
+    document.body.insertAdjacentHTML("beforeend", '<button id="input-settings"></button><div id="input-settings-panel" hidden></div>');
+    dispose = mountPlayer3D(session);
+    key("keydown", "KeyD");
+    click("input-settings");
+    document.querySelector<HTMLButtonElement>('[aria-label="Add a key for Move left"]')!.click();
+    tick(1);
+    expect(session.advance.mock.calls.at(-1)[1].x).toBe(0);
+    click("input-settings");
+    expect(document.body.dataset.inputCapturing).toBeUndefined();
+    expect(document.getElementById("input-settings")!.getAttribute("aria-expanded")).toBe("false");
+    key("keydown", "KeyW");
+    tick(2);
+    expect(session.advance.mock.calls.at(-1)[1].z).toBe(-1);
+    expect(localStorage.length).toBe(0);
+});
 test("rebinding a named action replaces that key and blur still clears it", () => {
     dispose();
     session.status = "running";
@@ -126,4 +160,20 @@ test("embedded cues are played and screen-space text is marked on the overlay", 
     expect(overlay.dataset.presented).toBe("true");
     expect(overlay.dataset.text).toBe("A");
     expect(overlay.dataset.font).toContain("Owned Face");
+});
+
+test.each(["stop", "start"])("%s cancels the remainder of a batch during audio decoding", async button => {
+    const results = (RuntimeAudio as unknown as jest.Mock).mock.results;
+    const audio = results[results.length - 1]!.value;
+    let finish!: (played: boolean) => void;
+    audio.play.mockReturnValueOnce(new Promise<boolean>(resolve => { finish = resolve; }));
+    const cue = { source: "data:audio/wav;base64,AAAA", volume: 0.5 };
+    session.takeSounds.mockReturnValueOnce([cue, cue]);
+    tick(1);
+    await Promise.resolve();
+    expect(audio.play).toHaveBeenCalledTimes(1);
+    click(button);
+    finish(false);
+    await Promise.resolve();
+    expect(audio.play).toHaveBeenCalledTimes(1);
 });

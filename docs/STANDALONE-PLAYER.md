@@ -162,8 +162,10 @@ artifacts were retained; full process-crash/relaunch save acceptance is not clai
 Screen-space `core.text` is drawn on a transparent canvas over the WebGL view, using the same
 typesetter as the 2D player and any packaged font faces. Text that also has a 3D transform is not
 projected as glyphs. Embedded sound rules use the shared Web Audio player. A cue that fires before
-the context is running is held until the next click or key, then played once. This is the existing
-bounded voice path, not streaming music or mixer buses.
+the context is running is held until the next click or key. Stop and Restart discard the
+remaining cues in a batch even when a previous cue is still decoding. See the
+[shared playback limits](PLAYER-RUNTIME.md#shared-audio). Closing Controls cancels a
+pending key assignment. After focus loss, choose Resume and press movement keys again.
 
 `npm run smoke:player-acceptance` packages an owned scene that uses a custom face and an embedded
 sound cue, deletes the source project and font directory, and launches the HTML under an isolated

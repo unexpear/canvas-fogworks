@@ -53,7 +53,7 @@ app.whenReady().then(async () => {
                 entries.push({name:'textured-billboards-80',canvas:boardCanvas,draw:()=>emitWebGL3D(boardCanvas,boardFrame,1),samples:10});
                 return entries;
             };` }, bundle: true, platform: "browser", format: "iife", write: false }).outputFiles[0].text;
-        win.webContents.on("console-message", (_event, _level, message) => {
+        win.webContents.on("console-message", ({ message }) => {
             if (String(message).startsWith("benchmark:")) console.error(message);
         });
         await win.loadURL("data:text/html,<html><body></body></html>");

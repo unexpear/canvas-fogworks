@@ -8,7 +8,8 @@ import { playerEntityId } from "../core/document/Entity";
 import { applyAnimations } from "../core/runtime/AnimationPlayback";
 import { stepGameplay, interactGameplay2D } from "../core/runtime/GameplaySession";
 import { InputActions } from "../core/runtime/InputActions";
-import { browserInputStorage, eventCode, inputSettingsSummary, platformerInput, readInputSettings, writeInputSettings } from "../core/runtime/InputSettings";
+import { browserInputStorage, inputSettingsSummary, platformerInput, readInputSettings, writeInputSettings } from "../core/runtime/InputSettings";
+import { handleGameKey, onInputFocusLoss } from "../core/runtime/InputKeyboard";
 import { mountInputSettings } from "../core/runtime/InputSettingsView";
 import { captureProgress2D, restoreProgress2D, serializeProgress } from "../runtime/PlayerProgress";
 import { adoptProgress } from "../runtime/SaveMigration";
@@ -32,6 +33,7 @@ let controlled = playerEntityId(doc.nodes.values());
 let input = { ...NO_INPUT }, running = false, last = performance.now(), accumulator = 0;
 let bindings = readInputSettings(browserInputStorage());
 const actions = new InputActions(bindings); let generation = 0;
+function releaseHeldInput() { actions.clear(); input = { ...NO_INPUT }; }
 function publishInputSummary() {
     const summary = document.getElementById("input-summary");
     if (summary) summary.textContent = inputSettingsSummary(bindings);
@@ -40,12 +42,7 @@ publishInputSummary();
 const inputButton = document.getElementById("input-settings");
 const inputPanel = document.getElementById("input-settings-panel");
 if (inputButton && inputPanel) {
-    inputButton.addEventListener("click", () => {
-        const open = inputPanel.hidden;
-        inputPanel.hidden = !open;
-        inputButton.setAttribute("aria-expanded", String(open));
-    });
-    mountInputSettings(inputPanel, { bindings, onChange(next) {
+    mountInputSettings(inputPanel, { bindings, toggle: inputButton, onCaptureStart: releaseHeldInput, onChange(next) {
         const storage = browserInputStorage();
         if (!storage) throw new Error("This browser cannot store control settings.");
         writeInputSettings(storage, next);
@@ -73,8 +70,8 @@ function load(id: string, mode: "fresh" | "transition" | "restore" = "fresh", re
         const opened = openCampaignLevel(nextDoc, nextCampaign, id, "2d", EDITOR_CAMPAIGN_GAME_ID);
         adopted = opened.campaign; nextWorld = opened.world2d;
     }
-    generation++; actions.clear(); audio.stop(); level = id; doc = nextDoc; world = nextWorld; campaign = adopted;
-    controlled = playerEntityId(doc.nodes.values()); input = { ...NO_INPUT }; accumulator = 0;
+    generation++; releaseHeldInput(); audio.stop(); level = id; doc = nextDoc; world = nextWorld; campaign = adopted;
+    controlled = playerEntityId(doc.nodes.values()); accumulator = 0;
     bounds = playBounds(contentBounds(computeGeometry(doc)), doc.screen);
     viewport = { x: bounds?.x ?? 0, y: bounds?.y ?? 0, zoom: 1 };
 }
@@ -83,22 +80,20 @@ document.getElementById("start")!.addEventListener("click", () => {
 });
 document.getElementById("respawn")!.addEventListener("click", () => {
     if (!controlled) return;
+    releaseHeldInput();
     audio.unlock(); audio.stop(); world = respawnRun(doc, world, controlled); running = true; accumulator = 0; last = performance.now();
 });
 function key(event: KeyboardEvent, down: boolean) {
-    if (document.body.dataset.inputCapturing === "1") return;
-    const code = eventCode(event);
-    if (!code || !actions.setKey(code, down)) return;
+    if ((down && !running) || !handleGameKey(actions, event, down)) return;
     input = platformerInput(actions);
-    if (running && down && actions.pressed("interact")) {
+    if (down && actions.pressed("interact")) {
         const result = interactGameplay2D(doc,world,controlled); world = result.world;
         result.sounds.forEach(sound => { void audio.play(sound); });
     }
-    event.preventDefault();
 }
 window.addEventListener("keydown", event => key(event, true));
 window.addEventListener("keyup", event => key(event, false));
-window.addEventListener("blur", () => { actions.clear(); input = { ...NO_INPUT }; });
+onInputFocusLoss(releaseHeldInput);
 for (const id of ["checkpoint","save-progress","load-progress"]) document.getElementById(id)?.addEventListener("click", async () => {
     const token = generation, note = document.getElementById("progress-note")!;
     try {

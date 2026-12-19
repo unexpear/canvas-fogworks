@@ -76,6 +76,23 @@ through DOM controls. The Electron Open–Edit–Save smoke creates a clip/contr
 panel, observes runtime advancement and checks persisted authoring without transient node frames.
 The GPU smoke switches between two cells of an owned atlas and checks actual red/green pixels.
 
+## Engine regressions
+
+- `HistoryAccounting.test.ts` checks failed commits after undo, coalescing under memory
+  pressure, independent restores and exact payload bytes after branching.
+- `PlayInput.test.tsx`, `player/index.test.ts` and `PlayerHost3D.test.ts` exercise keyboard
+  resets through the editor and both hosts. `RuntimeAudio.test.ts` controls decode timing
+  to test voice reservations, eviction and cancellation.
+- `World3D.test.ts` compares filtered contact queries with exact pair tests and checks
+  high-speed movement against thin walls and along floors. `WorldPartition.test.ts`
+  covers a tight-budget teleport and concurrent cells sharing one file.
+- `Scene3D.test.ts` covers shared and independent poses plus a 150,000-vertex shadow fit.
+  `webGL3DTextures.test.ts` drains 41 textures in bounded batches and checks context loss.
+  The Electron 3D smoke fails on any captured WebGL error, including shader reload errors.
+- `npm run benchmark:authoring` reports mean edit latency over 50 moves and the 95th
+  percentile for a 3D simulation step plus one collision query. The two collision scenes
+  contain eight dynamic bodies against 256 boxes and four against 96 rooms.
+
 ## Philosophy
 
 The engine's correctness lives in the **core** (document, actions, dispatcher, history,

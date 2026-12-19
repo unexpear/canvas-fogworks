@@ -60,3 +60,112 @@ test("after trim the detached original is still in the retained total", () => {
     expect(trimmed.serializedUtf8Bytes).toBeGreaterThan(0);
     expect(trimmed.payloadUtf8Bytes).toBeGreaterThan(0);
 });
+
+test("a failed commit after undo retains the redo branch and restores the cursor", () => {
+    const dispatcher = new ActionDispatcher(namedDocument("Signal"));
+    const move = (x: number) => new MoveNodeAction(dispatcher.getDocument(), "n", x, 0);
+    dispatcher.dispatchAction(move(1));
+    dispatcher.dispatchAction(move(2));
+    dispatcher.undo();
+    const checkpoint = dispatcher.getHistoryCheckpoint();
+    const before = dispatcher.retainedHistoryAccounting();
+    const notify = jest.fn();
+    dispatcher.onChange(notify);
+    const bad = move(3);
+    const cyclic = { self: {} };
+    cyclic.self = cyclic;
+    bad.serialize = () => ({ actionId: "broken", payload: cyclic, timestamp: 0 });
+    const error = jest.spyOn(console, "error").mockImplementation(() => {});
+    try {
+        expect(dispatcher.dispatchAction(bad).success).toBe(false);
+    } finally { error.mockRestore(); }
+    expect(dispatcher.getDocument().nodes.get("n")!.geometry.x).toBe(1);
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ fullReload: true, updatedNodeIds: new Set(["n"]) }));
+    expect(dispatcher.getHistoryCheckpoint()).toBe(checkpoint);
+    expect(dispatcher.retainedHistoryAccounting()).toEqual(before);
+    expect(dispatcher.redo()?.nodes.get("n")!.geometry.x).toBe(2);
+});
+
+test("a coalesced gesture that grows beyond the budget trims older steps and preserves the original", () => {
+    const doc = namedDocument("small");
+    const size = new HistoryManager(doc).retainedAccounting().budgetEstimateBytes;
+    const history = new HistoryManager(doc, { maxBytes: size * 3, minEntries: 2, maxEntries: 10 });
+    const payload = { actionId: "rename", payload: { nodeId: "n" }, timestamp: 1 };
+    const clock = jest.spyOn(Date, "now").mockReturnValue(123);
+    try {
+        history.commitRevision(payload, doc);
+        history.commitRevision(payload, doc);
+        doc.metadata.project_name = "a".repeat(size / 4);
+        history.commitRevision(payload, doc, true);
+    } finally { clock.mockRestore(); }
+    const totals = history.retainedAccounting();
+    expect(totals.truncated).toBe(true);
+    expect(totals.revisionCount).toBe(2);
+    expect(totals.uniqueSnapshots).toBe(3);
+    expect(totals.stackBudgetEstimateBytes).toBeLessThanOrEqual(size * 3);
+    expect(history.getOriginal().metadata.project_name).toBe("small");
+    expect(history.undo()?.metadata.project_name).toBe("small");
+    expect(history.redo()?.metadata.project_name).toBe(doc.metadata.project_name);
+});
+
+test("equal snapshots are accounted separately and restored without aliases", () => {
+    const doc = namedDocument("é🙂");
+    const history = new HistoryManager(doc);
+    const payload = { actionId: "noop", payload: { nodeId: "n" }, timestamp: 1 };
+    history.commitRevision(payload, doc);
+    const expected = Buffer.byteLength(JSON.stringify({ ...doc, nodes: Object.fromEntries(doc.nodes) }));
+    expect(history.retainedAccounting()).toMatchObject({ uniqueSnapshots: 2, serializedUtf8Bytes: 2 * expected });
+    const restored = history.current()!;
+    restored.nodes.get("n")!.geometry.x = 50;
+    restored.metadata.date.setFullYear(1901);
+    expect(history.current()).toEqual(doc);
+    expect(history.getOriginal()).toEqual(doc);
+});
+
+test("mutating a caller's payload cannot redirect coalescing to another node", () => {
+    const doc = namedDocument("Signal");
+    const history = new HistoryManager(doc);
+    const payload = { actionId: "move", payload: { nodeId: "first" }, timestamp: 1 };
+    history.commitRevision(payload, doc);
+    payload.payload.nodeId = "second";
+    history.commitRevision(payload, doc, true);
+    expect(history.getRevisionCount()).toBe(3);
+});
+
+test("a failed rebind cannot throw out of dispatch or touch the current step", () => {
+    const dispatcher = new ActionDispatcher(namedDocument("Signal"));
+    const checkpoint = dispatcher.getHistoryCheckpoint();
+    const bad = new MoveNodeAction(dispatcher.getDocument(), "n", 1, 0);
+    bad.rebind = () => { throw new Error("stale target"); };
+    const error = jest.spyOn(console, "error").mockImplementation(() => {});
+    try {
+        expect(dispatcher.dispatchAction(bad).success).toBe(false);
+    } finally { error.mockRestore(); }
+    expect(dispatcher.getHistoryCheckpoint()).toBe(checkpoint);
+    expect(dispatcher.getDocument().nodes.get("n")!.geometry.x).toBe(0);
+});
+
+test("a failed snapshot during load keeps the existing document paired with its history", () => {
+    const dispatcher = new ActionDispatcher(namedDocument("original"));
+    const checkpoint = dispatcher.getHistoryCheckpoint();
+    const replacement = namedDocument("replacement");
+    Object.assign(replacement, { extra: replacement });
+    expect(() => dispatcher.loadDocument(replacement)).toThrow();
+    expect(dispatcher.getHistoryCheckpoint()).toBe(checkpoint);
+    expect(dispatcher.getDocument().metadata.project_name).toBe("original");
+});
+
+test("payload accounting drops the replaced gesture and discarded redo bytes", () => {
+    const doc = namedDocument("Signal");
+    const history = new HistoryManager(doc);
+    const initial = history.retainedAccounting().payloadUtf8Bytes;
+    const move = (name: string) => ({ actionId: "move", payload: { nodeId: "n", name }, timestamp: 1 });
+    const first = move("initial"), replacement = move("🤖"), branch = move("é");
+    history.commitRevision(first, doc);
+    history.commitRevision(replacement, doc, true);
+    expect(history.retainedAccounting().payloadUtf8Bytes).toBe(initial + Buffer.byteLength(JSON.stringify(replacement)));
+    history.undo();
+    history.commitRevision(branch, doc);
+    expect(history.canRedo()).toBe(false);
+    expect(history.retainedAccounting().payloadUtf8Bytes).toBe(initial + Buffer.byteLength(JSON.stringify(branch)));
+});

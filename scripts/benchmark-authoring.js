@@ -19,6 +19,7 @@ export { computeGeometry } from './src/core/geometry/GeometryEngine';
 export { buildRenderModel } from './src/renderer/RenderModel';
 export { ActionDispatcher } from './src/core/actions/ActionDispatcher';
 export { MoveNodeAction } from './src/core/actions/MoveNodeAction';
+export { world3DFrom, stepWorld3D, queryCollisions3D } from './src/core/runtime/World3D';
 export { worldFrom, NO_INPUT } from './src/core/runtime/World';
 export { stepGameplay } from './src/core/runtime/GameplaySession';
 export { animatedTriangle } from './src/core/examples/AnimatedTriangle';
@@ -42,14 +43,47 @@ function frameOf(doc, width, height) {
 function historyOf(doc, edits) {
     global.gc?.(); const before=process.memoryUsage().heapUsed;
     const dispatcher=new api.ActionDispatcher(doc);
-    for(let i=0;i<edits;i++) dispatcher.dispatchAction(new api.MoveNodeAction(dispatcher.getDocument(),"node-0",i,0));
+    const start = performance.now();
+    for(let i=0;i<edits;i++) {
+        const move = new api.MoveNodeAction(dispatcher.getDocument(), "node-0", i, 0);
+        if (!dispatcher.dispatchAction(move).success) throw new Error("Benchmark edit failed");
+    }
+    const meanEditMs = +((performance.now() - start) / edits).toFixed(3);
     global.gc?.();
     const accounting=dispatcher.retainedHistoryAccounting();
     const retainedBytes=accounting.serializedUtf8Bytes+accounting.payloadUtf8Bytes;
-    return { ...accounting, retainedBytes, serializedMiB:+(retainedBytes/1048576).toFixed(3),
+    return { ...accounting, meanEditMs, retainedBytes, serializedMiB:+(retainedBytes/1048576).toFixed(3),
         budgetEstimateMiB:+(accounting.budgetEstimateBytes/1048576).toFixed(3),
         processHeapDeltaMiB:+(Math.max(0,process.memoryUsage().heapUsed-before)/1048576).toFixed(2),
         withinTrimBudget:accounting.stackBudgetEstimateBytes<=budgets.HISTORY_TRIM_BYTES||accounting.revisionCount<=budgets.HISTORY_MIN_ENTRIES };
+}
+// Exercise broad-phase rejection and real contacts together. These timings are
+// informational and deliberately outside the frozen release budget cohort.
+function collisionScenario(kind, statics, dynamic) {
+    const doc = rectDocument(statics + dynamic);
+    for (const [i, node] of [...doc.nodes.values()].entries()) {
+        const moving = i >= statics, angle = moving ? 0 : i * 0.067;
+        const position = moving ? { x: (i - statics) * 8, y: kind === "room" ? 0.5 : 1, z: 0 }
+            : { x: (i % 16) * 8, y: 0, z: Math.floor(i / 16) * 8 };
+        node.entity = moving ? { body: "dynamic", gravity3d: 9.8 } : { body: "static" };
+        node.spatial3d = { transform: { position, scale: { x: 1, y: 1, z: 1 },
+            rotation: { x: 0, y: Math.sin(angle / 2), z: 0, w: Math.cos(angle / 2) } } };
+        if (!moving && kind === "room") {
+            node.spatial3d.blockout = { kind, width: 4, height: 3, depth: 4, thickness: 0.2, ceiling: false };
+            node.spatial3d.blockoutCollision = true;
+        } else {
+            node.spatial3d.collider = { kind: "box", halfExtents: { x: 0.5, y: 0.5, z: 0.5 } };
+        }
+    }
+    let world = api.world3DFrom(doc);
+    const step = () => {
+        world = api.stepWorld3D(doc, world);
+        api.queryCollisions3D(world, `node-${statics}`);
+    };
+    for (let i = 0; i < 12; i++) step();
+    const stepAndQueryP95Ms = measure(step, 45);
+    if (world.bodies.size !== statics + dynamic || world.time <= 0) throw new Error("Inactive collision benchmark");
+    return { kind, statics, dynamic, stepAndQueryP95Ms };
 }
 const cases=[];
 for(const size of [250,1000]) {
@@ -159,6 +193,7 @@ const reload=[];
 for(let i=0;i<21;i++){const at=performance.now();const loadedAssets=await api.rehydrateAssets3D(reader,project,meshDoc.assets3d);
     if(loadedAssets.failures.length)throw new Error(loadedAssets.failures[0].error);if(i)reload.push(performance.now()-at);}
 const assetReloadP95Ms=+reload.sort((a,b)=>a-b)[18].toFixed(3);
+const collisions3D = [collisionScenario("box", 256, 8), collisionScenario("room", 96, 4)];
 const prior=budgets.PRIOR_WINDOWS_IRIS_XE;
 const relayFrames=authoringProjects.filter(item=>item.name.startsWith("relay-")).map(item=>item.frameCpuP95Ms);
 const relayPlay=authoringProjects.filter(item=>item.gameplay100StepsP95Ms!=null).map(item=>item.gameplay100StepsP95Ms);
@@ -193,7 +228,7 @@ const hostSample=budgets.normalizeHostSample({
 const budgetComparison=budgets.compareHostSample(hostSample);
 console.log(JSON.stringify({ node:process.version, platform:process.platform, arch:process.arch,
     cpu:os.cpus()[0]?.model??"unknown", cpuCount:os.cpus().length, totalMemMiB:Math.round(os.totalmem()/1048576),
-    gcControlled:typeof global.gc==="function", cases, gameplay100StepsP95Ms, skin3000VerticesP95Ms,
+    gcControlled:typeof global.gc==="function", cases, collisions3D, gameplay100StepsP95Ms, skin3000VerticesP95Ms,
     authoringProjects, raster1024, raster2048Noisy, components500, animatedMeshes100FrameCpuP95Ms,
     texturedRasters, texturedBillboards80, assetReloadP95Ms, soak, releaseComparison, hostSample, budgetComparison,
     policy:{ headroom:budgets.HEADROOM, interactiveFrameMs:budgets.INTERACTIVE_FRAME_MS, deserializeGoalMs:budgets.DESERIALIZE_GOAL_MS,

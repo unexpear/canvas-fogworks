@@ -56,3 +56,23 @@ test("rebinding clears held movement and keeps 2D and 3D mappings inside axis bo
     expect(eventCode({ code: "ArrowUp" })).toBe("ArrowUp");
     expect(inputSettingsSummary(defaultInputBindings())).toContain("Interact: F");
 });
+
+test("bound OS repeats stay consumed without recreating keys after a clear or rebind", () => {
+    const actions = new InputActions(PLAYER_ACTIONS);
+    expect(actions.setKey("ArrowRight", true)).toBe(true);
+    expect(actions.pressed("right")).toBe(true);
+    expect(actions.setKey("ArrowRight", true, true)).toBe(true);
+    expect(actions.held("right")).toBe(true);
+    expect(actions.pressed("right")).toBe(false);
+    actions.clear();
+    expect(actions.setKey("ArrowRight", true, true)).toBe(true);
+    expect(actions.held("right")).toBe(false);
+    expect(actions.pressed("right")).toBe(false);
+    actions.rebind({ interact: ["ArrowRight"] });
+    expect(actions.setKey("KeyF", true, true)).toBe(false);
+    expect(actions.setKey("ArrowRight", true, true)).toBe(true);
+    expect(actions.pressed("interact")).toBe(false);
+    actions.setKey("ArrowRight", false);
+    actions.setKey("ArrowRight", true);
+    expect(actions.pressed("interact")).toBe(true);
+});

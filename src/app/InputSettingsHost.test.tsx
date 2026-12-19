@@ -13,9 +13,13 @@ test("a captured key is stored and handed to the play binding", async () => {
     document.body.appendChild(host);
     const root = createRoot(host);
     const seen: string[][] = [];
+    const releaseHeldInput = jest.fn();
     try {
-        await act(async () => { root.render(<InputSettingsHost onChange={bindings => seen.push([...bindings.interact])} />); });
+        await act(async () => { root.render(<InputSettingsHost onChange={bindings => seen.push([...bindings.interact])} onCaptureStart={releaseHeldInput} />); });
         await act(async () => { host.querySelector<HTMLButtonElement>('[aria-label="Add a key for Interact"]')!.click(); });
+        expect(releaseHeldInput).toHaveBeenCalledTimes(1);
+        await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyD", repeat: true })); });
+        expect(seen).toEqual([]);
         await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyG", bubbles: true, cancelable: true })); });
         expect(seen).toEqual([["KeyF", "KeyG"]]);
         expect(JSON.parse(localStorage.getItem(INPUT_SETTINGS_STORAGE_KEY)!).bindings.interact).toEqual(["KeyF", "KeyG"]);

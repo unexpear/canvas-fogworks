@@ -5,6 +5,12 @@
 > Status reconciled **2026-09-05** against the shared animation-controller implementation and the 2026-08-21
 > mutation-battery close-out; engine **v0.0.5**, schema **90**.
 
+**2026-12-19 engine improvements.** Failed edits preserve redo history. Editor Play and
+the exported games share input resets and a bounded decoded audio cache. The 3D runtime
+filters collision pairs, handles fast movement near walls and shares poses across repeated
+meshes. Large scenes can drain deferred texture uploads and fit directional shadows.
+See [tests and benchmarks](docs/TESTING.md#engine-regressions). Schema 90 is unchanged.
+
 **2026-09-16 behavior graphs:** visual event/branch/action authoring and bounded shared 2D/3D
 execution are delivered as the first ENG-04/Q06 graph slice. See [Behavior graphs](docs/BEHAVIOR-GRAPHS.md).
 Historical milestone slice counts are unchanged.

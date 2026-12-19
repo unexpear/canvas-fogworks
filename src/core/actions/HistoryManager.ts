@@ -11,6 +11,7 @@
 
 import { ProjectDocument, ReadonlyDocument } from "../document/Document";
 import { Node } from "../document/Node";
+import { generateUUID } from "../ids/UUID";
 import { ActionPayload, Revision, DocumentSnapshot } from "./types";
 
 /**
@@ -36,19 +37,25 @@ function utf8ByteLength(text: string): number {
     return bytes;
 }
 
-/** Trim-budget estimate (UTF-16 code units × 2) and exact UTF-8 length of one JSON value. */
-function measureJson(value: unknown): { utf16Estimate: number; utf8: number } {
-    const text = JSON.stringify(value);
-    return { utf16Estimate: text.length * 2, utf8: utf8ByteLength(text) };
+// Preserve snapshot identity for accounting even when two steps have identical content.
+interface StoredSnapshot { readonly json: string }
+interface StoredRevision extends Omit<Revision, "document" | "actionPayload"> {
+    readonly document: StoredSnapshot;
+    readonly actionJson: string;
+    readonly mergeKey: string | null;
 }
-import { generateUUID } from "../ids/UUID";
 
-/** Deep-clone a document, converting Maps to plain objects for JSON serialization. */
-function cloneDocument(doc: ReadonlyDocument): DocumentSnapshot {
-    return JSON.parse(JSON.stringify({
-        ...doc,
-        nodes: Object.fromEntries(doc.nodes)
-    }));
+/** Encode once per commit. Store immutable text so only restored revisions need to be parsed. */
+function encodeRevision(doc: ReadonlyDocument, payload: ActionPayload, timestamp: number): StoredRevision {
+    const json = JSON.stringify({ ...doc, nodes: Object.fromEntries(doc.nodes) });
+    const actionJson = JSON.stringify(payload);
+    return {
+        id: generateUUID(), timestamp, actionId: payload.actionId,
+        document: { json }, actionJson, mergeKey: coalesceKey(payload),
+        sizeBytes: json.length * 2,
+        serializedUtf8Bytes: utf8ByteLength(json),
+        payloadUtf8Bytes: utf8ByteLength(actionJson)
+    };
 }
 
 /**
@@ -71,13 +78,9 @@ function cloneDocument(doc: ReadonlyDocument): DocumentSnapshot {
  * record field by field — after `Mesh.points` losing its bones, `UpdateNodeContentAction` losing
  * its nine-slice, `rebuild` losing the terrain, and the terrain panel losing a material's name.
  */
-function hydrateDocument(raw: DocumentSnapshot): ProjectDocument {
-    // Deep-clone the stored snapshot before handing it back. The dispatcher
-    // mutates the restored document in place (Object.assign on geometry/style,
-    // rootNodeUuids.push, parent.children reassignment); if the restored doc
-    // aliased the revision's own objects, the very next edit after an undo/redo
-    // would silently rewrite committed history. Cloning isolates them.
-    const source: DocumentSnapshot = JSON.parse(JSON.stringify(raw));
+function hydrateDocument(raw: StoredSnapshot): ProjectDocument {
+    // Each parse produces an independent object graph, including after undo followed by an edit.
+    const source: DocumentSnapshot = JSON.parse(raw.json);
 
     const doc: ProjectDocument = {
         ...(source as unknown as ProjectDocument),
@@ -88,7 +91,7 @@ function hydrateDocument(raw: DocumentSnapshot): ProjectDocument {
         // The two that JSON cannot carry, rebuilt — and NOTHING else restated.
         nodes: new Map<string, Node>(),
         // A snapshot taken before the field existed hydrates as the default rather than undefined.
-        // UNREACHABLE AND KEPT: history lives in memory only, and `cloneDocument` spreads a live
+        // UNREACHABLE AND KEPT: history lives in memory only, and `encodeRevision` spreads a live
         // document whose `activeTheme` is always set, so no snapshot can arrive without one — a
         // mutation changing this default SURVIVES and no fixture can kill it. Recorded rather than
         // dressed in a test that would only assert the fallback calls itself.
@@ -177,7 +180,7 @@ function coalesceKey(payload: ActionPayload): string | null {
 }
 
 export class HistoryManager {
-    private revisions: Array<Revision>;
+    private revisions: StoredRevision[];
     private currentIndex: number;
     private limits: HistoryLimits;
     /**
@@ -185,7 +188,7 @@ export class HistoryManager {
      * trimming can never discard it. Undo deliberately does not walk to it (it stops
      * at the oldest retained step); `getOriginal()` is the explicit way back.
      */
-    private readonly originalSnapshot: DocumentSnapshot;
+    private readonly originalSnapshot: StoredSnapshot;
     /** Exact UTF-8 and trim-estimate sizes of `originalSnapshot`, which outlives the stack. */
     private readonly originalUtf8Bytes: number;
     private readonly originalEstimateBytes: number;
@@ -201,22 +204,12 @@ export class HistoryManager {
 
     constructor(initialDoc: ReadonlyDocument, limits?: HistoryLimits) {
         this.limits = limits ?? DEFAULT_HISTORY_LIMITS;
-        const snapshot = cloneDocument(initialDoc);
-        const measured = measureJson(snapshot);
-        const initialPayload: ActionPayload = { actionId: "INITIAL", payload: null, timestamp: Date.now() };
-        this.originalSnapshot = snapshot;
-        this.originalUtf8Bytes = measured.utf8;
-        this.originalEstimateBytes = measured.utf16Estimate;
-        this.revisions = [{
-            id: generateUUID(),
-            timestamp: initialPayload.timestamp,
-            actionId: "INITIAL",
-            actionPayload: initialPayload,
-            document: snapshot,
-            sizeBytes: measured.utf16Estimate,
-            serializedUtf8Bytes: measured.utf8,
-            payloadUtf8Bytes: measureJson(initialPayload).utf8
-        }];
+        const now = Date.now();
+        const initial = encodeRevision(initialDoc, { actionId: "INITIAL", payload: null, timestamp: now }, now);
+        this.originalSnapshot = initial.document;
+        this.originalUtf8Bytes = initial.serializedUtf8Bytes;
+        this.originalEstimateBytes = initial.sizeBytes;
+        this.revisions = [initial];
         this.currentIndex = 0;
     }
 
@@ -230,31 +223,20 @@ export class HistoryManager {
         documentState: ReadonlyDocument,
         allowCoalesce = false
     ): void {
-        this.revisions = this.revisions.slice(0, this.currentIndex + 1);
-
+        // Encoding may throw (for example, a circular payload). Keep the redo branch
+        // intact until all fallible preparation has succeeded.
         const now = Date.now();
-        const snapshot = cloneDocument(documentState);
-        const measured = measureJson(snapshot);
-        const revision: Revision = {
-            id: generateUUID(),
-            timestamp: now,
-            actionId: actionPayload.actionId,
-            actionPayload: actionPayload,
-            document: snapshot,
-            sizeBytes: measured.utf16Estimate,
-            serializedUtf8Bytes: measured.utf8,
-            payloadUtf8Bytes: measureJson(actionPayload).utf8
-        };
+        const revision = encodeRevision(documentState, actionPayload, now);
 
         // Collapse a rapid run of edits to the same node property into a single
         // undo step. Index 0 is the INITIAL revision and is never merged into.
         const previous = this.revisions[this.currentIndex];
-        const key = allowCoalesce ? coalesceKey(actionPayload) : null;
+        const key = allowCoalesce ? revision.mergeKey : null;
         if (
             key !== null &&
             this.currentIndex > 0 &&
             previous !== undefined &&
-            coalesceKey(previous.actionPayload) === key &&
+            previous.mergeKey === key &&
             previous.id === this.lastCommittedId &&
             // Bounded at BOTH ends: a backwards clock step would otherwise make
             // `now - previous.timestamp` negative and coalesce unrelated edits.
@@ -262,11 +244,11 @@ export class HistoryManager {
             now - previous.timestamp <= COALESCE_WINDOW_MS
         ) {
             this.revisions[this.currentIndex] = revision;
-            this.lastCommittedId = revision.id;
-            return;
+        } else {
+            this.revisions.length = this.currentIndex + 1;
+            this.revisions.push(revision);
         }
-
-        this.revisions.push(revision);
+        // Replacing a coalesced snapshot can increase the byte total too.
         this.trim();
 
         this.currentIndex = this.revisions.length - 1;
@@ -365,7 +347,7 @@ export class HistoryManager {
      * while it is still revision 0. Process heap is intentionally not part of the result.
      */
     public retainedAccounting(): RetainedHistoryAccounting {
-        const seen = new Set<DocumentSnapshot>();
+        const seen = new Set<StoredSnapshot>();
         let serializedUtf8Bytes = 0;
         let payloadUtf8Bytes = 0;
         let stackBudgetEstimateBytes = 0;

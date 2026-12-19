@@ -2,6 +2,7 @@
 
 import { createEmptyDocument } from "../document/Document";
 import { Node } from "../document/Node";
+import { bodyContact3D } from "./BodyContact3D";
 import { advanceWorld3D, applyWorld3D, digestWorld3D, queryCollisions3D, respawnRun3D, restartRun3D, takeWorldSounds } from "./World3D";
 
 function node(id: string, x: number, dynamic = false): Node {
@@ -33,6 +34,75 @@ describe("3D runtime world", () => {
         expect(advanceWorld3D(doc, restartRun3D(doc), 1 / 60, right).bodies.get("hero")!.transform.position.x).toBe(0);
         const left = new Map([["hero", { x: -1, y: 0, z: 0, speed: 6 }]]);
         expect(advanceWorld3D(doc, restartRun3D(doc), 1 / 60, left).transitionTo).toBe("next.vde");
+    });
+
+    test.each(["box", "sphere"] as const)("a fast %s cannot step through a thin wall without gravity", kind => {
+        const doc = createEmptyDocument(), hero = node("hero", 0, true), wall = node("wall", 2);
+        if (kind === "sphere") hero.spatial3d!.collider = { kind, radius: 0.5 };
+        wall.spatial3d!.collider = { kind: "box", halfExtents: { x: 0.01, y: 3, z: 3 } };
+        doc.nodes.set(hero.id, hero); doc.nodes.set(wall.id, wall);
+        doc.rootNodeUuids = [hero.id, wall.id];
+        const run = (speed: number) => advanceWorld3D(doc, restartRun3D(doc), 1 / 60,
+            new Map([[hero.id, { x: 1, y: 0, z: 0, speed }]]));
+        const blocked = run(300).bodies.get(hero.id)!;
+        expect(blocked.transform.position.x).toBeGreaterThan(1);
+        expect(blocked.transform.position.x).toBeLessThanOrEqual(1.49);
+        expect(blocked.velocity.x).toBe(0);
+        expect(run(6000).diagnostics).toContain("hero: movement limited to 64 collision substeps");
+        // Running past a tall wall just outside the path must not throttle movement.
+        wall.spatial3d!.transform.position.y = 3.6;
+        const clear = run(6000);
+        expect(clear.bodies.get(hero.id)!.transform.position.x).toBe(100);
+        expect(clear.diagnostics).toEqual([]);
+    });
+
+    test("a tiny body skimming a wide floor spends its entire motion along the surface", () => {
+        const doc = createEmptyDocument(), hero = node("hero", 0, true), floor = node("floor", 0);
+        hero.spatial3d!.collider = { kind: "sphere", radius: 0.01 };
+        hero.spatial3d!.transform.position.y = 0.02;
+        floor.spatial3d!.collider = { kind: "box", halfExtents: { x: 100, y: 0.01, z: 100 } };
+        doc.nodes.set(hero.id, hero); doc.nodes.set(floor.id, floor);
+        doc.rootNodeUuids = [hero.id, floor.id];
+        const moved = advanceWorld3D(doc, restartRun3D(doc), 1 / 60,
+            new Map([[hero.id, { x: 1, y: 0, z: 0, speed: 300 }]]));
+        expect(moved.bodies.get(hero.id)!.transform.position.x).toBe(5);
+        expect(moved.diagnostics).toEqual([]);
+    });
+
+    test("a rigid body trapped between opposing walls keeps the bounded solver fallback", () => {
+        const doc = createEmptyDocument(), hero = node("hero", 0, true);
+        hero.entity!.gravity3d = 0;
+        for (const entry of [hero, node("left", -0.95), node("right", 0.95)]) {
+            doc.nodes.set(entry.id, entry); doc.rootNodeUuids.push(entry.id);
+        }
+        const moved = advanceWorld3D(doc, restartRun3D(doc), 1 / 60,
+            new Map([[hero.id, { x: 1, y: 0, z: 0, speed: 2 }]]));
+        expect(moved.bodies.get(hero.id)!.transform.position.x).toBe(0);
+        expect(moved.bodies.get(hero.id)!.velocity.x).toBe(0);
+        expect(moved.diagnostics).toContain("hero: unresolved contact; retained last safe position");
+    });
+
+    test("collision queries match exact contacts across rotated, reflected and nonuniform shapes", () => {
+        const doc = createEmptyDocument();
+        for (let i = 0; i < 32; i++) {
+            const entry = node("shape" + i, (i % 8) * 2), shape = entry.spatial3d!;
+            const angle = i * Math.PI / 7;
+            shape.transform.rotation = { x: 0, y: 0, z: Math.sin(angle / 2), w: Math.cos(angle / 2) };
+            shape.transform.position.y = Math.floor(i / 8) * 2;
+            shape.transform.scale = { x: -0.25, y: 2, z: 0.5 };
+            if (i % 7 === 0) {
+                delete shape.collider;
+                shape.blockout = { kind: "ramp", width: 2, height: 3, depth: 4 };
+                shape.blockoutCollision = true;
+            } else if (i % 3 === 0) shape.collider = { kind: "sphere", radius: 0.8 };
+            else shape.collider = { kind: "box", halfExtents: { x: 1, y: 1.3, z: 0.1 } };
+            doc.nodes.set(entry.id, entry); doc.rootNodeUuids.push(entry.id);
+        }
+        const world = restartRun3D(doc);
+        for (const body of world.bodies.values()) {
+            const exact = [...world.bodies.values()].filter(other => other !== body && bodyContact3D(world.bodies, body, other));
+            expect(queryCollisions3D(world, body.nodeId)).toEqual(exact.map(other => other.nodeId).sort());
+        }
     });
 
     test("restart and respawn restore authored transforms and use a typed anchor", () => {

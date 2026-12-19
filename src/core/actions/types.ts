@@ -223,7 +223,7 @@ export interface DocumentSnapshot {
     /**
      * The rest of the document-level state, so UNDO restores it.
      *
-     * `cloneDocument` spreads the whole document and therefore always captured these. It was
+     * `encodeRevision` spreads the whole document and therefore always captured these. It was
      * `hydrateDocument` that listed fields by hand and dropped whatever it had not been told
      * about — and the claim that used to sit here, that naming them "is what makes the compiler
      * catch the next one", was FALSE: every field below is optional, so one left out of that

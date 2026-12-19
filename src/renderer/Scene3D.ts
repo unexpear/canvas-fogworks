@@ -316,6 +316,9 @@ export function buildFrame3D(doc: ReadonlyDocument, meshes: MeshLibrary3D, width
         }
     }
 
+    // Sampling depends on the asset, playback settings and this frame's clock.
+    // Model transforms, material overrides and picking ids still belong to each placement.
+    const poses = new Map<MeshAsset3D, Map<string, readonly MeshInstance[]>>();
     const draws: Draw3D[] = [];
     for (const [id, node] of doc.nodes) {
         const renderable = node.spatial3d?.renderable;
@@ -367,7 +370,18 @@ export function buildFrame3D(doc: ReadonlyDocument, meshes: MeshLibrary3D, width
         const nodeWorld = worlds.get(id) ?? transformMatrix3D(node.spatial3d!.transform);
         let instances = asset.instances;
         try {
-            if (asset.motion) instances = sampleGltfMotion(asset.motion, asset.instances, animationSeconds, node.spatial3d?.animation, "gpu");
+            if (asset.motion) {
+                let samples = poses.get(asset);
+                if (!samples) poses.set(asset, samples = new Map());
+                const playback = node.spatial3d?.animation;
+                const key = JSON.stringify(playback ?? null);
+                const cached = samples.get(key);
+                if (cached) instances = cached;
+                else {
+                    instances = sampleGltfMotion(asset.motion, asset.instances, animationSeconds, playback, "gpu");
+                    samples.set(key, instances);
+                }
+            }
         } catch (error) { diagnostics.push(`${id}: animation failed; showing imported mesh. ${String(error)}`); }
         for (const instance of instances) {
             const slot = typeof instance.primitive.material === "number" ? instance.primitive.material : -1;
@@ -414,19 +428,35 @@ function directionalShadowFrame3D(draws: readonly Draw3D[], lights: readonly Fra
     const lightIndex = lights.findIndex(item => item.kind === "directional");
     const light = lights[lightIndex] as Extract<FrameLight3D, { kind: "directional" }> | undefined;
     if (!light || draws.length === 0) return null;
-    const points: [number, number, number][] = [];
-    for (const draw of draws) {
-        const positions = draw.skin ? gpuSkinBounds(draw.primitive.positions, draw.skin.palette) : draw.primitive.positions;
-        for (let at = 0; at < positions.length; at += 3) {
-            const p = transformPoint4(draw.model, positions[at], positions[at + 1], positions[at + 2]);
-            points.push([p[0], p[1], p[2]]);
+    // Scan the same vertices for each stage of the fit. Per-vertex JS arrays
+    // and spreading them into Math.max exceeded the argument limit on dense scenes.
+    const skins = new Map<GpuSkin, { source: Float32Array; bounds: Float32Array }>();
+    const geometry = draws.map(({ model, primitive, skin }) => {
+        const source = primitive.positions;
+        if (!skin) return { model, positions: source };
+        let cached = skins.get(skin);
+        if (!cached || cached.source !== source) {
+            cached = { source, bounds: gpuSkinBounds(source, skin.palette) };
+            skins.set(skin, cached);
+        }
+        return { model, positions: cached.bounds };
+    });
+    function scan(visit: (x: number, y: number, z: number) => void) {
+        for (const { model, positions } of geometry) {
+            for (let i = 0; i < positions.length; i += 3) {
+                const p = transformPoint4(model, positions[i], positions[i + 1], positions[i + 2]);
+                visit(p[0], p[1], p[2]);
+            }
         }
     }
-    if (points.length === 0) return null;
-    const center: [number, number, number] = [0, 1, 2].map(axis =>
-        points.reduce((sum, point) => sum + point[axis], 0) / points.length) as [number, number, number];
-    const radius = Math.max(1, ...points.map(point => Math.hypot(point[0] - center[0], point[1] - center[1],
-        point[2] - center[2])));
+    let count = 0, sumX = 0, sumY = 0, sumZ = 0;
+    scan((px, py, pz) => { count++; sumX += px; sumY += py; sumZ += pz; });
+    if (!count) return null;
+    const center = [sumX / count, sumY / count, sumZ / count];
+    let radius = 1;
+    scan((px, py, pz) => {
+        radius = Math.max(radius, Math.hypot(px - center[0], py - center[1], pz - center[2]));
+    });
     const eye: [number, number, number] = [center[0] - light.direction[0] * radius * 2,
         center[1] - light.direction[1] * radius * 2, center[2] - light.direction[2] * radius * 2];
     const z = normalized3(eye[0] - center[0], eye[1] - center[1], eye[2] - center[2]);
@@ -439,13 +469,19 @@ function directionalShadowFrame3D(draws: readonly Draw3D[], lights: readonly Fra
         -(x[0] * eye[0] + x[1] * eye[1] + x[2] * eye[2]),
         -(y[0] * eye[0] + y[1] * eye[1] + y[2] * eye[2]),
         -(z[0] * eye[0] + z[1] * eye[1] + z[2] * eye[2]), 1];
-    const projected = points.map(point => transformPoint4(view, point[0], point[1], point[2]));
-    const values = (axis: number) => projected.map(point => point[axis]);
+    let minX = Infinity, minY = Infinity, minDepth = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxDepth = -Infinity;
+    scan((px, py, pz) => {
+        const p = transformPoint4(view, px, py, pz);
+        minX = Math.min(minX, p[0]); maxX = Math.max(maxX, p[0]);
+        minY = Math.min(minY, p[1]); maxY = Math.max(maxY, p[1]);
+        minDepth = Math.min(minDepth, -p[2]); maxDepth = Math.max(maxDepth, -p[2]);
+    });
     const padding = Math.max(0.05, radius * 0.02);
-    const left = Math.min(...values(0)) - padding, right = Math.max(...values(0)) + padding;
-    const bottom = Math.min(...values(1)) - padding, top = Math.max(...values(1)) + padding;
-    const near = Math.max(0.01, Math.min(...values(2).map(value => -value)) - padding);
-    const far = Math.max(near + 0.01, Math.max(...values(2).map(value => -value)) + padding);
+    const left = minX - padding, right = maxX + padding;
+    const bottom = minY - padding, top = maxY + padding;
+    const near = Math.max(0.01, minDepth - padding);
+    const far = Math.max(near + 0.01, maxDepth + padding);
     const projection = [2 / (right - left), 0, 0, 0, 0, 2 / (top - bottom), 0, 0,
         0, 0, -2 / (far - near), 0, -(right + left) / (right - left),
         -(top + bottom) / (top - bottom), -(far + near) / (far - near), 1];

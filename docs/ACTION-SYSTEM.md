@@ -251,7 +251,7 @@ validate → execute → apply → commit → notify
 1. Guard: not an `Action` → `{ success: false }`.
 2. **Rebind** the action to the current document, so the gate and the mutation always
    target the same document (a stale action then fails closed instead of half-applying).
-3. `validate()` false, or `validate()`/`execute()` throwing → `{ success: false }`.
+3. A failed validation or an exception in `rebind()`, `validate()` or `execute()` returns `{ success: false }`.
 4. `execute()` returns `{ success: false }` → returned as-is (no apply/commit).
 5. Otherwise: `applyMutationsToDocument` → `commitRevision` → `notify`. If that stage
    throws, the document is **rolled back** to the last committed revision.
@@ -267,15 +267,17 @@ throwing subscriber neither skips the others nor propagates after the mutation c
 
 ## 4. History & undo/redo (snapshot model)
 
-`HistoryManager` (`HistoryManager.ts`) stores an array of immutable `Revision`s and a
-cursor. **No actions are re-executed on undo/redo** — a full snapshot is restored.
+`HistoryManager` stores immutable JSON snapshots and a cursor. Undo and redo restore a
+full document without replaying actions.
 
-- `commitRevision(payload, doc)`: truncates any redo tail, deep-clones the document via
-  `cloneDocument` (JSON round-trip; `Map`→object, `Date`→ISO string), pushes it, and
-  trims to fit a **memory budget** (`DEFAULT_HISTORY_LIMITS`: 128 MB, floor of 50
-  entries, hard cap 10 000) rather than a fixed step count — a snapshot is a whole
-  document, so "200 steps" meant wildly different memory for different documents.
-  A normal session never truncates.
+- `commitRevision(payload, doc)` encodes the document and action once, recording the merge
+  key before changing the stack. Nodes become an object and the date becomes an ISO string.
+  A failed commit preserves the redo branch. The dispatcher restores the current revision
+  and sends a full reload with the affected node IDs. A failed load also preserves the
+  existing document and history.
+- Both appended and coalesced revisions apply the same trim budget. The defaults are
+  128 MiB, a floor of 50 entries and a hard cap of 10,000. The floor can exceed the byte
+  budget for large documents.
 - **Retained bytes are accounted at commit.** Each revision stores `serializedUtf8Bytes`
   (exact UTF-8 length of the canonical snapshot JSON) and `payloadUtf8Bytes`.
   `retainedAccounting()` / `retainedHistoryAccounting()` sum each distinct snapshot once.
@@ -315,9 +317,8 @@ cursor. **No actions are re-executed on undo/redo** — a full snapshot is resto
   > call site knows.
 - `undo()/redo()`: move the cursor and return `hydrateDocument(snapshot)`.
 
-**Critical invariant — hydrate deep-clones.** `hydrateDocument` runs
-`JSON.parse(JSON.stringify(snapshot))` before rebuilding the `Map` and rehydrating
-`date`. This guarantees the restored document shares **no** objects with the stored
+**Critical invariant — hydrate deep-clones.** `hydrateDocument` parses the stored
+JSON afresh before rebuilding the `Map` and rehydrating `date`. This guarantees the restored document shares **no** objects with the stored
 revision. Without it, the next in-place edit after an undo would silently rewrite
 committed history (regression **R2**; locked by the test
 *"edit after undo does not corrupt earlier revisions"*).

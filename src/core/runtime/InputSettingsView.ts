@@ -1,5 +1,6 @@
 /** @module InputSettingsView @description DOM controls for rebinding named inputs without leaving a key held. */
 import { ActionBindings } from "./InputActions";
+import { onInputFocusLoss } from "./InputKeyboard";
 import { NAMED_INPUTS, addInputCode, defaultInputBindings, eventCode, inputCodeLabel, inputLabel, removeInputCode, sharedInputWarnings } from "./InputSettings";
 
 export interface InputSettingsController { dispose(): void }
@@ -8,6 +9,9 @@ export interface InputSettingsController { dispose(): void }
 export function mountInputSettings(container: HTMLElement, options: {
     bindings: ActionBindings;
     onChange: (bindings: ActionBindings) => void;
+    onCaptureStart?: () => void;
+    /** Standalone players hide the panel instead of unmounting it. */
+    toggle?: HTMLElement;
 }): InputSettingsController {
     let bindings = options.bindings, capturing: string | null = null, error = "";
     const onKey = (event: KeyboardEvent) => {
@@ -15,7 +19,7 @@ export function mountInputSettings(container: HTMLElement, options: {
         event.preventDefault();
         event.stopImmediatePropagation();
         if (event.repeat) return;
-        if (event.key === "Escape" || event.code === "Escape") { capturing = null; render(); return; }
+        if (event.key === "Escape" || event.code === "Escape") { cancelCapture(); return; }
         if (event.ctrlKey || event.altKey || event.metaKey) { error = "Bind one key, without Ctrl, Alt or Command."; render(); return; }
         const code = eventCode(event);
         if (!code) { error = "That key cannot be bound."; render(); return; }
@@ -24,13 +28,20 @@ export function mountInputSettings(container: HTMLElement, options: {
         if (edited.error) { error = edited.error; render(); return; }
         commit(edited.bindings);
     };
-    const cancelCapture = () => { if (!capturing) return; capturing = null; render(); };
+    const cancelCapture = () => { if (!capturing) return; capturing = null; error = ""; render(); };
+    const togglePanel = () => {
+        container.hidden = !container.hidden;
+        options.toggle?.setAttribute("aria-expanded", String(!container.hidden));
+        if (container.hidden) cancelCapture();
+    };
+    options.toggle?.addEventListener("click", togglePanel);
     window.addEventListener("keydown", onKey, true);
-    window.addEventListener("blur", cancelCapture);
+    const removeFocusListener = onInputFocusLoss(cancelCapture);
     render();
     return { dispose() {
+        options.toggle?.removeEventListener("click", togglePanel);
         window.removeEventListener("keydown", onKey, true);
-        window.removeEventListener("blur", cancelCapture);
+        removeFocusListener();
         delete document.body.dataset.inputCapturing;
         container.replaceChildren();
     } };
@@ -80,7 +91,12 @@ export function mountInputSettings(container: HTMLElement, options: {
             add.textContent = capturing === item.name ? "Press a key" : "Add key";
             add.setAttribute("aria-pressed", capturing === item.name ? "true" : "false");
             add.setAttribute("aria-label", `Add a key for ${item.label}`);
-            add.addEventListener("click", () => { capturing = capturing === item.name ? null : item.name; error = ""; render(); });
+            add.addEventListener("click", () => {
+                capturing = capturing === item.name ? null : item.name;
+                if (capturing) options.onCaptureStart?.();
+                error = "";
+                render();
+            });
             row.append(add);
             field.append(row);
         }

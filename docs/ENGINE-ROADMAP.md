@@ -442,10 +442,12 @@ Reference: [Epic behavior trees](https://dev.epicgames.com/documentation/en-us/u
 
 ### ENG-13 — Audio and visual effects
 
-**State:** bounded sound cues exist; streaming/mixing and reusable particle production remain.
+**State** — The shared audio player limits its decoded cache to 64 MiB, including active
+cues. Browser decode memory is separate. Streaming, mixing and reusable particle production
+remain open.
 **Phases:** F3; scaling F4; advanced F7. **Role:** audio/VFX engineering and technical art.
 
-- **First slice:** reusable sound assets, total decoded-memory budget, voice priority,
+- **First slice:** reusable sound assets, measurement of peak decoder memory, voice priority,
   spatial attenuation, music streaming and master/music/effects buses. Add bounded particle
   emitters with seed, lifetime, spawn rate, simple curves and sprite/mesh presentation.
 - **Expansion:** occlusion/reverb zones, DSP routing, adaptive music, event-driven sound graphs;

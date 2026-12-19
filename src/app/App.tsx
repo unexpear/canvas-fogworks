@@ -151,7 +151,8 @@ import { Spatial3D } from "../core/document/Spatial3D";
 import { interact3D } from "../core/runtime/Gameplay3D";
 import { interactGameplay2D } from "../core/runtime/GameplaySession";
 import { InputActions, ActionBindings } from "../core/runtime/InputActions";
-import { browserInputStorage, eventCode, platformerInput, readInputSettings, spatialInput } from "../core/runtime/InputSettings";
+import { browserInputStorage, platformerInput, readInputSettings, spatialInput } from "../core/runtime/InputSettings";
+import { handleGameKey, onInputFocusLoss } from "../core/runtime/InputKeyboard";
 import { InputSettingsHost } from "./InputSettingsHost";
 import { SetSpatial3DAction } from "../core/actions/SetSpatial3DAction";
 import { dollyCamera3D, orbitCamera3D, panCamera3D } from "../renderer/CameraOrbit3D";
@@ -630,6 +631,10 @@ export function App() {
     const [controlsOpen, setControlsOpen] = useState(false);
     const inputActionsRef = useRef<InputActions | null>(null);
     if (!inputActionsRef.current) inputActionsRef.current = new InputActions(readInputSettings(browserInputStorage()));
+    const releaseHeldInput = useCallback(() => {
+        inputActionsRef.current!.clear();
+        es.input = platformerInput(inputActionsRef.current!);
+    }, [es]);
     const applyInputBindings = useCallback((bindings: ActionBindings) => {
         inputActionsRef.current!.rebind(bindings);
         es.input = platformerInput(inputActionsRef.current!);
@@ -1259,25 +1264,21 @@ export function App() {
             // is cleared so it cannot keep walking. Typing in a panel still wins — a name field
             // is a name field. Capture for rebinding sets `data-input-capturing` and consumes
             // the key before this handler.
-            if (document.body.dataset.inputCapturing === "1") return;
-            if (es.playing && !isTypingTarget(e.target as HTMLElement) && !e.ctrlKey && !e.altKey && !e.metaKey) {
-                const code = eventCode(e);
-                if (code && inputActionsRef.current!.setKey(code, true)) {
-                    syncPlayInput();
-                    if (inputActionsRef.current!.pressed("interact")) {
-                        const runtimeDoc = runtimeProjectRef.current.document ?? dispatcher.getDocument();
-                        const player = playerEntityId(runtimeDoc.nodes.values());
-                        if (world3dRef.current && workspaceRef.current.id === "3d" && player) {
-                            const taken = takeWorldSounds(interact3D(runtimeDoc, world3dRef.current, player));
-                            for (const sound of taken.sounds) void audioRef.current?.play(sound);
-                            world3dRef.current = taken.world;
-                        }
-                        else if (es.world) { const result = interactGameplay2D(runtimeDoc, es.world, player); es.world = result.world; result.sounds.forEach(sound => { void audioRef.current?.play(sound); }); }
-                        refresh();
+            if (document.body.dataset.inputCapturing === "1" || e.defaultPrevented || e.isComposing) return;
+            if (es.playing && handleGameKey(inputActionsRef.current!, e, true)) {
+                syncPlayInput();
+                if (inputActionsRef.current!.pressed("interact")) {
+                    const runtimeDoc = runtimeProjectRef.current.document ?? dispatcher.getDocument();
+                    const player = playerEntityId(runtimeDoc.nodes.values());
+                    if (world3dRef.current && workspaceRef.current.id === "3d" && player) {
+                        const taken = takeWorldSounds(interact3D(runtimeDoc, world3dRef.current, player));
+                        for (const sound of taken.sounds) void audioRef.current?.play(sound);
+                        world3dRef.current = taken.world;
                     }
-                    e.preventDefault();
-                    return;
+                    else if (es.world) { const result = interactGameplay2D(runtimeDoc, es.world, player); es.world = result.world; result.sounds.forEach(sound => { void audioRef.current?.play(sound); }); }
+                    refresh();
                 }
+                return;
             }
             // A shortcut must never fire while someone is typing in the inspector — Delete
             // would destroy the selection mid-word and every arrow would move the shape
@@ -1347,11 +1348,9 @@ export function App() {
             // RELEASED EVEN IF THE PRESS WAS NOT OURS. A key held while Play was pressed, or held
             // across a click into a panel, must still clear — a stuck "right" walks the body into
             // a wall forever with nothing on screen to say why.
-            const code = eventCode(e);
-            if (code && inputActionsRef.current!.setKey(code, false)) syncPlayInput();
+            if (handleGameKey(inputActionsRef.current!, e, false)) syncPlayInput();
             toolController.onKeyUp(e);
         };
-        const releaseHeldInput = () => { inputActionsRef.current!.clear(); syncPlayInput(); };
         const handleWheel = (e: WheelEvent) => {
             e.preventDefault();
             const rect = target.getBoundingClientRect();
@@ -1381,7 +1380,7 @@ export function App() {
         window.addEventListener("mouseup", handleMouseUp);
         window.addEventListener("keydown", handleKeyDown);
         window.addEventListener("keyup", handleKeyUp);
-        window.addEventListener("blur", releaseHeldInput);
+        const removeFocusListener = onInputFocusLoss(releaseHeldInput);
         target.addEventListener("wheel", handleWheel, { passive: false });
 
         return () => {
@@ -1391,10 +1390,10 @@ export function App() {
             window.removeEventListener("mouseup", handleMouseUp);
             window.removeEventListener("keydown", handleKeyDown);
             window.removeEventListener("keyup", handleKeyUp);
-            window.removeEventListener("blur", releaseHeldInput);
+            removeFocusListener();
             target.removeEventListener("wheel", handleWheel);
         };
-    }, [toolController]);
+    }, [toolController, releaseHeldInput]);
 
     useEffect(() => {
         if (canvasRef.current) {
@@ -1514,6 +1513,7 @@ export function App() {
                         if (transitionLoadingRef.current !== null) runtimeProjectRef.current.transition(api, currentFilePathRef.current, target).then(adopted => {
                             if (!adopted || !es.playing) return;
                             const runtimeDoc = runtimeProjectRef.current.document!;
+                            releaseHeldInput();
                             audioRef.current?.stop();
                             es.frame = frameOnLoad(runtimeDoc);
                             es.controlled = playerEntityId(runtimeDoc.nodes.values());
@@ -2524,8 +2524,7 @@ export function App() {
         es.controlled = es.playing
             ? (playerEntityId(dispatcher.getDocument().nodes.values()) ?? es.selectedNodeIds[0] ?? null)
             : null;
-        inputActionsRef.current?.clear();
-        es.input = platformerInput(inputActionsRef.current!);
+        releaseHeldInput();
         setLastEvent(null);
         setRunOutcome(null);
         runOutcomeRef.current = null;
@@ -2544,6 +2543,7 @@ export function App() {
 
     const restartRuntime = () => {
         // Restart the authored entry project, not the last level visited during play.
+        releaseHeldInput();
         runtimeProjectRef.current.reset();
         campaignRef.current = emptyCampaign();
         audioRef.current?.stop();
@@ -2564,6 +2564,7 @@ export function App() {
 
     const respawnRuntime = () => {
         if (!es.world || !es.controlled) return;
+        releaseHeldInput();
         audioRef.current?.stop();
         const runtimeDoc = runtimeProjectRef.current.document ?? dispatcher.getDocument();
         es.world = respawnRun(runtimeDoc, es.world, es.controlled);
@@ -2683,7 +2684,7 @@ export function App() {
                 {controlsOpen && <div id="editor-input-settings" role="region" aria-label="Input settings"
                     style={{ position: "fixed", top: 46, right: 12, zIndex: 30, background: "#1c1c33", color: "#eee",
                         border: "1px solid #444", padding: 8, maxWidth: 380, maxHeight: "70vh", overflow: "auto" }}>
-                    <InputSettingsHost onChange={applyInputBindings} />
+                    <InputSettingsHost onChange={applyInputBindings} onCaptureStart={releaseHeldInput} />
                 </div>}
                 <Divider />
                 {ui.truncated && (

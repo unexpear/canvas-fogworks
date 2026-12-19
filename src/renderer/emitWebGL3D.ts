@@ -368,7 +368,8 @@ interface State3D {
     width: number;
     height: number;
     uintIndices: OES_element_index_uint | null;
-    uploads: (() => void)[];
+    decoding: Map<string, HTMLImageElement>;
+    uploads: Map<string, () => void>;
     uploadScheduled: boolean;
     disposed: boolean;
 }
@@ -479,30 +480,45 @@ function init(canvas: HTMLCanvasElement): State3D | null {
         environmentTextures: new Map(),
         readyTextures: new Set(), redraw: null,
         pickFramebuffer, pickTexture, pickDepth, pickIds: [null], width: 0, height: 0,
-        uintIndices: gl.getExtension("OES_element_index_uint"), uploads: [], uploadScheduled: false, disposed: false };
+        uintIndices: gl.getExtension("OES_element_index_uint"), decoding: new Map(), uploads: new Map(),
+        uploadScheduled: false, disposed: false };
     const owned = canvas as Canvas3D;
     if (!owned.__vde3DContextHandlers) {
         owned.__vde3DContextHandlers = true;
         canvas.addEventListener("webglcontextlost", event => {
             event.preventDefault();
             const current = owned.__vde3D;
-            if (current) { current.disposed = true; current.uploads.length = 0; }
+            if (current) stopUploads(current);
             owned.__vde3D = null;
             failure = "the 3D WebGL context was lost; waiting for the device to restore it";
         });
         canvas.addEventListener("webglcontextrestored", () => {
             owned.__vde3D = undefined;
             const last = owned.__vde3DLastFrame;
-            if (last) requestAnimationFrame(() => emitWebGL3D(canvas, last.frame, last.dpr));
+            if (last) requestAnimationFrame(() => {
+                // Disposal, another loss or a fresh frame may supersede this restore before the tick.
+                if (owned.__vde3D === undefined && owned.__vde3DLastFrame === last) {
+                    emitWebGL3D(canvas, last.frame, last.dpr);
+                }
+            });
         });
     }
     return state;
 }
 
-function enqueueUpload(state: State3D, upload: () => void): void {
-    if (state.disposed || state.uploads.length >= MAX_UPLOAD_QUEUE_3D) return;
-    state.uploads.push(upload);
-    scheduleUploads(state);
+function cancelDecode(state: State3D, key: string): void {
+    const image = state.decoding.get(key);
+    if (!image) return;
+    state.decoding.delete(key);
+    image.onload = image.onerror = null;
+    image.removeAttribute("src");
+}
+
+function stopUploads(state: State3D): void {
+    state.disposed = true;
+    state.redraw = null;
+    state.uploads.clear();
+    for (const key of state.decoding.keys()) cancelDecode(state, key);
 }
 
 function scheduleUploads(state: State3D): void {
@@ -510,10 +526,15 @@ function scheduleUploads(state: State3D): void {
     state.uploadScheduled = true;
     requestAnimationFrame(() => {
         state.uploadScheduled = false;
-        if (state.disposed) { state.uploads.length = 0; return; }
+        if (state.disposed) return;
         // At most two potentially flushing texImage uploads per frame.
-        for (let count = 0; count < 2; count++) state.uploads.shift()?.();
-        if (state.uploads.length) scheduleUploads(state);
+        let count = 0;
+        for (const [key, upload] of state.uploads) {
+            state.uploads.delete(key);
+            upload();
+            if (++count === 2) break;
+        }
+        if (state.uploads.size) scheduleUploads(state);
         state.redraw?.();
     });
 }
@@ -554,6 +575,9 @@ function textureFor(state: State3D, source: string, info: TextureInfo3D | null):
     const key = `${source}\n${sampler.magFilter},${sampler.minFilter},${sampler.wrapS},${sampler.wrapT}`;
     const cached = state.textures.get(key);
     if (cached) return cached;
+    // Reserve a slot before allocating the placeholder. The next redraw retries uncached
+    // sources when space opens, including when every in-flight decode failed.
+    if (state.decoding.size + state.uploads.size >= MAX_UPLOAD_QUEUE_3D) return null;
     const { gl } = state, texture = gl.createTexture();
     if (!texture) return null;
     state.textures.set(key, texture);
@@ -565,7 +589,8 @@ function textureFor(state: State3D, source: string, info: TextureInfo3D | null):
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE,
         new Uint8Array([255, 255, 255, 255]));
     const image = new Image();
-    image.onload = () => enqueueUpload(state, () => {
+    state.decoding.set(key, image);
+    const upload = () => {
         if (state.disposed || state.textures.get(key) !== texture) return;
         gl.bindTexture(gl.TEXTURE_2D, texture);
         gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
@@ -590,10 +615,20 @@ function textureFor(state: State3D, source: string, info: TextureInfo3D | null):
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, sampler.minFilter);
         state.readyTextures.add(key);
         state.textureSizes.set(source, { width: image.width, height: image.height });
-    });
+    };
+    image.onload = () => {
+        if (state.decoding.get(key) !== image) return;
+        state.decoding.delete(key);
+        state.uploads.set(key, upload);
+        scheduleUploads(state);
+    };
     // Keep the initialized white texel on decode failure. Deleting the cache entry would make
     // every subsequent frame retry the same broken image and churn GPU objects forever.
-    image.onerror = () => { /* stable white fallback */ };
+    image.onerror = () => {
+        if (state.decoding.get(key) !== image) return;
+        state.decoding.delete(key);
+        scheduleUploads(state);
+    };
     image.src = source;
     return texture;
 }
@@ -898,8 +933,9 @@ export function emitWebGL3D(canvas: HTMLCanvasElement, frame: Frame3D, dpr = 1):
 /** Eagerly releases every resource owned by a 3D canvas. Safe to call more than once. */
 export function disposeWebGL3D(canvas: HTMLCanvasElement): void {
     const owned = canvas as Canvas3D, state = owned.__vde3D;
-    if (!state) { owned.__vde3D = undefined; return; }
-    state.disposed = true; state.uploads.length = 0;
+    owned.__vde3D = undefined; owned.__vde3DLastFrame = undefined;
+    if (!state) return;
+    stopUploads(state);
     const { gl } = state;
     for (const texture of state.textures.values()) gl.deleteTexture(texture);
     for (const entry of state.environmentTextures.values()) gl.deleteTexture(entry.texture);
@@ -907,9 +943,14 @@ export function disposeWebGL3D(canvas: HTMLCanvasElement): void {
     gl.deleteFramebuffer(state.pickFramebuffer);
     gl.deleteTexture(state.shadowTexture); gl.deleteRenderbuffer(state.shadowDepth);
     gl.deleteFramebuffer(state.shadowFramebuffer);
+    // Enabled arrays outlive their buffers on this context. Clear them before the next
+    // renderer's shadow pass, which only rebinds position and skinning attributes.
+    for (const location of [state.positionLoc, state.normalLoc, state.uvLoc, state.uv1Loc,
+        state.jointsLoc, state.weightsLoc, state.shadowPositionLoc, state.shadowJointsLoc, state.shadowWeightsLoc]) {
+        if (location >= 0) gl.disableVertexAttribArray(location);
+    }
     for (const buffer of [state.position, state.normal, state.uv, state.uv1, state.indices, state.joints, state.weights]) gl.deleteBuffer(buffer);
     gl.deleteProgram(state.program); gl.deleteProgram(state.shadowProgram);
-    owned.__vde3D = undefined; owned.__vde3DLastFrame = undefined;
 }
 
 /** Invalidates source-backed textures so hot reload has the same result as a clean renderer. */
@@ -918,6 +959,7 @@ export function invalidateWebGL3DSource(canvas: HTMLCanvasElement, sourceOrAsset
     if (!state) return;
     state.textureSizes.delete(sourceOrAssetId);
     for (const [key, texture] of [...state.textures]) if (key.startsWith(`${sourceOrAssetId}\n`)) {
+        cancelDecode(state, key); state.uploads.delete(key);
         state.gl.deleteTexture(texture); state.textures.delete(key); state.readyTextures.delete(key);
     }
     for (const [key, environment] of [...state.environmentTextures]) if (key.startsWith(`${sourceOrAssetId}:`)) {

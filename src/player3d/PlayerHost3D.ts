@@ -6,7 +6,8 @@ import { PlayerSession3D } from "../runtime/PlayerSession3D";
 import { applyWorld3D } from "../core/runtime/World3D";
 import { disposeWebGL3D, emitWebGL3D, lastWebGL3DFailure } from "../renderer/emitWebGL3D";
 import { ActionBindings, InputActions, PLAYER_ACTIONS } from "../core/runtime/InputActions";
-import { browserInputStorage, eventCode, inputBindingsInclude, inputSettingsSummary, readInputSettings, spatialInput, writeInputSettings } from "../core/runtime/InputSettings";
+import { browserInputStorage, inputSettingsSummary, readInputSettings, spatialInput, writeInputSettings } from "../core/runtime/InputSettings";
+import { handleGameKey, onInputFocusLoss } from "../core/runtime/InputKeyboard";
 import { mountInputSettings } from "../core/runtime/InputSettingsView";
 import type { ProgressStore } from "../runtime/ProgressStore";
 import { RuntimeAudio } from "../runtime/RuntimeAudio";
@@ -45,20 +46,21 @@ export function mountPlayer3D(session: PlayerSession3D, store?: ProgressStore): 
     async function flushAudio() {
         if (flushing || disposed) return;
         flushing = true;
+        const generation = epoch;
         let accepted = false;
         try {
             const running = await audio.unlock();
-            if (!running || disposed) return;
+            if (!running || disposed || generation !== epoch) return;
             accepted = true;
             const batch = queued.splice(0, queued.length);
             for (const sound of batch) {
-                if (disposed) return;
                 const played = await audio.play(sound);
+                if (disposed || generation !== epoch) return;
                 if (played && audioNote) audioNote.dataset.played = String(Number(audioNote.dataset.played || "0") + 1);
             }
         } finally {
             flushing = false;
-            if (accepted && !disposed && queued.length) void flushAudio();
+            if ((accepted || generation !== epoch) && !disposed && queued.length) void flushAudio();
         }
     }
     function silence() { queued.length = 0; audio.stop(); }
@@ -91,12 +93,7 @@ export function mountPlayer3D(session: PlayerSession3D, store?: ProgressStore): 
     const inputButton = document.getElementById("input-settings");
     const inputPanel = document.getElementById("input-settings-panel");
     if (inputButton && inputPanel) {
-        on(inputButton, "click", () => {
-            const open = inputPanel.hidden;
-            inputPanel.hidden = !open;
-            inputButton.setAttribute("aria-expanded", String(open));
-        });
-        const settings = mountInputSettings(inputPanel, { bindings, onChange(next) {
+        const settings = mountInputSettings(inputPanel, { bindings, toggle: inputButton, onCaptureStart: () => keys.clear(), onChange(next) {
             const storage = browserInputStorage();
             if (!storage) throw new Error("This browser cannot store control settings.");
             writeInputSettings(storage, next);
@@ -105,15 +102,11 @@ export function mountPlayer3D(session: PlayerSession3D, store?: ProgressStore): 
         listeners.push(() => settings.dispose());
     }
     on(window, "keydown", (event: KeyboardEvent) => {
-        if (document.body.dataset.inputCapturing === "1" || session.status !== "running") return;
-        if ((event.target as HTMLElement)?.closest?.("input,select,textarea,[contenteditable=true]")) return;
-        if (event.ctrlKey || event.altKey || event.metaKey) return;
-        const code = eventCode(event);
-        if (!code || !inputBindingsInclude(bindings, code)) return;
-        event.preventDefault(); keys.setKey(code, true); void flushAudio();
+        if (session.status !== "running" || !handleGameKey(keys, event, true)) return;
+        if (!event.repeat) void flushAudio();
         if (keys.pressed("interact")) session.interact();
     });
-    on(window, "keyup", (event: KeyboardEvent) => { const code = eventCode(event); if (code) keys.setKey(code, false); });
+    on(window, "keyup", (event: KeyboardEvent) => { handleGameKey(keys, event, false); });
     for (const id of ["checkpoint","respawn","save-progress","load-progress"]) {
         const button = document.getElementById(id) as HTMLButtonElement | null; if (!button) continue;
         on(button,"click", async () => {
@@ -138,8 +131,7 @@ export function mountPlayer3D(session: PlayerSession3D, store?: ProgressStore): 
             finally { saving = false; update(); }
         });
     }
-    on(window, "blur", loseFocus);
-    on(document, "visibilitychange", () => { if (document.hidden) loseFocus(); });
+    listeners.push(onInputFocusLoss(loseFocus));
     on(canvas, "webglcontextlost", (event: Event) => { event.preventDefault(); loseFocus(); });
     function frame(timestamp: number) {
         if (disposed) return;

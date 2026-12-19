@@ -19,6 +19,13 @@ the 3D level-authoring requirements below are required for completion. These are
 same delivery goal, not optional follow-up work. See [Level authoring](LEVEL-AUTHORING.md)
 for the detailed four-area implementation plan and current geometry-foundation evidence.
 
+## Runtime reliability
+
+Editor Play and both players now clear held input when rebinding, restarting, respawning
+or changing levels. The 3D runtime checks fast motion near obstacles in bounded steps.
+These changes keep the existing gameplay command order and save formats. See
+[gameplay foundations](GAMEPLAY-FOUNDATIONS.md) for the limits.
+
 ## Baseline and research
 
 Baseline: graph-v2 events/branches/actions, simulation-time delays, bounded repeats, reusable

@@ -207,3 +207,41 @@ describe("3D viewport frame", () => {
         }
     });
 });
+
+test("matching poses share skin data for one frame while clips, assets and placements remain independent", () => {
+    const doc = createEmptyDocument(), shared = animatedTriangle(), other = animatedTriangle();
+    const meshes = new Map([["shared", shared], ["other", other]]);
+    const clips = [{ clip: 0 }, { clip: 0 }, { clip: 1 }, { clip: 0, speed: 0.5 },
+        { clip: 0, secondaryClip: 1, blend: 0.5 }, { clip: 0 }];
+    for (const [i, animation] of clips.entries()) {
+        const model = node(String(i), i);
+        model.spatial3d!.renderable = { meshAssetId: i === 5 ? "other" : "shared" };
+        model.spatial3d!.animation = animation;
+        doc.nodes.set(model.id, model);
+        doc.rootNodeUuids.push(model.id);
+    }
+    const { draws } = buildFrame3D(doc, meshes, 64, 64, new Map(), 0.5);
+    expect(draws.map(draw => draw.model[14])).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(draws[0].skin).toBe(draws[1].skin);
+    expect(draws[5].skin).not.toBe(draws[0].skin);
+    expect(draws.map(draw => Array.from(draw.skin!.palette.slice(12, 14)))).toEqual([
+        [1, 0], [1, 0], [0, 1], [0.5, 0], [0.5, 0.5], [1, 0]
+    ]);
+    const next = buildFrame3D(doc, meshes, 64, 64, new Map(), 0.75);
+    expect(next.draws[0].skin!.palette[12]).toBeCloseTo(1.5);
+    expect(draws[0].skin!.palette[12]).toBeCloseTo(1);
+});
+
+test("a directional light fits more vertices than can be passed as function arguments", () => {
+    const doc = createEmptyDocument(), model = node("mesh", 0), sun = node("sun", 0);
+    delete sun.spatial3d!.renderable;
+    sun.spatial3d!.light = { kind: "directional", color: { x: 1, y: 1, z: 1 }, intensity: 1 };
+    doc.nodes.set(model.id, model); doc.nodes.set(sun.id, sun); doc.rootNodeUuids = [model.id, sun.id];
+    const shadowFor = (positions: Float32Array) => buildFrame3D(doc, new Map([["mesh", {
+        instances: [{ name: "mesh", matrix: [...MESH_IDENTITY], primitive: { ...primitive, positions } }]
+    }]]), 64, 64).shadow!.lightViewProjection;
+    const dense = new Float32Array(primitive.positions.length * 50000);
+    for (let i = 0; i < dense.length; i += primitive.positions.length) dense.set(primitive.positions, i);
+    const expected = shadowFor(primitive.positions);
+    shadowFor(dense).forEach((value, i) => expect(value).toBeCloseTo(expected[i], 9));
+});

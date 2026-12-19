@@ -12,9 +12,12 @@ export class InputActions {
             || !Array.isArray(codes) || codes.length > 8 || codes.some(code => !/^[A-Za-z][A-Za-z0-9]{0,31}$/.test(code)))) throw new Error("Invalid input action bindings.");
         this.bindings = Object.fromEntries(entries.map(([name, codes]) => [name, [...codes]])); this.clear();
     }
-    setKey(code: string, down: boolean): boolean {
+    setKey(code: string, down: boolean, repeat = false): boolean {
         const matched = Object.entries(this.bindings).filter(([, codes]) => codes.includes(code));
         if (!matched.length) return false;
+        // Keep a bound repeat out of editor shortcuts. After a reset, only a fresh press
+        // can restart movement or produce another interaction.
+        if (down && repeat) return true;
         const before = new Map(matched.map(([name]) => [name, this.held(name)]));
         if (down) this.keys.add(code); else this.keys.delete(code);
         for (const [name] of matched) {

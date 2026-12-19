@@ -56,8 +56,8 @@
       "area": "runtime",
       "priority": "P2",
       "status": "open",
-      "summary": "Extend delivered embedded sound cues and bounded Web Audio playback with a total decoded-byte cache budget, streaming music, buses and dedicated reusable audio assets.",
-      "evidence": ["src/app/RuntimeAudio.ts", "src/core/document/Gameplay.ts", "docs/PRODUCTION-WORK.md"]
+      "summary": "The shared player now limits the decoded cue cache to 64 MiB and runs up to four decodes at once. Streaming music, buses, peak decoder memory measurement and dedicated reusable audio assets remain open.",
+      "evidence": ["src/runtime/RuntimeAudio.ts", "src/runtime/RuntimeAudio.test.ts", "src/core/document/Gameplay.ts", "docs/PLAYER-RUNTIME.md"]
     },
     {
       "id": "PROJECT-001",

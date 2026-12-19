@@ -44,10 +44,13 @@ specific subsystem.
 Schema 77 adds shared clip controllers. The 3D runtime advances their movement/outcome conditions;
 composed 2D visuals sample timeline tracks and sprite atlas crops. Schema 78 adds native glTF TRS
 animation, bounded four-weight CPU skinning and two-pose blending, detailed in [ANIMATION.md](ANIMATION.md).
-Oriented box and sphere contacts are now shared by runtime queries. Setting typed `gravity3d`
-or `restitution3d` opts a dynamic body into the bounded substep/contact solver; absent fields keep
-the previous movement policy. This does not provide dynamic-body impulse solving, joints,
-angular dynamics or a production character controller. See [Production workflows](PRODUCTION-WORK.md).
+Simulation and queries reject distant pairs before testing exact contacts. Nested solid
+parts still use their full world transforms. With `gravity3d` or `restitution3d`, the solver
+resolves penetration and stops after a pass with no corrections. Without either field,
+axis-by-axis movement also takes smaller steps near static colliders to reduce tunneling.
+When a move would need more than 64 substeps, the runtime limits movement and reports it.
+Dynamic-body impulses, joints, angular dynamics and a production character controller
+remain open. See [Production workflows](PRODUCTION-WORK.md).
 
 1. Keep `Transform2D` and `Transform3D` distinct. A 2D field must not acquire
    a new meaning merely because a 3D viewport exists.
@@ -156,9 +159,13 @@ signing the EXE. A recorded clean-machine pass remains open. See [Shared player 
 
 ### 3D-4 — production renderer
 
-**Baseline delivered.** Renderer-owned programs, buffers, framebuffers and textures are deleted
-eagerly; image uploads are bounded and processed two per frame; context loss is prevented and a
-retained frame rebuilds all resources after restoration. Capability reporting exposes float
+**Baseline delivered.** The renderer releases programs, buffers, framebuffers and textures
+on disposal and disables vertex arrays before deleting their buffers. A canvas allows 32
+pending image decodes and uploads combined. Two uploads per frame free slots for deferred
+images. Source invalidation cancels stale work. After context loss the latest frame can
+rebuild resources unless disposal or a newer frame supersedes it. Directional shadows
+scan vertex data for bounds without passing all vertices as function arguments.
+Capability reporting exposes float
 texture/filtering, index and texture-size support. Source invalidation and clean renderer reload
 cover texture/material/shader hot reload; meshes are streamed from the current transient frame and
 therefore have clean-load equivalence without a second GPU cache. `smoke:3d` compiles the production

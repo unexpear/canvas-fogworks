@@ -11,7 +11,11 @@
 Current workflow scope, limits, commands and measured budgets: [Production workflows](PRODUCTION-WORK.md).
 Timers, bounded repeats, reusable project graphs, saved continuations and editor debugging:
 [Behavior graphs](BEHAVIOR-GRAPHS.md).
-Long-term engine ambition, major gaps, phase dependencies and acceptance gates: [Full engine development plan](ENGINE-ROADMAP.md).
+For playback limits and controls, see [shared audio](PLAYER-RUNTIME.md#shared-audio)
+and [named input actions](GAMEPLAY-FOUNDATIONS.md#named-input-actions). The
+[testing guide](TESTING.md) covers history retention, texture bursts and collision checks.
+The [full engine development plan](ENGINE-ROADMAP.md) covers long-term goals, major gaps,
+dependencies and acceptance gates.
 > The contract documents below describe the *current, verified* implementation and lock
 > the contracts the rest of the engine builds on. The engine development plan is prospective,
 > not a claim of delivered features. See [`../MILESTONES.md`](../MILESTONES.md) for historical

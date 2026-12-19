@@ -33,7 +33,7 @@ export interface WorldPartitionSnapshot {
 type Focus = [number, number, number];
 
 async function sha256Hex(bytes: Uint8Array): Promise<string> {
-    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new Uint8Array(bytes)));
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
     let hex = "";
     for (const byte of digest) hex += byte.toString(16).padStart(2, "0");
     return hex;
@@ -70,7 +70,7 @@ export function createWorldPartitionSession(table: WorldPartitionTable, source: 
     const anchor = cells.get(table.anchor)!;
     const resident = new Set<string>();
     const payloads = new Map<string, Uint8Array>();
-    const inflight = new Map<string, Promise<void>>();
+    const reads = new Map<string, Promise<Uint8Array>>();
     const statuses = new Map<string, WorldPartitionCellStatus>(table.cells.map(cell => [cell.id, "absent"]));
     let focus: Focus | null = null;
     let epoch = 0;
@@ -94,9 +94,11 @@ export function createWorldPartitionSession(table: WorldPartitionTable, source: 
 
     function evict(): void {
         if (!resident.has(anchor.id) || !focus) return;
-        for (const id of [...resident]) {
-            const cell = cells.get(id)!;
-            if (cell.id !== anchor.id && distance(focus, cell) > table.unloadRadius) release(cell);
+        for (const cell of cells.values()) {
+            if (cell.id === anchor.id) continue;
+            if (resident.has(cell.id) && distance(focus, cell) > table.unloadRadius) release(cell);
+            // Cancellation is visible immediately, even if the old read finishes last.
+            if (statuses.get(cell.id) === "loading" && !wanted(cell)) statuses.set(cell.id, "cancelled");
         }
     }
 
@@ -104,36 +106,43 @@ export function createWorldPartitionSession(table: WorldPartitionTable, source: 
         statuses.set(cell.id, wanted(cell) ? status : "cancelled");
         if (wanted(cell)) skipped.add(cell.id);
     }
-    function start(cell: WorldPartitionCell): Promise<void> {
-        const pending = inflight.get(cell.id);
+
+    // The validated table resolves size and digest from the same file record for
+    // every cell sharing a payload. Only residency and cancellation are per cell.
+    function readPayload(cell: WorldPartitionCell): Promise<Uint8Array> {
+        const pending = reads.get(cell.file);
         if (pending) return pending;
-        let finish = () => {};
-        const job = new Promise<void>(resolve => { finish = resolve; });
-        inflight.set(cell.id, job);
-        void (async () => {
-            statuses.set(cell.id, "loading");
-            try {
-                const bytes = await source.read(cell.file);
-                if (!wanted(cell)) { statuses.set(cell.id, "cancelled"); return; }
-                if (!(bytes instanceof Uint8Array) || bytes.length !== cell.bytes || await sha256Hex(bytes) !== cell.sha256 || !wanted(cell)) {
-                    if (!wanted(cell)) statuses.set(cell.id, "cancelled");
-                    else refuse(cell, "failed");
-                    return;
-                }
-                if (cell.id !== anchor.id && !resident.has(anchor.id)) { refuse(cell, "failed"); return; }
-                const extra = payloads.has(cell.file) ? 0 : bytes.length;
-                if (payloadBytes() + extra > budget) { refuse(cell, "over-budget"); return; }
-                payloads.set(cell.file, new Uint8Array(bytes));
-                resident.add(cell.id);
-                statuses.set(cell.id, "resident");
-            } catch {
-                refuse(cell, "failed");
-            } finally {
-                inflight.delete(cell.id);
-                finish();
-            }
-        })();
+        const job = source.read(cell.file).then(async bytes => {
+            if (!(bytes instanceof Uint8Array) || bytes.length !== cell.bytes) throw new Error("Invalid cell length.");
+            // Keep the exact bytes we verify, even when the reader reuses its own storage.
+            const owned = new Uint8Array(bytes);
+            if (await sha256Hex(owned) !== cell.sha256) throw new Error("Invalid cell checksum.");
+            return owned;
+        }).finally(() => { reads.delete(cell.file); });
+        reads.set(cell.file, job);
         return job;
+    }
+
+    async function start(cell: WorldPartitionCell): Promise<void> {
+        statuses.set(cell.id, "loading");
+        try {
+            if (!payloads.has(cell.file) && payloadBytes() + cell.bytes > budget) {
+                refuse(cell, "over-budget");
+                return;
+            }
+            const bytes = payloads.get(cell.file) ?? await readPayload(cell);
+            if (!wanted(cell)) { statuses.set(cell.id, "cancelled"); return; }
+            if (cell.id !== anchor.id && !resident.has(anchor.id)) { refuse(cell, "failed"); return; }
+            // Other files may have become resident during the read.
+            if (!payloads.has(cell.file)) {
+                if (payloadBytes() + bytes.length > budget) { refuse(cell, "over-budget"); return; }
+                payloads.set(cell.file, bytes);
+            }
+            resident.add(cell.id);
+            statuses.set(cell.id, "resident");
+        } catch {
+            refuse(cell, "failed");
+        }
     }
 
     async function pump(generation: number): Promise<void> {
@@ -158,8 +167,9 @@ export function createWorldPartitionSession(table: WorldPartitionTable, source: 
         focus = focusOf(point);
         const generation = ++epoch;
         skipped = new Set();
+        // Free the previous focus's distant cells before checking the new residency budget.
+        evict();
         await pump(generation);
-        if (generation === epoch) evict();
         return snapshot();
     }
 

@@ -29,6 +29,22 @@ the complete loader dependency graph and refuses app, editor, Electron, Action a
 or unresolved external imports. It also checks that the graph actually includes the shared loader
 and document deserializer so the assertion cannot pass on an empty build.
 
+## Shared audio
+
+Editor Play and the two standalone players use [RuntimeAudio](../src/runtime/RuntimeAudio.ts).
+A player reserves at most 32 pending or active voices and runs up to four browser decodes
+concurrently. Requests for the same source share a decode. A failed decode can be retried.
+
+The cache holds up to 32 cues and 64 MiB of decoded samples across all channels, with a
+32 MiB limit per cue. Active sounds keep their buffers. The least recently used idle cues
+leave first. If the active sounds leave too little room, the new cue is refused with a
+diagnostic. These limits cover retained samples. Browser decoding can temporarily use
+additional memory.
+
+Stop disconnects voices and cancels queued playback. Late decodes cannot play, report
+stale errors or refill the cache. Successfully decoded cues can be reused after Stop.
+Disposal also empties the cache and closes the audio context.
+
 ## Host contract
 
 - `readLevelFile(currentFilePath, target)` returns serialized project content and its resolved key.

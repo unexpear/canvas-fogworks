@@ -46,11 +46,11 @@ Everything in the engine — now and in every future milestone — rests on thes
    tool, the renderer, or a React handler that tries to assign to `node.geometry` or
    push to `rootNodeUuids` **fails to build**. The mutable document is held privately by
    the dispatcher, and exactly one function mutates it: `applyMutationsToDocument`.
-4. **History is snapshot-based.** Each committed revision is an immutable, deep-cloned
-   JSON snapshot. Undo/redo restore a snapshot; they never replay actions. Restored
-   state is deep-cloned so it can never alias the history stack. Retention is bounded
-   by *memory* rather than a step count; at the truncation boundary undo stops rather
-   than teleporting, and `revertToOriginal()` is the explicit way back.
+4. **History is snapshot-based.** A revision stores immutable JSON text. Undo and redo
+   parse a fresh document from that text, keeping each restore independent of other
+   revisions. The redo branch survives a failed commit. The history manager trims
+   older steps to a memory budget. Undo stops at the oldest retained revision, and
+   `revertToOriginal()` returns to the original document.
 5. **The renderer is completely independent, and split into a pure model + a backend.**
    `buildRenderModel(size, document, RendererState) → DisplayList` is a pure, DOM-free
    read (testable in the `node` env like the layout engine); a backend transcribes the
@@ -116,11 +116,10 @@ Everything in the engine — now and in every future milestone — rests on thes
 2. `dispatchAction`: `validate()` → `execute()` (returns `MutationResult`) →
    `applyMutationsToDocument` (the mutation) → `historyManager.commitRevision` (snapshot)
    → `notify` (listeners).
-3. **Dispatch never throws — no boundary.** Every stage is guarded: `validate()` and
-   `execute()` share a try/catch, listener callbacks are isolated, and the
-   apply/commit stage (`applyMutations` → `serialize` → `commitRevision`) is wrapped
-   with a **rollback to the last committed revision**, so a throw there cannot leave
-   the live document ahead of history. Failures are always `{ success: false }`.
+3. **Dispatch failure handling.** The dispatcher guards `rebind()`, `validate()` and
+   `execute()` together. If applying, serializing or committing an edit fails, it restores
+   the last committed revision and returns `{ success: false }`. It isolates each listener
+   so an exception from one callback still lets the rest observe the edit.
 4. React's `onChange` subscriber bumps a render tick; the effect calls `renderScene`
    (SVG or Canvas). (Ephemeral editor-state changes bump the same tick via `refresh()` directly.)
 
@@ -1847,7 +1846,7 @@ the encoder has already been asked for a gigabyte.
 | Dispatch/History | `core/actions/{ActionDispatcher,HistoryManager}.ts` | Only write path; snapshot undo/redo |
 | Editor / file boundary | `editor/EditorState.ts`, `editor/tools/*`, `editor/{shortcuts,layerDrop,layerSelection,layerFilter}.ts`, `app/{ProjectFileWorkflow,AssetImportWorkflow}.ts`, `electron/{confine,atomicWrite}.js` | Ephemeral state; input → Actions. Panel/tool rules are pure tested modules. File workflows adopt only valid projects, refuse partial image sequences, confine asset reads to the chosen folder, and replace project/export files only after a sibling temporary file is flushed. The parent directory is flushed when the platform allows it; that checkpoint is not a power-loss proof |
 | Renderer | `renderer/{RenderModel,emitSVG,emitCanvas,emitWebGL,SVGRenderer,CanvasRenderer,WebGLRenderer,renderScene}.ts` | Pure `(doc, state) → DisplayList`, then thin SVG + Canvas + WebGL backends (Canvas lazily loads + caches images, word-wraps text via `measureText`; WebGL triangulates fills via `geometry/Tessellate` and falls back to Canvas when no context can be had — and SAYS SO, in the toolbar and the console, because a silent fallback hid a dead GPU backend for months: a shader identifier named `packed` is a reserved word in GLSL ES 1.00, and a shader is the only code here that nothing in the gate compiles); `renderScene` selects the live backend; every COLOR slot resolves `$token` references against `doc.variables` under `doc.activeTheme` in the model (M5). The overlay carries the editor's ephemerals — selection frames, handles, guides, the node marquee, and the PIXEL selection's marching ants, which are merged runs of grid line placed through `SurfaceSpace.surfaceCornerToWorld` so they turn with a rotated canvas |
-| 3D renderer | `renderer/{Scene3D,EnvironmentIbl3D,emitWebGL3D,CameraOrbit3D,Gizmo3D,emitGizmo3D}.ts` | Backend-neutral authored frame and fitted directional-shadow camera; deterministic HDR convolution; WebGL 1 PBR, prefiltered IBL, packed shadow pass, picking, bounded uploads, capability reporting, context restoration and eager resource disposal; Action-backed camera/gizmo editing |
+| 3D renderer | `renderer/{Scene3D,EnvironmentIbl3D,emitWebGL3D,CameraOrbit3D,Gizmo3D,emitGizmo3D}.ts` | Backend-neutral authored frame and fitted directional-shadow camera; deterministic HDR convolution; WebGL 1 PBR, prefiltered IBL, packed shadow pass, picking, frame-local pose reuse, bounded texture decoding and uploads, context restoration and eager resource disposal; Action-backed camera/gizmo editing |
 | Runtime | `core/runtime/{World,World3D,RunFlow,Rules,Parts,Camera}.ts` | Separate deterministic transient 2D and 3D projections. Both preserve the authored document, spend bounded fixed steps and expose restart/respawn/transitions; `World3D` adds typed box/sphere queries, runtime camera following and replay digests |
 | App | `app/{App,AppShellControls,ThreeDInspector,FoldersDrawer}.tsx`, `app/index.tsx`, `app/index.html` | React shell + wiring; DOM-tested workspace/runtime controls, 3D inspector and folders drawer are isolated from the remaining shell |
 | Shell | `electron/{main.js,preload.js}` | Native window, menus, file IO via IPC |

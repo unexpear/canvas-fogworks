@@ -1581,6 +1581,10 @@ class HistoryManager {
 // Injectable via `new ActionDispatcher(doc, limits)` / `new HistoryManager(doc, limits)`.
 ```
 
+A failed action leaves the current revision and any redo branch intact. Coalescing
+replaces a snapshot and reapplies the same byte budget as a new revision. Every restore
+parses an independent document from the retained JSON.
+
 ## Scripting (`core/script/`, `editor/ScriptRunner.ts`) — Milestone 15
 
 ```ts
@@ -3059,7 +3063,11 @@ GGX roughness maps. The WebGL path samples diffuse plus two specular endpoints w
 intensity/rotation, and falls back to the neutral analytic environment when float textures are
 unavailable. The remaining guaranteed WebGL 1 sampler is an RGBA-packed directional shadow map.
 `disposeWebGL3D`, `invalidateWebGL3DSource`, `reloadWebGL3D` and `webGL3DCapabilities` own resource
-lifetime, hot reload, restoration and capability reporting.
+lifetime, hot reload, restoration and capability reporting. Up to 32 images may be decoding
+or awaiting upload together. The renderer retries deferred images as slots open and uploads
+at most two decoded images per frame. Disposing the canvas invalidates pending restoration.
+Draws that share an asset and playback settings may share read-only skin or mesh buffers
+within one frame. Each draw retains its own model transform, picking ID and material selection.
 
 `world3DFrom` projects authored components into transient runtime bodies. `advanceWorld3D` spends a
 bounded 60 Hz accumulator; `queryCollisions3D`, `restartRun3D`, `respawnRun3D`, `digestWorld3D` and

@@ -13,7 +13,8 @@ const timeout = setTimeout(() => {
 }, 15_000);
 
 app.whenReady().then(async () => {
-    const win = new BrowserWindow({ show: false, webPreferences: { sandbox: true } });
+    // Keep animation frames running for texture uploads even when a hidden window stops painting.
+    const win = new BrowserWindow({ show: false, webPreferences: { sandbox: true, offscreen: true } });
     try {
         await win.loadURL("data:text/html,<canvas id='c' width='32' height='32'></canvas>");
         const rendererBundle = buildSync({
@@ -122,7 +123,9 @@ app.whenReady().then(async () => {
             await readCrop(0); await readCrop(1);
             const glError = gl.getError();
             Vde3DModule.disposeWebGL3D(canvas);
-            return { ok: emitted && recovered && reloaded && lost.defaultPrevented && capabilities.available && glError === gl.NO_ERROR,
+            // The instrumented calls consume their own GL errors before the final getError().
+            return { ok: emitted && recovered && reloaded && lost.defaultPrevented && capabilities.available
+                    && productionErrors.length === 0 && glError === gl.NO_ERROR,
                 emitted, recovered, reloaded, contextLossPrevented: lost.defaultPrevented, capabilities, glError,
                 failure: Vde3DModule.lastWebGL3DFailure(), productionErrors, productionCalls,
                 width: canvas.width, height: canvas.height,

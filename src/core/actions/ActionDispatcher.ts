@@ -46,12 +46,6 @@ export class ActionDispatcher {
             return { updatedNodeIds: new Set(), propertyDeltas: new Map(), success: false };
         }
 
-        // Retarget the action at the CURRENT document before validating. An action
-        // constructed against an older document (e.g. built before an undo, or from
-        // a stale React closure) would otherwise validate against one document and
-        // mutate another — passing the gate and then half-applying.
-        action.rebind(this.currentDocumentState);
-
         const failure = (): MutationResult =>
             ({ updatedNodeIds: new Set(), propertyDeltas: new Map(), success: false });
 
@@ -60,15 +54,14 @@ export class ActionDispatcher {
         // escape into a React event handler.
         let mutationResult: MutationResult;
         try {
+            // A stale React closure can target the document from before an undo.
+            action.rebind(this.currentDocumentState);
             if (!action.validate()) return failure();
             mutationResult = action.execute();
+            if (!mutationResult.success) return mutationResult;
         } catch (e) {
-            console.error("ActionDispatcher: action failed during validate/execute:", e);
+            console.error("ActionDispatcher: action failed during rebind/validate/execute:", e);
             return failure();
-        }
-
-        if (!mutationResult.success) {
-            return mutationResult;
         }
 
         try {
@@ -85,7 +78,10 @@ export class ActionDispatcher {
             console.error("ActionDispatcher: apply/commit failed; rolling back:", e);
             const restored = this.historyManager.current();
             if (restored) this.currentDocumentState = restored;
-            this.notify(this.restoreNotification(this.currentDocumentState, this.currentDocumentState));
+            // The failed document may not even be serializable. Invalidate the
+            // attempted edit directly instead of diffing a snapshot against itself.
+            this.notify({ success: true, fullReload: true, propertyDeltas: new Map(),
+                updatedNodeIds: new Set(mutationResult.updatedNodeIds) });
             return failure();
         }
 
@@ -245,9 +241,11 @@ export class ActionDispatcher {
         validateDocumentIntegrity(doc);
 
         const previous = this.currentDocumentState;
+        const history = new HistoryManager(doc, this.historyLimits);
+        const change = this.restoreNotification(previous, doc);
         this.currentDocumentState = doc;
-        this.historyManager = new HistoryManager(doc, this.historyLimits);
-        this.notify(this.restoreNotification(previous, doc));
+        this.historyManager = history;
+        this.notify(change);
     }
 
     /** Exact serialized retention of undo history. Does not measure process heap. */
