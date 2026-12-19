@@ -77,15 +77,44 @@ test("distinct logical paths through an internal directory junction remain porta
 
 test("a conflicting file appearing after preflight is never overwritten or accepted", async () => {
     const raw = JSON.stringify({ document: { nodes: { image: { src: "color.png" } } } });
-    const write = promises.writeFile.bind(promises);
-    const spy = jest.spyOn(promises, "writeFile").mockImplementationOnce(async (file, data, options) => {
-        writeFileSync(file as string, "concurrent file", { flag: "wx" });
-        return write(file, data, options);
+    const link = promises.link.bind(promises);
+    const spy = jest.spyOn(promises, "link").mockImplementationOnce(async (staged, file) => {
+        writeFileSync(file, "concurrent file", { flag: "wx" });
+        return link(staged, file);
     });
     try {
         await expect(copyProjectDependencies(join(source, "entry.vde"), join(dest, "copy.vde"), raw)).rejects.toThrow("Dependency conflict");
         expect(readFileSync(join(dest, "color.png"), "utf8")).toBe("concurrent file");
     } finally { spy.mockRestore(); }
+});
+
+test("a destination without hard links still supports exclusive copies", async () => {
+    const spy = jest.spyOn(promises, "link").mockRejectedValue(Object.assign(new Error("no links"), { code: "EXDEV" }));
+    try {
+        await copy();
+        expect(readFileSync(join(dest, "color.png"), "utf8")).toBe("owned texture");
+        expect(readdirSync(dest).sort()).toEqual(["color.png", "models"]);
+    } finally { spy.mockRestore(); }
+});
+
+test("a failed fallback copy cannot authorize deleting a destination by name", async () => {
+    const link = jest.spyOn(promises, "link").mockRejectedValue(Object.assign(new Error("no links"), { code: "EXDEV" }));
+    const publish = jest.spyOn(promises, "copyFile").mockImplementationOnce(async (_staged, target, flags) => {
+        expect(flags).toBe(require("fs").constants.COPYFILE_EXCL);
+        writeFileSync(target, "restored asset", { flag: "wx" });
+        throw new Error("copy interrupted");
+    });
+    const raw = JSON.stringify({ document: { nodes: { image: { src: "color.png" } } } });
+    const relocate = () => copyProjectDependencies(join(source, "entry.vde"), join(dest, "copy.vde"), raw);
+    try {
+        await expect(relocate()).rejects.toThrow("copy interrupted");
+        await expect(relocate()).rejects.toThrow("Dependency conflict");
+        expect(readFileSync(join(dest, "color.png"), "utf8")).toBe("restored asset");
+        expect(readdirSync(dest)).toEqual(["color.png"]);
+    } finally {
+        link.mockRestore();
+        publish.mockRestore();
+    }
 });
 
 test("copies only referenced sources, buffers and textures; repeat saves accept identical files", async () => {
@@ -160,7 +189,7 @@ test("a failed dependency write rolls back created files and directories", async
     writeFileSync(join(dest, "notes.txt"), "keep");
     const write = promises.writeFile.bind(promises);
     const spy = jest.spyOn(promises, "writeFile").mockImplementation(async (file, data, options) => {
-        if (String(file).endsWith(`${join("models", "shape.bin")}`)) throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+        if (String(data) === "owned mesh") throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
         return write(file, data, options);
     });
     try {
@@ -173,7 +202,7 @@ test("a failed dependency write rolls back created files and directories", async
     } finally { spy.mockRestore(); }
 });
 
-test("a crashed copy's journal is removed on the next relocation without deleting unrelated files", async () => {
+test("a legacy journal cannot establish ownership of a restored asset", async () => {
     writeFileSync(join(dest, "notes.txt"), "keep");
     mkdirSync(join(dest, "models"));
     writeFileSync(join(dest, "models", "shape.gltf"), "partial");
@@ -181,11 +210,29 @@ test("a crashed copy's journal is removed on the next relocation without deletin
     writeFileSync(join(dest, DEPENDENCY_JOURNAL_NAME), JSON.stringify({
         version: 1, directories: ["models"], files: ["models/shape.gltf", "color.png"]
     }));
-    await copy();
+    await expect(copy()).rejects.toThrow("Dependency conflict");
     expect(readFileSync(join(dest, "notes.txt"), "utf8")).toBe("keep");
-    expect(readFileSync(join(dest, "models", "shape.bin"), "utf8")).toBe("owned mesh");
-    expect(readFileSync(join(dest, "color.png"), "utf8")).toBe("owned texture");
+    expect(readFileSync(join(dest, "models", "shape.gltf"), "utf8")).toBe("partial");
+    expect(readFileSync(join(dest, "color.png"), "utf8")).toBe("partial texture");
     expect(existsSync(join(dest, DEPENDENCY_JOURNAL_NAME))).toBe(false);
+});
+
+test("a failed copy keeps an in-place edit and a replacement with identical bytes", async () => {
+    const atomic = require("./atomicWrite");
+    const spy = jest.spyOn(atomic, "syncFile").mockImplementationOnce(async () => {
+        writeFileSync(join(dest, "color.png"), "edited by user");
+        const mesh = join(dest, "models", "shape.bin");
+        rmSync(mesh);
+        writeFileSync(mesh, "owned mesh");
+        throw new Error("flush failed");
+    });
+    try {
+        await expect(copy()).rejects.toThrow("flush failed");
+        expect(readFileSync(join(dest, "color.png"), "utf8")).toBe("edited by user");
+        expect(readFileSync(join(dest, "models", "shape.bin"), "utf8")).toBe("owned mesh");
+        expect(existsSync(join(dest, "models", "shape.gltf"))).toBe(false);
+        expect(readdirSync(dest).sort()).toEqual(["color.png", "models"]);
+    } finally { spy.mockRestore(); }
 });
 
 test("a rollback journal cannot delete outside the destination", async () => {

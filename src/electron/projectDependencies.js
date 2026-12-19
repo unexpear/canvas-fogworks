@@ -1,8 +1,10 @@
 /**
  * @module projectDependencies
  * @description Relocates bounded linked-level graphs, relative images and 3D sidecars without copying unreferenced packs or overwriting conflicting files.
- * An incomplete copy deletes only the destination files and directories that copy created. A killed copy leaves a journal the next cross-folder Save As rolls back.
- * The journal is a checksummed append-only log. After payload file syncs return, a filesSynced record is appended and that file sync returns before the journal name is removed, so discarding later unsynced directory operations still shows filesSynced. A crash before that file sync returns can still show the previous record. filesSynced means those file sync calls returned; it is not a directory-fsync, ignored-flush, or power-loss proof. A journal that still says filesSynced keeps those copies and removes only itself. An unclean journal write's temporary file is removed on the next rollback.
+ * Recovery only unlinks unchanged copies still linked to this transaction's private staging files. Legacy journals cannot establish ownership.
+ * The checksummed journal records filesSynced after payload flushes return. That record keeps
+ * destination copies and allows cleanup of staging links. Directory durability still depends
+ * on platform support. A crash before the append finishes may leave the prior record.
  */
 const crypto = require("crypto");
 const fs = require("fs");
@@ -32,9 +34,17 @@ function assertJournalRelative(relative) {
 }
 
 function assertJournalShape(journal) {
-    if (!journal || journal.version !== 1 || !Array.isArray(journal.directories) || !Array.isArray(journal.files)
+    if (!journal || ![1, 2].includes(journal.version) || !Array.isArray(journal.directories) || !Array.isArray(journal.files)
         || (journal.filesSynced !== undefined && journal.filesSynced !== true)) {
         throw new Error("Invalid dependency rollback journal.");
+    }
+    if (journal.version === 2) {
+        if (typeof journal.stage !== "string" || !/^\.fogworks-copy-[A-Za-z0-9]{6}$/.test(journal.stage)
+            || typeof journal.stageId !== "string" || journal.files.length > 4096
+            || journal.files.some(item => !item || typeof item.digest !== "string" || !/^[0-9a-f]{64}$/.test(item.digest))
+            || journal.directories.some(item => !item || typeof item.identity !== "string")) {
+            throw new Error("Invalid dependency rollback journal.");
+        }
     }
 }
 
@@ -94,11 +104,66 @@ function readDependencyJournal(raw) {
     return last;
 }
 
-/**
- * Remove a crashed copy's created files and directories, then the journal.
- * A filesSynced journal keeps those copies and removes only itself. Missing pieces are already gone.
- * A path that leaves the destination is refused before any delete.
- */
+function digest(data) {
+    return crypto.createHash("sha256").update(data).digest("hex");
+}
+
+async function inspect(file) {
+    try { return await fs.promises.lstat(file, { bigint: true }); }
+    catch (error) { if (error.code !== "ENOENT") throw error; }
+}
+
+function identity(stat) {
+    return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+}
+
+// Private files stay linked until the commit record is flushed. A replacement breaks the
+// link, while an in-place edit changes both names' bytes, so both checks are necessary.
+async function removeUnchangedLink(root, item, staged) {
+    const target = path.join(root, item.relative);
+    if (!fs.existsSync(path.dirname(target))) return;
+    resolveConfined(root, root, item.relative, "a rolled-back dependency");
+    const proof = await inspect(staged);
+    if (!proof?.isFile() || !proof.ino || proof.nlink < 2n || proof.size > 64n * 1024n * 1024n) return;
+    const current = await inspect(target);
+    if (!current?.isFile() || identity(current) !== identity(proof)) return;
+    if (digest(await fs.promises.readFile(staged)) !== item.digest) return;
+    const last = await inspect(target);
+    if (last?.isFile() && identity(last) === identity(proof) && last.ctimeNs === proof.ctimeNs) {
+        await fs.promises.unlink(target);
+    }
+}
+
+async function removeEmptyDirectory(target) {
+    try { await fs.promises.rmdir(target); }
+    catch (error) {
+        if (error.code !== "ENOENT" && error.code !== "ENOTEMPTY") throw error;
+    }
+}
+
+async function cleanCopy(root, journal) {
+    const stage = path.join(root, journal.stage);
+    const stat = await inspect(stage);
+    if (!stat?.isDirectory() || identity(stat) !== journal.stageId) return;
+    for (let i = journal.files.length - 1; i >= 0; --i) {
+        const staged = path.join(stage, String(i));
+        if (!journal.filesSynced) await removeUnchangedLink(root, journal.files[i], staged);
+        await fs.promises.unlink(staged).catch(error => { if (error.code !== "ENOENT") throw error; });
+    }
+    if (!journal.filesSynced) {
+        for (const { relative, identity: created } of [...journal.directories].reverse()) {
+            const target = path.join(root, relative);
+            if (!fs.existsSync(path.dirname(target))) continue;
+            resolveConfined(root, root, relative, "a rolled-back directory");
+            const current = await inspect(target);
+            if (!current?.isDirectory() || !current.ino || identity(current) !== created) continue;
+            await removeEmptyDirectory(target);
+        }
+    }
+    await removeEmptyDirectory(stage);
+}
+
+/** A legacy journal lists planned names only. Preserve them for the normal conflict check. */
 async function rollbackDependencyJournal(destinationRoot) {
     const journalFile = journalPath(destinationRoot);
     await atomic.reapStaleAtomicTemps(journalFile);
@@ -106,27 +171,10 @@ async function rollbackDependencyJournal(destinationRoot) {
     try { raw = await fs.promises.readFile(journalFile); }
     catch (error) { if (error.code === "ENOENT") return false; throw error; }
     const journal = readDependencyJournal(raw);
-    for (const relative of journal.files) assertJournalRelative(relative);
-    for (const relative of journal.directories) assertJournalRelative(relative);
-    // The flag is written only after payload file sync() returned. Deleting those copies would
-    // turn a journal that came back after the name was removed into data loss. Absence of the
-    // flag is still an in-progress copy. The flag does not prove the directory entry stuck.
-    if (journal.filesSynced !== true) {
-        for (const relative of [...journal.files].reverse()) {
-            const parent = path.dirname(path.join(destinationRoot, relative));
-            if (!fs.existsSync(parent)) continue;
-            const target = resolveConfined(destinationRoot, destinationRoot, relative, "a rolled-back dependency");
-            await fs.promises.unlink(target).catch(error => { if (error.code !== "ENOENT") throw error; });
-        }
-        for (const relative of [...journal.directories].reverse()) {
-            const parent = path.dirname(path.join(destinationRoot, relative));
-            if (!fs.existsSync(parent)) continue;
-            const target = resolveConfined(destinationRoot, destinationRoot, relative, "a rolled-back directory");
-            await fs.promises.rmdir(target).catch(error => {
-                if (error.code !== "ENOENT" && error.code !== "ENOTEMPTY") throw error;
-            });
-        }
+    for (const entries of [journal.files, journal.directories]) {
+        for (const item of entries) assertJournalRelative(journal.version === 1 ? item : item.relative);
     }
+    if (journal.version === 2) await cleanCopy(destinationRoot, journal);
     await fs.promises.unlink(journalFile);
     // The names are gone from this process. A refused directory flush is not a power-loss checkpoint.
     await atomic.syncDirectory(destinationRoot);
@@ -134,16 +182,16 @@ async function rollbackDependencyJournal(destinationRoot) {
 }
 
 /** Flush bytes we created, then their directory entries, before the journal may be removed. */
-async function flushCreatedDependencies(destinationRoot, journal) {
-    for (const relative of journal.files) {
+async function flushCreatedDependencies(destinationRoot, created) {
+    for (const relative of created.files) {
         const target = resolveConfined(destinationRoot, destinationRoot, relative, "a destination dependency");
         await atomic.syncFile(target);
     }
     const directories = new Set([destinationRoot]);
-    for (const relative of journal.directories) {
+    for (const relative of created.directories) {
         directories.add(resolveConfined(destinationRoot, destinationRoot, relative, "a destination directory"));
     }
-    for (const relative of journal.files) {
+    for (const relative of created.files) {
         directories.add(path.dirname(resolveConfined(destinationRoot, destinationRoot, relative, "a destination dependency")));
     }
     const ordered = [...directories].sort((left, right) => right.length - left.length);
@@ -296,66 +344,68 @@ async function copyProjectDependencies(sourceProject, destinationProject, conten
         }
     }
     if (directories.length === 0 && planned.length === 0) return;
-    const journal = { version: 1, directories: [...directories], files: planned.map(item => item.relative) };
-    let journalPublished = false;
-    const persistJournal = async () => {
-        const file = journalPath(destinationRoot);
-        if (!journalPublished) {
-            // The first record publishes the journal name. Later records append into that file
-            // and flush those bytes, so a crash before a later directory flush cannot restore
-            // an older record once this append's file sync has returned.
-            await atomic.atomicWrite(file, encodeJournalLog(journal));
-            journalPublished = true;
-            return;
-        }
-        await atomic.appendFileSynced(file, encodeJournalRecord(journal));
+    const stage = await fs.promises.mkdtemp(path.join(destinationRoot, ".fogworks-copy-"));
+    const journal = {
+        version: 2, stage: path.basename(stage), stageId: identity(await inspect(stage)),
+        directories: [], files: planned.map(({ relative, data }) => ({ relative, digest: digest(data) }))
     };
+    const created = { files: [], directories: [] };
+    const journalFile = journalPath(destinationRoot);
+    let published = false;
     try {
-        await persistJournal();
-        for (const relative of [...directories]) {
-            const parentRelative = path.dirname(relative);
-            const parent = parentRelative === "."
-                ? destinationRoot
-                : resolveConfined(destinationRoot, destinationRoot, parentRelative, "a destination directory");
-            const next = resolveConfined(destinationRoot, parent, path.basename(relative), "a destination directory");
-            try { await fs.promises.mkdir(next); }
-            catch (error) {
-                if (error.code !== "EEXIST") throw error;
-                // A directory that already existed is not ours to remove if a later step fails.
-                journal.directories = journal.directories.filter(entry => entry !== relative);
-                await persistJournal();
-            }
-        }
-        for (const item of planned) {
-            const confined = resolveConfined(destinationRoot, destinationRoot, item.relative, "a destination dependency");
-            if (conflictsWithEntry(confined)) throw new Error("A dependency conflicts with the project filename.");
-            // Write the bytes actually validated, not a source that may have changed since discovery.
+        await atomic.atomicWrite(journalFile, encodeJournalLog(journal));
+        published = true;
+        for (const relative of directories) {
+            const next = resolveConfined(destinationRoot, destinationRoot, relative, "a destination directory");
             try {
-                await fs.promises.writeFile(confined, item.data, { flag: "wx" });
+                await fs.promises.mkdir(next);
+                journal.directories.push({ relative, identity: identity(await inspect(next)) });
+                created.directories.push(relative);
             } catch (error) {
                 if (error.code !== "EEXIST") throw error;
-                // Two logical spellings may name one destination file. Keep both placements for
-                // case-sensitive filesystems/junction aliases; let exclusive creation detect aliases.
-                // The existing file is not ours, so a later failure must not delete it.
-                journal.files = journal.files.filter(entry => entry !== item.relative);
-                await persistJournal();
+            }
+        }
+        // A crash before this checkpoint may leave empty directories. Never guess who made them.
+        if (created.directories.length) await atomic.appendFileSynced(journalFile, encodeJournalRecord(journal));
+        for (const [index, item] of planned.entries()) {
+            const staged = path.join(stage, String(index));
+            await fs.promises.writeFile(staged, item.data, { flag: "wx" });
+            const confined = resolveConfined(destinationRoot, destinationRoot, item.relative, "a destination dependency");
+            if (conflictsWithEntry(confined)) throw new Error("A dependency conflicts with the project filename.");
+            try {
+                try {
+                    await fs.promises.link(staged, confined);
+                } catch (error) {
+                    // Removable volumes and mount boundaries may not support links. Keep any
+                    // unprovable copies on rollback and check them as existing assets on retry.
+                    if (!["EXDEV", "EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EINVAL"].includes(error.code)) throw error;
+                    await fs.promises.copyFile(staged, confined, fs.constants.COPYFILE_EXCL);
+                }
+                created.files.push(item.relative);
+            } catch (error) {
+                if (error.code !== "EEXIST") throw error;
+                // Another writer or a case alias won exclusive creation.
                 const existing = resolveConfined(destinationRoot, destinationRoot, item.relative, "a destination dependency");
                 if (!(await fs.promises.readFile(existing)).equals(item.data)) {
                     throw new Error(`Dependency conflict: ${item.relative}. Choose an empty project folder.`);
                 }
             }
         }
-        await flushCreatedDependencies(destinationRoot, journal);
+        await flushCreatedDependencies(destinationRoot, created);
         // Append filesSynced only after those file syncs returned. Rollback of a record that
         // still says filesSynced must not delete the copies. The append is file-flushed before
         // the name is removed. A crash before that file sync returns can still show the previous
         // record. A later directory flush is not what publishes these bytes.
         journal.filesSynced = true;
-        await persistJournal();
-        await fs.promises.unlink(journalPath(destinationRoot));
+        await atomic.appendFileSynced(journalFile, encodeJournalRecord(journal));
+        await cleanCopy(destinationRoot, journal);
+        await fs.promises.unlink(journalFile);
         await atomic.syncDirectory(destinationRoot);
     } catch (error) {
-        try { await rollbackDependencyJournal(destinationRoot); }
+        try {
+            if (published) await rollbackDependencyJournal(destinationRoot);
+            else await removeEmptyDirectory(stage);
+        }
         catch (rollbackError) {
             error.message += ` Rollback failed: ${rollbackError.message}`;
         }

@@ -64,17 +64,18 @@ function createWindow() {
         show: false
     });
 
-    mainWindow.loadFile(path.join(__dirname, "..", "app", "index.html")).catch((err) => {
-        if (STARTUP_SMOKE || HISTORICAL_MIGRATION_SMOKE) {
+    const loaded = mainWindow.loadFile(path.join(__dirname, "..", "app", "index.html")).then(() => true, (err) => {
+        if (smokeIsolation) {
             console.error(`${HISTORICAL_MIGRATION_SMOKE ? "VDE_HISTORICAL_MIGRATION_FAILED" : "VDE_STARTUP_SMOKE_FAILED"}: ${err.message}`);
             app.exit(1);
-            return;
+            return false;
         }
         dialog.showErrorBox("Load Error", `Failed to load the application UI: ${err.message}`);
+        return false;
     });
 
     mainWindow.webContents.on("did-fail-load", (_e, errorCode, errorDescription) => {
-        if (STARTUP_SMOKE || HISTORICAL_MIGRATION_SMOKE) {
+        if (smokeIsolation) {
             console.error(`${HISTORICAL_MIGRATION_SMOKE ? "VDE_HISTORICAL_MIGRATION_FAILED" : "VDE_STARTUP_SMOKE_FAILED"}: ${errorCode} ${errorDescription}`);
             app.exit(1);
             return;
@@ -86,7 +87,9 @@ function createWindow() {
         );
     });
 
-    mainWindow.once("ready-to-show", () => {
+    mainWindow.once("ready-to-show", async () => {
+        // First paint can precede loadFile completion. Exiting then cancels the navigation.
+        if (smokeIsolation && !(await loaded)) return;
         if (STARTUP_SMOKE) {
             console.log("VDE_STARTUP_SMOKE_READY");
             app.exit(0);

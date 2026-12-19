@@ -44,7 +44,11 @@ async function until(win, expression) {
         if (await win.webContents.executeJavaScript(expression)) return;
         await new Promise(resolve => setTimeout(resolve, 80));
     }
-    const diagnostic = await win.webContents.executeJavaScript('document.getElementById("status")?.textContent');
+    const diagnostic = await win.webContents.executeJavaScript(`JSON.stringify({
+        status: document.getElementById("status")?.textContent,
+        audio: document.getElementById("audio")?.textContent,
+        visibility: document.visibilityState
+    })`);
     throw new Error(`Acceptance condition timed out: ${expression}; ${diagnostic}`);
 }
 app.whenReady().then(async () => {
@@ -83,9 +87,17 @@ app.whenReady().then(async () => {
     }
     const win = await createGameWindow(path.join(output, "app/game.html"), { show: false });
     win.webContents.setBackgroundThrottling(false);
+    if (process.platform === "linux") win.showInactive();
     await until(win, 'document.getElementById("scene").dataset.presented === "true" && document.getElementById("text").dataset.presented === "true"');
-    await win.webContents.executeJavaScript('document.getElementById("pause").click()');
+    // The first frame establishes the clock. Keep the simulation running until the
+    // start rule has fired, with a user gesture to unlock the audio context.
+    await win.webContents.executeJavaScript(`{
+        const pause = document.getElementById("pause");
+        pause.click();
+        if (pause.textContent === "Resume") pause.click();
+    }`, true);
     await until(win, 'Number(document.getElementById("audio").dataset.played || "0") >= 1');
+    await win.webContents.executeJavaScript('document.getElementById("pause").click()');
     const report = await win.webContents.executeJavaScript(`({
         authority: typeof window.electronAPI === "undefined" && typeof require === "undefined",
         fonts: document.getElementById("fonts").dataset.loaded,

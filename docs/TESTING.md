@@ -5,12 +5,12 @@ rollback are covered in Jest. `smoke:crash-relaunch` kills the built Electron ed
 recovery checkpoint and relaunches it twice, once to restore and once to discard, without rewriting
 the project file. `test:recovery` kills the isolated writer at editing, partial-write, file-flush,
 pre-rename, post-rename and post-directory-fsync checkpoints, then checks that the next replacement
-removes a temporary file left by a killed partial write. It also kills a dependency copy on a torn
-payload, before and after the filesSynced journal's directory flush, and after that journal name
-is removed. A torn copy is rolled back. A filesSynced journal keeps the copied bytes, including
-when the test plants that record after the name was removed. The post-rename kill still sees the
-new bytes and is not a power-loss proof, because the directory entry was not flushed. Planting the
-journal is not a power-loss proof either. Power-loss durability is not claimed. `npm run test:progress-crash` is the separate gameplay-slot check:
+removes a temporary file left by a killed partial write. For Save As, the test stops a writer before the first
+asset write, during staging and after a hard link is created. Retrying must preserve a restored
+file or a same-size in-place edit, report conflicting bytes and remove verified, unchanged copies.
+A flushed `filesSynced` record keeps the destination copies even when the test restores that record
+after journal removal. These tests cover process exits. Power loss can still drop unsynced directory
+entries. `npm run test:progress-crash` is the separate gameplay-slot check:
 it kills that writer at partial-write, flush, pre-rename, post-rename and directory-fsync, then
 parses the last committed progress record in a fresh process. It is not an Electron renderer crash.
 See [Production workflows](PRODUCTION-WORK.md).
@@ -103,7 +103,7 @@ For actual installation, synthetic-version upgrade, historical 0.0.4 project mig
 
 `npm run test:package` runs Node's test runner against real temporary ASAR fixtures, smoke-profile isolation, installer-lifecycle staging and hardware-renderer classification. CI runs it before packaging. `npm run check:package` verifies the existing `release/win-unpacked/resources/app.asar` (or an explicit archive path after `--`): required bundles must match the current build, package name/version/main must match, publisher metadata and signing configuration must be absent, and application entries must match the release allowlist. Runtime dependencies under `node_modules` are allowed; this is not a dependency-license audit. `smoke:package` runs this gate before launching the packaged app.
 
-Startup and Open–Edit–Save smokes set unique temporary `userData` and `sessionData` paths before Electron is ready, so recovery and Chromium storage are separate from normal authoring. Profiles are retained under `%TEMP%/fogworks-smoke-profile-*` for diagnostics; the D: launcher puts them on D:. This follows [Electron's path override contract](https://www.electronjs.org/docs/latest/api/app#appsetpathname-path). These smokes do not install or uninstall the NSIS package.
+Smoke runs wait for both first paint and the completed page load before reporting startup or sending a project to the renderer. Startup and Open–Edit–Save smokes set unique temporary `userData` and `sessionData` paths before Electron is ready, so recovery and Chromium storage are separate from normal authoring. Profiles are retained under `%TEMP%/fogworks-smoke-profile-*` for diagnostics; the D: launcher puts them on D:. This follows [Electron's path override contract](https://www.electronjs.org/docs/latest/api/app#appsetpathname-path). These smokes do not install or uninstall the NSIS package.
 
 ```bash
 npm test                                   # jest (ts-jest); prints the exact current test count
@@ -113,7 +113,8 @@ npx tsc --noEmit                           # typecheck the app
 npx tsc --noEmit -p tsconfig.test.json     # typecheck the tests too
 npm run lint                               # module-header rule (no ESLint dependency)
 npm run smoke:file-workflow                # real Electron Open → Action edit → Save
-npm run check                              # typecheck + lint + test + build (the gate)
+npm run check                              # typecheck + lint + test + build
+npm run ci                                 # also checks docs, mutation targets, recovery and Electron workflows
 
 # Fire a native menu command in the running app (needs the main-process inspector):
 npx electron --inspect=9229 dist/electron/main.js --remote-debugging-port=9222
@@ -735,7 +736,9 @@ Each doc that describes specific code declares it in the doc itself:
 
 `scripts/check-doc-drift.js` flags a doc when any declared source has been **committed
 to since the doc was last committed to**. Clearing the flag means committing the doc —
-which is the re-read it exists to force.
+which is the re-read it exists to force. CI checks out full history with `fetch-depth: 0`.
+A shallow checkout can give the source and its documentation the same apparent commit,
+hiding a missed review.
 
 It cannot tell you prose is wrong; nothing can. It targets the failure that actually
 occurred: editing one section and never re-reading the rest, so drift accumulated where

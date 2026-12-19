@@ -24,6 +24,14 @@ async function until(win,expression,budget=10000){
 }
 const heroX='document.getElementById("scene").__vde3DLastFrame?.frame.draws.find(d=>d.nodeId==="triangle")?.model[12]';
 const resume='if(document.getElementById("pause").textContent==="Resume")document.getElementById("pause").click();';
+async function openPlayer(html){
+    const win=await createGameWindow(html,{show:false});
+    win.setSize(420,320);
+    win.webContents.setBackgroundThrottling(false);
+    // Hidden Linux surfaces can stop receiving animation frames even with throttling off.
+    if(process.platform==="linux")win.showInactive();
+    return win;
+}
 async function holdAgainstWall(win){
     await win.webContents.executeJavaScript(`${resume}window.dispatchEvent(new KeyboardEvent("keydown",{code:"KeyD"}));`);
     await until(win,`${heroX}>=1.7`);
@@ -64,7 +72,7 @@ app.whenReady().then(async()=>{
     const output=await packageGame(project,path.join(temp,"export"));
     fs.renameSync(source,path.join(temp,"source-unavailable"));
     const html=path.join(output,"app/game.html");
-    let win=await createGameWindow(html,{show:false});win.setSize(420,320);win.webContents.setBackgroundThrottling(false);
+    let win=await openPlayer(html);
     await until(win,'document.getElementById("scene").dataset.presented==="true"');
     console.log("Exported blockout: first frame presented");
     const geometry=await win.webContents.executeJavaScript('document.getElementById("scene").__vde3DLastFrame.frame.draws.map(d=>[d.nodeId,d.primitive.indices.length/3])');
@@ -78,7 +86,7 @@ app.whenReady().then(async()=>{
     await until(win,'document.getElementById("progress-note").textContent.includes("Progress saved")');
     const saved=await win.webContents.executeJavaScript('window.playerProgress.read().then(JSON.parse)');
     if(Math.abs(saved.position.x-stoppedX)>1e-9||JSON.stringify(saved).includes('"vertices"'))throw Error("Blockout progress lost position or persisted derived hulls");
-    win.destroy();win=await createGameWindow(html,{show:false});win.setSize(420,320);win.webContents.setBackgroundThrottling(false);
+    win.destroy();win=await openPlayer(html);
     console.log("Exported blockout: reopened player");
     await until(win,'document.getElementById("scene").dataset.presented==="true"');
     await win.webContents.executeJavaScript('document.getElementById("load-progress").click()');

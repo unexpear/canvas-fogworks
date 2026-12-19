@@ -38,14 +38,23 @@ async function dependencyCheckpoint(mode, dir) {
         fs.writeFileSync(path.join(source, "color.png"), "owned texture");
         fs.writeFileSync(path.join(dest, "notes.txt"), "keep");
         const atomic = require("../src/electron/atomicWrite");
-        if (mode === "dep-partial") {
+        if (mode === "dep-partial" || mode === "dep-before-write") {
             const writeFile = fs.promises.writeFile.bind(fs.promises);
             fs.promises.writeFile = async (file, data, options) => {
-                if (path.basename(String(file)) === "color.png") {
-                    await writeFile(file, Buffer.from("PARTIAL"), options);
-                    await pause();
+                if (path.basename(path.dirname(String(file))).startsWith(".fogworks-copy-")) {
+                    if (mode === "dep-before-write") await pause();
+                    if (String(data) === "owned texture") {
+                        await writeFile(file, Buffer.from("PARTIAL"), options);
+                        await pause();
+                    }
                 }
                 return writeFile(file, data, options);
+            };
+        } else if (mode === "dep-after-link") {
+            const link = fs.promises.link.bind(fs.promises);
+            fs.promises.link = async (staged, target) => {
+                await link(staged, target);
+                if (path.basename(target) === "color.png") await pause();
             };
         } else if (mode === "dep-commit-before-dirsync") {
             const realAppend = atomic.appendFileSynced.bind(atomic);
@@ -65,14 +74,16 @@ async function dependencyCheckpoint(mode, dir) {
             };
             atomic.syncDirectory = async (directory, io) => {
                 const result = await realSync(directory, io);
-                if (armed) await pause();
+                if (armed && directory === dest && !fs.existsSync(path.join(dest, DEPENDENCY_JOURNAL_NAME))) await pause();
                 return result;
             };
         } else if (mode === "dep-unlinked") {
             const unlink = fs.promises.unlink.bind(fs.promises);
             fs.promises.unlink = async (file, ...args) => {
+                const isJournal = path.basename(String(file)) === DEPENDENCY_JOURNAL_NAME;
+                if (isJournal) fs.copyFileSync(file, path.join(dir, "journal-before-unlink"));
                 const result = await unlink(file, ...args);
-                if (path.basename(String(file)) === DEPENDENCY_JOURNAL_NAME) await pause();
+                if (isJournal) await pause();
                 return result;
             };
         }
@@ -181,6 +192,47 @@ if (process.argv[2] === "--child") {
             }
         });
     }
+    function retryCopy(dir) {
+        return spawnSync(process.execPath, [__filename, "--child", "dep-repair", dir],
+            { encoding: "utf8", timeout: 10000, windowsHide: true });
+    }
+    for (const phase of ["dep-before-write", "dep-after-link"]) {
+        test(`forced process exit: ${phase} preserves a restored or edited asset on retry`, { timeout: 20000 }, async () => {
+            const dir = await killAt(phase);
+            try {
+                const dest = path.join(dir, "destination");
+                const journal = path.join(dest, DEPENDENCY_JOURNAL_NAME);
+                const parsed = readDependencyJournal(fs.readFileSync(journal));
+                const stage = path.join(dest, parsed.stage);
+                const texture = path.join(dest, "color.png");
+                assert.notEqual(parsed.filesSynced, true);
+                assert.ok(fs.existsSync(stage));
+                assert.ok(parsed.files.some(file => file.relative === "color.png"));
+                const beforeWrite = phase === "dep-before-write";
+                const userBytes = beforeWrite ? "restored texture" : "edited pixels";
+                if (beforeWrite) {
+                    assert.deepEqual(fs.readdirSync(stage), []);
+                    fs.writeFileSync(texture, userBytes, { flag: "wx" });
+                } else {
+                    assert.equal(fs.readFileSync(texture, "utf8"), "owned texture");
+                    assert.equal(fs.readFileSync(path.join(dest, "models", "shape.bin"), "utf8"), "owned mesh");
+                    // A same-size edit through the existing link changes the staged bytes too.
+                    fs.writeFileSync(texture, userBytes, { flag: "r+" });
+                }
+                const retry = retryCopy(dir);
+                assert.equal(retry.status, 1, retry.stderr);
+                assert.match(retry.stderr, /Dependency conflict: color\.png/);
+                assert.equal(fs.readFileSync(texture, "utf8"), userBytes);
+                assert.equal(fs.readFileSync(path.join(dest, "notes.txt"), "utf8"), "keep");
+                assert.equal(fs.existsSync(path.join(dest, "models", "shape.bin")), false);
+                assert.equal(fs.existsSync(path.join(dest, "models", "shape.gltf")), false);
+                assert.equal(fs.existsSync(stage), false);
+                assert.equal(fs.existsSync(journal), false);
+            } finally {
+                fs.rmSync(dir, { recursive: true, force: true });
+            }
+        });
+    }
     for (const phase of ["dep-partial", "dep-commit-before-dirsync", "dep-commit-dirsynced", "dep-unlinked"]) {
         test(`forced process exit: ${phase}`, { timeout: 20000 }, async () => {
             const dir = await killAt(phase);
@@ -190,17 +242,18 @@ if (process.argv[2] === "--child") {
                 if (phase === "dep-partial") {
                     const parsed = readDependencyJournal(fs.readFileSync(journal));
                     assert.notEqual(parsed.filesSynced, true);
-                    assert.equal(fs.readFileSync(path.join(dest, "color.png"), "utf8"), "PARTIAL");
+                    const index = parsed.files.findIndex(file => file.relative === "color.png");
+                    assert.ok(index >= 0);
+                    assert.equal(fs.readFileSync(path.join(dest, parsed.stage, String(index)), "utf8"), "PARTIAL");
+                    assert.equal(fs.existsSync(path.join(dest, "color.png")), false);
                 } else if (phase === "dep-unlinked" || phase === "dep-commit-dirsynced") {
                     assert.equal(fs.existsSync(journal), false);
                     assert.equal(fs.readFileSync(path.join(dest, "color.png"), "utf8"), "owned texture");
                     if (phase === "dep-unlinked") {
                         // The name is gone in this process. Putting the flushed record back simulates a
                         // directory entry that returned; it does not unplug the disk.
-                        fs.writeFileSync(journal, JSON.stringify({
-                            version: 1, directories: ["models"],
-                            files: ["models/shape.gltf", "models/shape.bin", "color.png"], filesSynced: true
-                        }));
+                        fs.copyFileSync(path.join(dir, "journal-before-unlink"), journal);
+                        assert.equal(readDependencyJournal(fs.readFileSync(journal)).filesSynced, true);
                     }
                 } else {
                     const parsed = readDependencyJournal(fs.readFileSync(journal));
@@ -209,13 +262,14 @@ if (process.argv[2] === "--child") {
                     assert.equal(fs.readFileSync(path.join(dest, "models", "shape.bin"), "utf8"), "owned mesh");
                 }
                 assert.equal(fs.readFileSync(path.join(dest, "notes.txt"), "utf8"), "keep");
-                const repaired = spawnSync(process.execPath, [__filename, "--child", "dep-repair", dir], { encoding: "utf8", timeout: 10000, windowsHide: true });
+                const repaired = retryCopy(dir);
                 assert.equal(repaired.status, 0, repaired.stderr);
                 assert.equal(fs.readFileSync(path.join(dest, "notes.txt"), "utf8"), "keep");
                 assert.equal(fs.readFileSync(path.join(dest, "color.png"), "utf8"), "owned texture");
                 assert.equal(fs.readFileSync(path.join(dest, "models", "shape.bin"), "utf8"), "owned mesh");
                 assert.equal(fs.readFileSync(path.join(dest, "models", "shape.gltf"), "utf8").includes('"shape.bin"'), true);
                 assert.equal(fs.existsSync(journal), false);
+                assert.equal(fs.readdirSync(dest).some(name => name.startsWith(".fogworks-copy-")), false);
             } finally {
                 fs.rmSync(dir, { recursive: true, force: true });
             }

@@ -319,7 +319,7 @@ Full comparison includes much more than collision detection; see [Epic physics](
 
 ### ENG-07 — Player saves and project resilience
 
-**State:** editor recovery restores in the browser, relaunches after a killed desktop session, and rolls back a failed dependency copy. Atomic replacement now fsyncs the parent directory when the platform allows it, a stale temporary file from an unclean shutdown is removed on the next replacement, and a dependency journal is marked filesSynced only after payload file flushes return. A filesSynced journal is not used to delete those copies. Power-loss durability and player-save crash acceptance remain separate.
+**State:** editor recovery restores in the browser, relaunches after a killed desktop session, and rolls back verified, unchanged dependencies after a failed copy. Restored assets, edits and files without ownership evidence survive retries. Conflicting bytes require a different destination or manual resolution. Atomic replacement now fsyncs the parent directory when the platform allows it, a stale temporary file from an unclean shutdown is removed on the next replacement, and a dependency journal is marked filesSynced only after payload file flushes return. A filesSynced journal is not used to delete those copies. Power-loss durability and player-save crash acceptance remain separate.
 **Phases:** F2/F3 and continuous hardening. **Role:** storage/runtime engineering.
 
 - **First slice:** versioned player-save model, settings and profiles in user-writable storage

@@ -163,7 +163,9 @@ bounded voice path, not streaming music or mixer buses.
 sound cue, deletes the source project and font directory, and launches the HTML under an isolated
 profile. It checks WebGL presentation, registration of the packaged face, overlay text drawn with
 that face, playback of the embedded cue, absent Node/editor authority, and a provenance record that
-matches the HTML and contains no host path. It is included in `ci`. The harness asks Electron for SwiftShader so a blocklisted host GPU
+matches the HTML and contains no host path. The test uses the pause control to unlock audio and
+lets the first simulation step deliver the start cue. On Linux it shows the player without taking
+focus so the compositor continues sending frames. It is included in `ci`. The harness asks Electron for SwiftShader so a blocklisted host GPU
 still has a context; that is clean-profile acceptance of the unpacked player, not hardware-GPU
 certification or a signed Windows image on a separate computer.
 
@@ -198,4 +200,4 @@ Implementation was checked against [Electron security](https://www.electronjs.or
 [request interception](https://www.electronjs.org/docs/latest/api/web-request),
 [Node bounded file reads](https://nodejs.org/api/fs.html#filehandlereadbuffer-offset-length-position),
 [browser SHA-256](https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/digest) and the installed
-electron-builder 26.15.3 API/types. The existing editor installer and historical assets were not removed.
+electron-builder 26.15.3 API/types at the time. The current build uses Electron 43.10.1 and electron-builder 26.18.1. The clean Windows player test still requires a separate run.
