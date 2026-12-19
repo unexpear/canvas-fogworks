@@ -1,0 +1,12 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Canvas Fogworks
+GenericName=Graphics and Game Editor
+Comment=Design pixel art, animate scenes and build games
+Exec=canvas-fogworks --class=canvas-fogworks
+Icon=com.canvasfogworks.app
+Terminal=false
+StartupWMClass=canvas-fogworks
+Categories=Graphics;Development;
+Keywords=Pixel;Art;Animation;Game;Editor;3D;

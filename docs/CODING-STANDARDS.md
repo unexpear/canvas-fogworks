@@ -82,7 +82,7 @@ persisted field_** — and only then — also bump `SCHEMA_VERSION` and add the 
 build read a document written by this one differently?* Never bump
 `SCHEMA_VERSION` for a non-schema change: it is the load gate, and a bump without a
 migration makes every saved document unreadable. The app version (`CURRENT_VERSION`,
-injected from `package.json`) is display-only and moves independently.
+read from `package.json`) moves independently. Release tags set it in the build checkout.
 
 ## Review checklist
 

@@ -168,7 +168,7 @@ a change to a frozen contract ships in the *same* change as the doc update **and
 test. Only a change to the **persisted document shape _or the interpretation of a
 persisted field_** additionally bumps `SCHEMA_VERSION` (plus a `migrateIfNeeded`
 step) — never bump it for anything else, and note that the app version moves
-independently. This is the primary defense against architectural drift as the
+independently through [version tags](docs/RELEASING.md). This is the primary defense against architectural drift as the
 engine grows.
 
 ---

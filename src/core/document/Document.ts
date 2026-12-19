@@ -3,6 +3,7 @@
  * @description The canonical, authoritative document container. This structure represents the user's intent and must be immutable from a service perspective.
  */
 
+import { version } from "../../../package.json";
 import { Node } from "./Node";
 import { Clip } from "./Clips";
 import { VariableStore, ThemeMode } from "./Variables";
@@ -11,15 +12,8 @@ import { VariableStore, ThemeMode } from "./Variables";
 // re-exports the store type so existing `import { VariableStore } from "./Document"` holds.
 export { VariableStore, ThemeMode };
 
-/**
- * The build injects the version from package.json via esbuild `define`
- * (see scripts/build.js). Outside the bundle (tests, ts-jest) the define is
- * absent, so we fall back to a literal that a test keeps in sync with
- * package.json. `typeof` guards the undeclared global without a ReferenceError.
- */
-declare const __APP_VERSION__: string | undefined;
-export const CURRENT_VERSION: string =
-    typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "0.0.5";
+/** Display version shared by the editor, exports and tests. Release builds stamp the runner's package.json. */
+export const CURRENT_VERSION: string = version;
 
 /**
  * The on-disk document schema version. DELIBERATELY DECOUPLED from the app

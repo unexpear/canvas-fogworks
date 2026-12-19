@@ -1,6 +1,7 @@
 # Canvas Fogworks — full engine development plan
 
 <!-- describes: src/core/document, src/core/runtime, src/core/export, src/core/script, src/runtime, src/renderer, src/app/RuntimeAudio.ts, package.json -->
+<!-- Reviewed 2026-12-19. Tag builds package the editor for Windows and Linux. Signing, clean-machine game acceptance and hardware verification remain separate. -->
 <!-- re-read 2026-10-04: the inspector authors the save-migration list. Package signature verification fail-closes without a certificate, publisher and matching trust anchor. World-partition cells can stream declared buffer/image/HDR payloads around a caller focus. The packaged player does not drive that focus. No clean-machine EXE, release certificate or publisher is recorded. Full prefabs remain open. F1 stays open. -->
 <!-- re-read 2026-10-02: player progress can adopt an explicitly listed previous content hash.
      package.json records test:progress-crash. Prefabs and the editor migration control remain open.

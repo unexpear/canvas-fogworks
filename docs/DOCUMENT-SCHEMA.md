@@ -1276,7 +1276,7 @@ There are **two independent version identifiers**. Confusing them is a data-loss
 | Constant | Meaning | Changes when | Used for |
 |----------|---------|--------------|----------|
 | `SCHEMA_VERSION` | on-disk document schema (read the current value and migration chain from `Document.ts` / `Serializer.ts`; do not duplicate the number here) | **only** when the persisted shape **or interpretation** changes | `document.version`, the migration gate |
-| `CURRENT_VERSION` | app/release version (injected from `package.json` via esbuild `define`; literal fallback in tests) | every release | display only (status bar, About) |
+| `CURRENT_VERSION` | app/release version (read from `package.json` by both builds and tests) | every release | display only (status bar, About) |
 
 They are deliberately decoupled: **shipping a new build must never orphan saved
 documents.** A drift test pins `CURRENT_VERSION` to `package.json`, and another

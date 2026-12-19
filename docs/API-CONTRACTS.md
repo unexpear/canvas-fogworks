@@ -1,6 +1,7 @@
 # API Contracts
 
 <!-- describes: src/core/actions, src/core/document, src/core/geometry, src/editor, src/renderer, src/electron/preload.js, scripts/build.js -->
+<!-- Reviewed 2026-12-19. CURRENT_VERSION reads the package version in every build. The public type and schema are unchanged. -->
 <!-- re-read 2026-10-04: schema 90 adds optional document saveMigrations and SetSaveMigrationsAction. Existing signatures are unchanged. -->
 <!-- re-read 2026-08-14 after the runtime's first slice: accurate, and it gained a surface —
      `core/runtime/World`, below. Nothing existing changed shape; the runtime stamps a document the

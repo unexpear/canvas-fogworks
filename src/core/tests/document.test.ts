@@ -295,9 +295,6 @@ describe("Document creation", () => {
     });
 
     test("CURRENT_VERSION matches package.json version", () => {
-        // The build injects package.json's version via esbuild define; the
-        // fallback literal used in tests must stay in sync so what ships and
-        // what is tested never diverge. This is the DISPLAY version only.
         const pkg = require("../../../package.json");
         expect(CURRENT_VERSION).toBe(pkg.version);
     });

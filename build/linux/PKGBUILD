@@ -1,0 +1,16 @@
+pkgname=canvas-fogworks
+pkgver=${FOGWORKS_PKGVER:?Use build/linux/arch.sh to supply the release version}
+pkgrel=1
+pkgdesc='Visual and pixel design, 2D game authoring and a 3D engine in one document-based studio'
+arch=('x86_64')
+url='https://github.com/unexpear/canvas-fogworks'
+license=('LicenseRef-Unspecified')
+depends=(alsa-lib at-spi2-core cairo dbus expat glib2 glibc gtk3 hicolor-icon-theme libcups libgcc
+         libx11 libxcb libxcomposite libxdamage libxext libxfixes libxkbcommon libxrandr mesa
+         nspr nss pango systemd-libs xdg-utils)
+optdepends=('libpulse: PulseAudio playback on compatible audio servers')
+options=(!strip !debug !lto)
+
+package() {
+    cp -R /payload/opt /payload/usr "$pkgdir/"
+}

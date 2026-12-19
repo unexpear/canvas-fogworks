@@ -5,6 +5,7 @@
 import { promises as fs, realpathSync } from "fs";
 import * as path from "path";
 import { createHash } from "crypto";
+import { CURRENT_VERSION } from "../core/document/Document";
 import { deserializeDocument } from "../core/document/Serializer";
 import { parseGlb } from "../core/import/Gltf";
 import { fontFileError, parseFontFile } from "../core/import/FontFile";
@@ -277,7 +278,7 @@ export function externalizePackageStreams(serialized: string): { serialized: str
 
 /** Unsigned release identity. The manifest hash detects accidental damage, not a substituted publisher. */
 export function gameProvenance(serialized: string, identity: ProvenanceIdentity): GameProvenance {
-    if (!/^\d+\.\d+\.\d+$/.test(identity.appVersion)) throw new Error("Invalid provenance app version.");
+    if (!/^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.(?:0|[1-9]\d*))?$/.test(identity.appVersion)) throw new Error("Invalid provenance app version.");
     if (identity.sourceRevision !== null && !/^[0-9a-f]{7,64}$/.test(identity.sourceRevision)) throw new Error("Invalid provenance revision.");
     const manifest = JSON.parse(serialized) as { files: PackagePayloadFile[]; fonts?: PackageFont[] };
     const streamed = manifest.files.some(file => "sha256" in file);
@@ -311,7 +312,7 @@ export function attachWorldPartition(serialized: string, partition: unknown): st
 
 /** Player HTML. Inline payloads are embedded. Streamed buffer, image and HDR bytes stay in sibling chunk files for the desktop host. The digest detects accidental manifest damage, not a signature. */
 export function game3DHtml(serialized: string, bundle: Buffer, provenance?: GameProvenance): string {
-    const identity = provenance ?? gameProvenance(serialized, { appVersion: "0.0.5", sourceRevision: null });
+    const identity = provenance ?? gameProvenance(serialized, { appVersion: CURRENT_VERSION, sourceRevision: null });
     if (identity.manifestSha256 !== createHash("sha256").update(serialized).digest("hex")) throw new Error("Provenance does not match this package.");
     if (identity.authenticity !== "unsigned" || identity.publisher !== null || identity.signature !== null || identity.certificate !== null) {
         throw new Error("This export has no publisher or signature.");

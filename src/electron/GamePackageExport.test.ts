@@ -132,6 +132,10 @@ test("custom fonts are packaged from a directory or payload and provenance omits
     expect(reader.fonts[0].family).toBe("Owned Face");
     expect(reader.warnings.map(warning => warning.code)).toEqual([]);
     const provenance = gameProvenance(serialized, { appVersion: "0.0.5", sourceRevision: null });
+    for (const appVersion of ["1.0.0-alpha.1", "1.0.0-beta.2", "1.0.0-rc.3"]) {
+        expect(gameProvenance(serialized, { appVersion, sourceRevision: null }).appVersion).toBe(appVersion);
+    }
+    expect(() => gameProvenance(serialized, { appVersion: "1.0.0-rc.x", sourceRevision: null })).toThrow(/app version/);
     expect(provenance.authenticity).toBe("unsigned");
     expect(provenance.publisher).toBeNull();
     expect(provenance.signature).toBeNull();

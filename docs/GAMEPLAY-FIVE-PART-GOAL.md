@@ -1,6 +1,7 @@
 # Gameplay foundations and 3D level authoring — delivery goal
 
 <!-- describes: src/core/document, src/core/runtime, src/core/actions, src/runtime, src/player, src/player3d, src/app/BehaviorGraphPanel.tsx, scripts/smoke-player.js -->
+<!-- Reviewed 2026-12-19. Version tags set the display version. Gameplay data and the document schema are unchanged. -->
 <!-- Reviewed 2026-12-19. The desktop host now loads the same URL it checks for progress and stream requests. Gameplay commands and the five delivery goals are unchanged. -->
 <!-- re-read 2026-10-04: the inspector authors the migration list and loading still does not write the new slot. World-partition cell streaming lives beside the package reader. It does not change gameplay command semantics, prefabs or the five-part goal. Prefabs remain open. -->
 <!-- re-read 2026-10-02: explicit save-build maps and progress-writer kill/relaunch checks are in.

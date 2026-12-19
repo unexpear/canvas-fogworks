@@ -12,7 +12,6 @@ const esbuild = require("esbuild");
 const fs = require("fs");
 const path = require("path");
 const { spawn } = require("child_process");
-const pkg = require("../package.json");
 
 const watch = process.argv.includes("--watch");
 const launchElectron = process.argv.includes("--electron");
@@ -48,10 +47,7 @@ async function build() {
         target: "es2020",
         jsx: "automatic",
         define: {
-            "process.env.NODE_ENV": '"production"',
-            // Single source of truth for the version: injected from package.json
-            // so the app never carries a hardcoded copy that can drift.
-            "__APP_VERSION__": JSON.stringify(pkg.version)
+            "process.env.NODE_ENV": '"production"'
         },
         minify: true,
         sourcemap: false

@@ -1,0 +1,5 @@
+#!/bin/sh
+set -e
+if [ "$1" = configure ] && aa-enabled --quiet && ! ischroot && [ ! -L /etc/apparmor.d/disable/canvas-fogworks ]; then
+    apparmor_parser --replace --skip-cache /etc/apparmor.d/canvas-fogworks
+fi

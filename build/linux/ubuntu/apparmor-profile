@@ -1,0 +1,8 @@
+abi <abi/4.0>,
+include <tunables/global>
+
+# Chromium uses user namespaces to sandbox renderer processes on Ubuntu 24.04+.
+profile canvas-fogworks /opt/canvas-fogworks/canvas-fogworks flags=(unconfined) {
+  userns,
+  include if exists <local/canvas-fogworks>
+}

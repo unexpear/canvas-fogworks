@@ -67,7 +67,7 @@ For clip browsing, preview and state-driven playback, see [Animation workflow](A
 
 - **Product direction:** dual-track — visual/pixel editing and game authoring are equal products over one shared engine; 3D extends that engine through the boundary in [3D-FOUNDATION.md](3D-FOUNDATION.md).
 - **Stack:** TypeScript (strict) · React 19 · Electron 43 · esbuild · Jest (ts-jest).
-- **Engine version:** `CURRENT_VERSION = "0.0.5"` (`src/core/document/Document.ts`).
+- **Engine version** comes from `package.json`. [Tagged releases](RELEASING.md) set this version in the build checkout.
 - Run `npm run check` for type checking, lint, tests and the build. Run `npm run doc-drift` separately
   after committing documentation updates. It compares the last commit for each document with
   the history of its declared sources.

@@ -34,7 +34,7 @@
     "examples:create": "node scripts/create-reference-projects.js",
     "smoke:package": "node scripts/build.js && npx electron-builder --win nsis --publish never -c.directories.output=release && npm run check:package && node scripts/smoke-startup.js --packaged \"release/win-unpacked/Canvas Fogworks.exe\" && node scripts/smoke-startup.js --project-open --packaged \"release/win-unpacked/Canvas Fogworks.exe\"",
     "check:package": "node scripts/check-package.js",
-    "test:package": "node --test scripts/check-package.test.js scripts/smoke-profile.test.js scripts/installer-lifecycle.test.js scripts/player-exe-evidence.test.js scripts/package-signature.test.js scripts/world-partition-claim.test.js",
+    "test:package": "node --test scripts/check-package.test.js scripts/smoke-profile.test.js scripts/installer-lifecycle.test.js scripts/player-exe-evidence.test.js scripts/package-signature.test.js scripts/world-partition-claim.test.js build/afterPack.test.cjs scripts/release.test.js",
     "validate:hardware-gpu": "electron scripts/validate-hardware-gpu.js",
     "build:installer-test-baseline": "electron-builder --win nsis --publish never --config.directories.output=release/installer-test-baseline --config.extraMetadata.version=0.0.4 --config.artifactName=TEST-ONLY-baseline-0.0.4.exe",
     "prepare:installer-sandbox": "node scripts/prepare-installer-sandbox.js",
@@ -63,6 +63,7 @@
     "esbuild": "^0.28.2",
     "jest": "^29.7.0",
     "jest-environment-jsdom": "^29.7.0",
+    "resedit": "1.7.2",
     "ts-jest": "^29.4.15",
     "typescript": "~5.4.0"
   },
@@ -83,11 +84,13 @@
     ],
     "win": {
       "target": "nsis",
-      "icon": "build/icon.svg"
+      "icon": "build/icon.svg",
+      "signExecutable": false
     },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true
-    }
+    },
+    "afterPack": "build/afterPack.cjs"
   }
 }
