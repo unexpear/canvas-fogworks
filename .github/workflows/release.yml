@@ -124,7 +124,7 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$COMMIT"
-          test "$(gh api "repos/$GH_REPO/commits/tags/$RELEASE_TAG" --jq .sha)" = "$COMMIT"
+          test "$(gh api "repos/$GH_REPO/commits/refs/tags/$RELEASE_TAG" --jq .sha)" = "$COMMIT"
           cd downloads
           cp ../manifest/SHA256SUMS .
           sha256sum --check --strict SHA256SUMS
@@ -138,5 +138,5 @@ jobs:
             --jq '.assets[] | select(.state == "uploaded") | (.digest | ltrimstr("sha256:")) + "  " + .name' \
             | sort > ../uploaded
           sha256sum "${files[@]}" | sort | diff -u ../uploaded -
-          test "$(gh api "repos/$GH_REPO/commits/tags/$RELEASE_TAG" --jq .sha)" = "$COMMIT"
+          test "$(gh api "repos/$GH_REPO/commits/refs/tags/$RELEASE_TAG" --jq .sha)" = "$COMMIT"
           gh release edit "$RELEASE_TAG" --draft=false
