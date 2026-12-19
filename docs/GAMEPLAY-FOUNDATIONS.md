@@ -100,8 +100,9 @@ Failed restore retains the prior state; Stop/Restart invalidate pending restores
 the 3D player paused for explicit Resume. Progress errors are visible in a separate status area.
 2D restore similarly validates a fresh world before replacing the active level and then resumes.
 
-Desktop players have a new, narrow preload with only `playerProgress.read()` and `.write(content)`.
-The main process verifies the owning main frame and game URL, and selects a hash-named save slot
+The desktop preload exposes `playerProgress.read()`, `playerProgress.write(content)` and
+`playerStreams.read(id)` for streams declared in the package. The main process checks the
+owning main frame and the exact URL used to load the game. It selects a hash-named save slot
 under the app's user-data `player-progress` directory. The renderer cannot choose a path, game ID
 or IPC channel. Writes use the existing flushed-temporary-file/atomic-rename helper, which also flushes the
 parent directory when the platform allows it. Failed writes do not deliberately truncate the

@@ -1,6 +1,6 @@
 # Standalone 3D export and Windows player
 
-<!-- describes: src/electron/GamePackageExport.ts, src/player3d, src/runtime/PackageProfile.ts, src/app/ElectronAPI.ts, scripts/package-game.js, scripts/playerExeEvidence.js, scripts/check-player-exe-evidence.js, scripts/packageSignature.js, scripts/check-package-signature.js, scripts/check-world-partition.js, scripts/smoke-player.js, scripts/smoke-player-acceptance.js, scripts/smoke-player-startup.js, package.json -->
+<!-- describes: src/electron/GamePackageExport.ts, src/player3d, src/runtime/PackageProfile.ts, src/app/ElectronAPI.ts, scripts/package-game.js, scripts/playerExeEvidence.js, scripts/check-player-exe-evidence.js, scripts/packageSignature.js, scripts/check-package-signature.js, scripts/check-world-partition.js, scripts/smoke-player.js, scripts/smoke-player-blockout.js, scripts/smoke-player-acceptance.js, scripts/smoke-player-startup.js, package.json -->
 <!-- re-read 2026-10-04: the editor can author save migrations on the document. Provenance stamps null publisher, signature and certificate. check:package-signature fail-closes when any of those are missing. --world-partition attaches a caller-supplied cell table after --stream. The packaged player does not page those cells from the camera. Package version 1 and the EXE evidence gate are unchanged. F1 stays open. -->
 <!-- re-read 2026-10-02: package.json records test:progress-crash. The desktop slot may read package-declared predecessor hashes.
      --stream writes buffer/image/HDR chunks beside the player. Models, fonts, embedded cues and
@@ -106,8 +106,9 @@ The host reuses `PlayerSession3D`, shared loaders, the fixed-step solver and Web
 It has no React/editor/Action dependency or editor preload. The desktop window enables sandboxing,
 context isolation and web security, with Node integration disabled. It denies permissions,
 downloads, new windows and navigation. Requests are limited to the game HTML and embedded data/blob
-resources; the HTML CSP also denies network connections. Its separate progress preload exposes
-only read/write of a bounded main-process-selected save slot, never arbitrary paths or editor IPC.
+resources. The HTML CSP also denies network connections. The desktop host loads the same file URL
+that it checks for requests and main-frame IPC. The preload allows reads and writes to the game's
+bounded save slot and reads of declared package streams by ID. The main process selects the paths.
 
 SHA-256 verification checks the embedded package bytes before starting the player. The expected
 digest is in the same HTML: it detects accidental damage, **not authenticity** against an attacker
@@ -117,6 +118,10 @@ the app version and an optional source revision. It is release provenance for in
 signature or a trusted-update mechanism. Anonymous unsigned distribution is unchanged.
 
 ## Verification and remaining gates
+
+`npm run smoke:player-blockout` exports into a path containing `~`, as found in short Windows
+profile names. The test opens the game, saves progress, reopens it and restores the saved position
+to exercise both file loading and progress access under that path.
 
 `npm run smoke:player` builds an owned two-level export, moves its source directory away, and
 loads the actual standalone desktop window. It checks WebGL presentation, keyboard-driven level

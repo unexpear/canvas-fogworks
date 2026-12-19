@@ -3,13 +3,15 @@ const {app}=require("electron");
 const fs=require("fs"),path=require("path"),os=require("os");
 const {packageGame}=require("./package-game");
 const {createGameWindow}=require("../src/player3d/desktopWindow");
-const root=path.resolve(__dirname,".."),temp=fs.mkdtempSync(path.join(os.tmpdir(),"fogworks-blockout-player-"));
+// Exercise Windows short-name URL encoding on every host, including progress IPC after relaunch.
+const tempPrefix="fogworks-blockout-player~1-";
+const root=path.resolve(__dirname,".."),temp=fs.mkdtempSync(path.join(os.tmpdir(),tempPrefix));
 app.setPath("userData",path.join(temp,"profile"));app.on("window-all-closed",()=>{});
 const timeout=setTimeout(()=>{console.error("Exported blockout smoke timed out");app.exit(1);},75000);
 app.on("quit",()=>{
     clearTimeout(timeout);
     // Only remove the exclusively created disposable smoke directory, never a project/output supplied by a user.
-    if(path.dirname(temp)===path.resolve(os.tmpdir())&&path.basename(temp).startsWith("fogworks-blockout-player-")){
+    if(path.dirname(temp)===path.resolve(os.tmpdir())&&path.basename(temp).startsWith(tempPrefix)){
         try{fs.rmSync(temp,{recursive:true,force:true});}catch{/* Chromium can briefly retain its disposable profile. */}
     }
 });

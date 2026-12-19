@@ -46,7 +46,9 @@ async function createGameWindow(html, { show = true, progressPreload = path.join
     win.webContents.on("will-navigate", event => event.preventDefault());
     win.webContents.on("will-frame-navigate", event => event.preventDefault());
     win.webContents.on("will-attach-webview", event => event.preventDefault());
-    try { await win.loadFile(html); return win; }
+    // loadFile can encode paths differently (e.g. a Windows short name with "~").
+    // Navigate to the exact URL checked by the request filter and the IPC handlers.
+    try { await win.loadURL(allowed); return win; }
     catch (error) { win.destroy(); throw error; }
 }
 module.exports = { createGameWindow };
