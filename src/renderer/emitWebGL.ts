@@ -110,7 +110,8 @@ import { Light, normalize } from "../core/document/Light";
 import { ellipseCommands, rectCommands, transformCommands } from "../core/geometry/ShapeToPath";
 import { PathCommand } from "../core/document/Node";
 import { FLATTEN_TOLERANCE, displayTolerance, localScaleOf } from "../core/geometry/ShapeHit";
-import { imageGeneration, resolveImage, resolveSurface, naturalSize } from "./ImageCache";
+import { resolveImage, resolveSurface, naturalSize } from "./ImageCache";
+import { BitmapTextures } from "./BitmapTextures";
 import { nineSliceRects } from "../core/geometry/NineSlice";
 import { TextShape, drawTextInto, textRasterKey, textRasterScale } from "./TextRaster";
 
@@ -639,7 +640,7 @@ export interface GLState {
     normalBuffer: WebGLBuffer;
     localBuffer: WebGLBuffer;
     heightTex: WebGLTexture;
-    imageTex: WebGLTexture;
+    bitmaps: BitmapTextures;
     imgUVLoc: WebGLUniformLocation | null;
     /** The grid texture for a `core.tilemap` (schema 61), and the uniforms that read it. */
     tileIndexTex: WebGLTexture;
@@ -648,8 +649,6 @@ export interface GLState {
     tileGridLoc: WebGLUniformLocation | null;
     tileSheetLoc: WebGLUniformLocation | null;
     tileMarginLoc: WebGLUniformLocation | null;
-    /** What currently lives in `imageTex` — an image's href+generation, or a text raster's key. */
-    imageKey: string | null;
     /**
      * The effects pass, or null when it could not be built.
      *
@@ -1087,8 +1086,8 @@ export function initGL(canvas: HTMLCanvasElement): GLState | null {
         return null;
     }
     return {
-        gl, program, buffer, normalBuffer, localBuffer, heightTex, imageTex,
-        imageKey: null,
+        gl, program, buffer, normalBuffer, localBuffer, heightTex,
+        bitmaps: new BitmapTextures(gl, imageTex),
         blur: initBlur(gl),
         posLoc: gl.getAttribLocation(program, "a_pos"),
         viewLoc: gl.getUniformLocation(program, "u_view"),
@@ -2006,66 +2005,22 @@ export function emitWebGL(canvas: HTMLCanvasElement, list: DisplayList, vp: { x:
             } else {
                 gl.uniform1f(state.hasHeightLoc, 0);
             }
-            // THE PICTURE, or the TYPESET TEXT — one texture unit, because both are a bitmap
-            // stretched over the same rectangle. Uploaded only when the key changes: a texture is
-            // a copy, so re-uploading per frame would re-encode every image on screen, and never
-            // re-uploading would keep the blank bitmap that existed before a load finished. The
-            // key carries the decode generation for an image and the raster parameters for text,
-            // so both cases are one comparison.
-            let source: TexImageSource | null = null;
-            let texKey: string | null = null;
-            let rect: { x: number; y: number; width: number; height: number } | null = null;
-            if (d.image?.surface) {
-                // A RASTER's pixels belong to the document, so there is nothing to fetch — the
-                // shared cache turns the payload into a canvas synchronously, which is a
-                // `TexImageSource` like any bitmap.
-                const painted = resolveSurface(d.image.href, d.image.surface);
-                if (!painted) continue;
-                source = painted;
-                // NO GENERATION in the key. An image's href is stable while its bitmap loads, so
-                // that path needs the generation to notice the arrival; a surface decodes at once
-                // and its href already carries the payload's size, length and checksum — the href
-                // changing IS the pixels changing.
-                texKey = `sur:${d.image.href}`;
-                rect = d.image;
-            } else if (d.image) {
-                const bitmap = resolveImage(d.image.href);
-                // A shape whose image has not decoded yet is SKIPPED rather than drawn white: a
-                // placeholder rectangle is a worse lie than nothing.
-                if (!bitmap) continue;
-                source = bitmap;
-                texKey = `img:${d.image.href}:${imageGeneration()}`;
-                rect = d.image;
-            } else if (d.text) {
-                const scale = textRasterScale(viewScale);
-                const key = textRasterKey(d.text, item.paint, scale);
-                const raster = rasterizeText(d.text, item.paint, scale, key);
-                if (!raster) continue;
-                source = raster;
-                texKey = `txt:${key}`;
-                rect = d.text;
-            }
-            if (source && texKey && rect) {
-                gl.activeTexture(gl.TEXTURE1);
-                gl.bindTexture(gl.TEXTURE_2D, state.imageTex);
-                if (state.imageKey !== texKey) {
-                    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
-                    // NPOT-safe: clamped wrapping needs no mipmaps, which a non-power-of-two
-                    // texture cannot have in WebGL 1. No Y flip — texel row 0 is the source's top
-                    // row, and `v_local` counts down from the rect's top too, so the two agree.
-                    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-                    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-                    state.imageKey = texKey;
+            // Surfaces and typeset text get a fresh canvas whenever their pixels change.
+            // A decoded image element only becomes available after its load completes.
+            const rect = d.image ?? d.text;
+            if (rect) {
+                let source: HTMLCanvasElement | HTMLImageElement | null = null;
+                if (d.image) {
+                    source = d.image.surface
+                        ? resolveSurface(d.image.href, d.image.surface)
+                        : resolveImage(d.image.href);
+                } else if (d.text) {
+                    const scale = textRasterScale(viewScale);
+                    source = rasterizeText(d.text, item.paint, scale, textRasterKey(d.text, item.paint, scale));
                 }
-                // THE FILTER IS SET PER DRAW, OUTSIDE the upload check, and that is the whole
-                // difference between this working and not. One texture OBJECT is shared by every
-                // raster in the frame, so a parameter set only when the pixels change belongs to
-                // whichever item last uploaded — fine while the filter was a constant, wrong the
-                // moment one item wants nearest and the next wants linear. The wrap modes stay
-                // inside because they genuinely never vary.
-                const filter = d.image?.pixelated ? gl.NEAREST : gl.LINEAR;
-                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
-                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+                if (!source) continue;
+                gl.activeTexture(gl.TEXTURE1);
+                state.bitmaps.bind(source, d.image?.pixelated ?? false);
                 gl.uniform1i(state.imageLoc, 1);
                 gl.uniform4f(state.imgRectLoc, rect.x, rect.y, rect.width, rect.height);
                 // THE SOURCE REGION, normalised here because this is the only place that knows the
@@ -2277,6 +2232,7 @@ export function emitWebGL(canvas: HTMLCanvasElement, list: DisplayList, vp: { x:
         restoreSceneState();
         applyDepth();
     }
+    state.bitmaps.finishFrame();
     return true;
 }
 

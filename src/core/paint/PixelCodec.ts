@@ -31,6 +31,10 @@ export const PIXEL_CODEC_VERSION = 1;
 /** The longest run one length byte can carry. */
 export const PIXEL_RUN_MAX = 255;
 
+// Keep the scratch buffer below 121 KiB even if every pixel has a different colour.
+const RUNS_PER_BLOCK = 3 * 8192;
+const RUN_BYTES = 5;
+
 /** A surface encoded, with what it cost. */
 export interface EncodedSurface {
     /** Base64 of the run-length payload. */
@@ -41,18 +45,29 @@ export interface EncodedSurface {
     packedBytes: number;
 }
 
-/** Base64 without a platform: `btoa` is a DOM function and this must run in node too. */
+/** Use byte-oriented base64 where available, with a fallback for older browsers. */
 function toBase64(bytes: Uint8Array): string {
-    if (typeof Buffer !== "undefined") return Buffer.from(bytes).toString("base64");
+    if (typeof Buffer !== "undefined") {
+        return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
+    }
+    const native = bytes as Uint8Array & { toBase64?(): string };
+    if (native.toBase64) return native.toBase64();
     let binary = "";
-    for (const b of bytes) binary += String.fromCharCode(b);
+    for (let i = 0; i < bytes.length; i += 8192) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    }
     return btoa(binary);
 }
 
 function fromBase64(text: string): Uint8Array | null {
     try {
-        if (typeof Buffer !== "undefined") return new Uint8Array(Buffer.from(text, "base64"));
-        return Uint8Array.from(atob(text), c => c.charCodeAt(0));
+        if (typeof Buffer !== "undefined") return Buffer.from(text, "base64");
+        const native = Uint8Array as typeof Uint8Array & { fromBase64?(data: string): Uint8Array };
+        if (native.fromBase64) return native.fromBase64(text);
+        const binary = atob(text);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        return bytes;
     } catch { return null; }
 }
 
@@ -64,33 +79,42 @@ function fromBase64(text: string): Uint8Array | null {
  * before it cannot disagree about which is authoritative. `decodeSurface` is told the size.
  */
 export function encodeSurface(buffer: PixelBuffer): EncodedSurface {
-    const out: number[] = [PIXEL_CODEC_VERSION];
     const total = buffer.width * buffer.height;
+    // DataView handles both unaligned input views and the five-byte stride of the output.
+    // Reading and writing in the same byte order preserves RGBA on every host.
+    const source = new DataView(buffer.data.buffer, buffer.data.byteOffset, buffer.data.byteLength);
+    const out = new Uint8Array(1 + RUN_BYTES * Math.min(total, RUNS_PER_BLOCK));
+    const target = new DataView(out.buffer);
+    const parts: string[] = [];
+    out[0] = PIXEL_CODEC_VERSION;
+    let used = 1;
+    let packedBytes = 0;
     let at = 0;
     while (at < total) {
-        const o = at * 4;
-        const r = buffer.data[o], g = buffer.data[o + 1], b = buffer.data[o + 2], a = buffer.data[o + 3];
+        const pixel = source.getUint32(at * 4, true);
         let run = 1;
-        // A RUN STOPS AT THE LENGTH LIMIT, which a small fixture never reaches — a flat surface
-        // longer than 255 pixels must split, or the count overflows its byte.
-        //
-        // The `at + run < total` bound is BELT AND BRACES: reading past a Uint8ClampedArray yields
-        // undefined, which fails the comparison below and breaks the run anyway. It is kept
-        // because relying on that is relying on a coincidence of JS rather than on a rule.
-        while (run < PIXEL_RUN_MAX && at + run < total) {
-            const n = (at + run) * 4;
-            if (buffer.data[n] !== r || buffer.data[n + 1] !== g
-                || buffer.data[n + 2] !== b || buffer.data[n + 3] !== a) break;
-            run++;
+        while (run < PIXEL_RUN_MAX && at + run < total
+            && source.getUint32((at + run) * 4, true) === pixel) run++;
+
+        if (used + RUN_BYTES > out.length) {
+            // Only the final block may have base64 padding. Carry any incomplete
+            // group of three bytes into the next block, including across runs.
+            const size = used - used % 3;
+            parts.push(toBase64(out.subarray(0, size)));
+            out.copyWithin(0, size, used);
+            used -= size;
+            packedBytes += size;
         }
-        out.push(run, r, g, b, a);
+        out[used] = run;
+        target.setUint32(used + 1, pixel, true);
+        used += RUN_BYTES;
         at += run;
     }
-    const bytes = Uint8Array.from(out);
+    parts.push(toBase64(out.subarray(0, used)));
     return {
-        data: toBase64(bytes),
+        data: parts.join(""),
         rawBytes: total * 4,
-        packedBytes: bytes.length
+        packedBytes: packedBytes + used
     };
 }
 
@@ -108,28 +132,20 @@ export function decodeSurface(data: string, width: number, height: number): Pixe
     if (!bytes || bytes.length < 1) return null;
     if (bytes[0] !== PIXEL_CODEC_VERSION) return null;
     // A run is five bytes, so anything else is truncated or from another format.
-    if ((bytes.length - 1) % 5 !== 0) return null;
+    if ((bytes.length - 1) % RUN_BYTES !== 0) return null;
 
     const buffer = createPixelBuffer(width, height);
+    const source = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const target = new DataView(buffer.data.buffer);
     const total = width * height;
     let at = 0;
-    for (let i = 1; i < bytes.length; i += 5) {
+    for (let i = 1; i < bytes.length; i += RUN_BYTES) {
         const run = bytes[i];
-        // BOTH GUARDS ARE REDUNDANT with the `at === total` check at the end, which already refuses
-        // a payload that does not fill the surface exactly — and an out-of-range write to a
-        // Uint8ClampedArray is silently ignored, so neither can corrupt anything. They are kept
-        // because they say WHERE the payload went wrong; the final check only says that it did.
-        //
-        // (An earlier comment here claimed a zero run could loop forever. It cannot — the `for`
-        // always advances `i`. The guard is worth having, the reason given for it was not.)
         if (run === 0) return null;
         if (at + run > total) return null;
+        const pixel = source.getUint32(i + 1, true);
         for (let n = 0; n < run; n++) {
-            const o = (at + n) * 4;
-            buffer.data[o] = bytes[i + 1];
-            buffer.data[o + 1] = bytes[i + 2];
-            buffer.data[o + 2] = bytes[i + 3];
-            buffer.data[o + 3] = bytes[i + 4];
+            target.setUint32((at + n) * 4, pixel, true);
         }
         at += run;
     }

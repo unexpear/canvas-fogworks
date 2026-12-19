@@ -10,6 +10,7 @@ See [the active delivery goal](GAMEPLAY-FIVE-PART-GOAL.md) for current progress
 and remaining verification; the five-part goal is not complete.
 
 <!-- describes: src/core/document/BehaviorGraph.ts, src/core/document/Entity.ts, src/core/runtime/BehaviorRunner.ts, src/core/runtime/BehaviorRuntime.ts, src/core/runtime/BehaviorProgress.ts, src/core/document/BehaviorAssets.ts, src/core/actions/SetBehaviorAssetsAction.ts, src/app/BehaviorDebugPanel.tsx, src/runtime/PlayerProgress.ts, src/runtime/CampaignProgress.ts, src/core/runtime/GameplaySession.ts, src/core/runtime/Gameplay3D.ts, src/core/runtime/Interaction.ts, src/core/runtime/World.ts, src/app/BehaviorGraphPanel.tsx, src/app/GameplayPanel.tsx, scripts/smoke-behavior.js -->
+<!-- Reviewed 2026-12-19. Batching tile overrides and resolving animation per tileset leave graph events, action order and saved continuations unchanged. -->
 <!-- re-read 2026-10-04: the inspector authors the save-migration list. Graph execution is unchanged. Full prefabs remain open. -->
 <!-- re-read 2026-10-02: cross-build adoption lives beside player progress and does not change
      graph execution, function libraries or the progress record shape. -->

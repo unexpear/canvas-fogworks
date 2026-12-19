@@ -1,6 +1,6 @@
 /**
  * @module smoke-authoring
- * @description Real Chromium smoke for whole-canvas PNG and an offline packaged game using owned reference projects.
+ * @description Real Chromium smoke for whole-canvas PNG, WebGL raster redraws and an offline packaged game using owned reference projects.
  */
 const { app, BrowserWindow } = require("electron");
 const esbuild = require("esbuild"), fs=require("fs"), path=require("path"), os=require("os"), Module=require("module");
@@ -11,6 +11,58 @@ const {gameReference,serializeDocument,gameHtml}=loaded.exports;
 const temp=fs.mkdtempSync(path.join(os.tmpdir(),"fogworks-authoring-smoke-"));
 const finish=code=>{clearTimeout(timeout);fs.rmSync(temp,{recursive:true,force:true});app.exit(code);};
 const timeout=setTimeout(()=>{console.error("Authoring smoke timed out");finish(1);},55000);
+/** Read back actual pixels and count uploads outside the timed GPU benchmarks. */
+async function checkRasterRedraws(win) {
+    const bundle = esbuild.buildSync({ stdin: { resolveDir: root, contents: `
+        import { texturedRasterScene } from "./src/core/examples/AuthoringProjects";
+        import { buildRenderModel } from "./src/renderer/RenderModel";
+        import { computeGeometry } from "./src/core/geometry/GeometryEngine";
+        import { emitWebGL } from "./src/renderer/emitWebGL";
+        window.checkRasters = () => {
+            const canvas = document.createElement("canvas");
+            canvas.width = canvas.height = 16;
+            document.body.appendChild(canvas);
+            const gl = canvas.getContext("webgl");
+            if (!gl) return false;
+            const upload = gl.texImage2D.bind(gl);
+            let uploads = 0;
+            gl.texImage2D = (...args) => {
+                if (args.length === 6) uploads++;
+                return upload(...args);
+            };
+            const doc = texturedRasterScene(8, 8, 1);
+            const layer = doc.nodes.get("raster-large");
+            layer.surface = { width: 1, height: 1, data: "AQEAUCr/" };
+            doc.nodes.get("raster-small-0").surface = { width: 1, height: 1, data: "AQH/ADP/" };
+            const viewport = { x: 0, y: 0, zoom: 1 };
+            function draw(expectedUploads, green) {
+                uploads = 0;
+                const list = buildRenderModel({ width: 16, height: 16 }, doc,
+                    { computed: computeGeometry(doc), selectedNodeIds: [], hoveredNodeId: null, viewport });
+                if (!emitWebGL(canvas, list, viewport)) throw new Error("Raster WebGL draw failed");
+                const top = new Uint8Array(4), bottom = new Uint8Array(4);
+                gl.readPixels(4, 11, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, top);
+                gl.readPixels(4, 3, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, bottom);
+                if (uploads !== expectedUploads || Math.abs(top[1] - green) > 2 || top[3] !== 255
+                    || bottom[0] !== 255 || Math.abs(bottom[2] - 51) > 2 || gl.getError() !== gl.NO_ERROR) {
+                    throw new Error("Raster redraw failed " + JSON.stringify({ uploads, expectedUploads, top, bottom, green }));
+                }
+            }
+            draw(2, 80);
+            draw(0, 80);
+            layer.surface.data = "AQEBASr/"; // Different pixels, identical raster href.
+            draw(1, 1);
+            draw(0, 1);
+            canvas.remove();
+            return true;
+        };
+    ` }, bundle: true, platform: "browser", format: "iife", write: false }).outputFiles[0].text;
+    await win.webContents.executeJavaScript(bundle);
+    if (!await win.webContents.executeJavaScript("window.checkRasters()")) {
+        console.warn("Raster readback skipped because WebGL is unavailable");
+    }
+}
+
 app.whenReady().then(async()=>{
     const win=new BrowserWindow({show:false,x:-10000,y:-10000,width:800,height:600,webPreferences:{sandbox:true,backgroundThrottling:false}});
     try {
@@ -20,6 +72,7 @@ app.whenReady().then(async()=>{
         if(png.width!==136||png.height!==104||png.pixel[0]!==232||png.pixel[1]!==89||png.pixel[2]!==85||png.pixel[3]!==255)throw new Error(`PNG mismatch: ${JSON.stringify(png)}`);
         const lit=await win.webContents.executeJavaScript(`(async()=>{const img=new Image();img.src=await window.pngSmoke(true);await img.decode();const c=document.createElement('canvas');c.width=img.width;c.height=img.height;const ctx=c.getContext('2d');ctx.drawImage(img,0,0);return Array.from(ctx.getImageData(10,10,1,1).data);})()`);
         if(Math.abs(lit[0]-116)>2||Math.abs(lit[1]-45)>2||Math.abs(lit[2]-43)>2||lit[3]!==255)throw new Error('Lit PNG mismatch: '+JSON.stringify(lit));
+        await checkRasterRedraws(win);
         const sound=await win.webContents.executeJavaScript(`(async()=>{
             const errors=[],audio=new window.RuntimeAudio(message=>errors.push(message));
             const bytes=new Uint8Array(44+8000),view=new DataView(bytes.buffer),text=(offset,value)=>{for(let i=0;i<value.length;i++)bytes[offset+i]=value.charCodeAt(i);};

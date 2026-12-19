@@ -4,8 +4,9 @@
  */
 
 import { ActionDispatcher } from "../core/actions/ActionDispatcher";
+import { ProjectDocument } from "../core/document/Document";
 import { deserializeDocument } from "../core/document/Serializer";
-import { EditorState, frameOnLoad } from "../editor/EditorState";
+import { createEditorState, EditorState, frameOnLoad } from "../editor/EditorState";
 import { ElectronAPI } from "./ElectronAPI";
 
 export interface OpenProjectPayload { filePath: string; content: string }
@@ -23,15 +24,24 @@ export interface ProjectFileTarget {
 
 export type OpenProjectResult = { ok: true } | { ok: false; error: Error };
 
+/** Install an approved project. Tools hold the editor object by reference across file changes. */
+export function installProjectDocument(
+    target: Pick<ProjectFileTarget, "dispatcher" | "editorState" | "currentFilePath">,
+    opened: ProjectDocument, filePath: string | null
+): void {
+    target.dispatcher.loadDocument(opened);
+    target.currentFilePath.current = filePath;
+    const { activeTool, onion } = target.editorState;
+    Object.assign(target.editorState, createEditorState(), { activeTool, onion, playingTimeline: false });
+    target.editorState.frame = frameOnLoad(opened);
+}
+
 /** Apply only after full deserialization, so a malformed file cannot disturb live work. */
 export function applyOpenedProject(payload: OpenProjectPayload, target: ProjectFileTarget): OpenProjectResult {
     try {
         const opened = deserializeDocument(payload.content);
         if (target.beforeOpen && !target.beforeOpen()) return { ok: false, error: new Error("Open cancelled.") };
-        target.dispatcher.loadDocument(opened);
-        target.currentFilePath.current = payload.filePath;
-        target.editorState.selectedNodeIds = [];
-        target.editorState.frame = frameOnLoad(opened);
+        installProjectDocument(target, opened, payload.filePath);
         target.refresh();
         target.afterOpen?.(payload);
         return { ok: true };

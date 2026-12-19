@@ -2031,12 +2031,10 @@ a picture and the renderer resolves it — the same seam `core.image` uses with 
 because it needs no new pattern and keeps the model pure, which is the property the run-length codec
 decision was made to protect.
 
-**THE KEY CARRIES THE PAYLOAD'S IDENTITY, NOT THE NODE'S.** A cache keyed on the node id would show
-the picture from before every stroke, since the id is exactly what does not change when a surface is
-painted. The href folds in the dimensions, the payload length and a **position-weighted** checksum —
-weighted because a plain character sum collides on any reordering, and a reordered payload is a
-different picture. Collisions cost a stale frame, not a wrong picture, because the length and
-dimensions travel alongside.
+The name includes the node id, dimensions, payload length and position-weighted checksum.
+`rasterHref` reuses the sum for an unchanged surface and checks the current data string on
+every call. The checksum is a compact label. Different payloads can share one label, so
+consumers must use the supplied surface to decide which pixels to display.
 
 **A raster with no surface names `null`**, so a backend skips it exactly as it skips an image whose
 source has not decoded.
@@ -2062,10 +2060,10 @@ a picture that arrives once, but a brush changes the cache key on EVERY MOVE and
 All three backends take a canvas; SVG alone needs a URL and gets it from `surfaceUrl`, which encodes
 lazily and caches per entry.
 
-**KEYED BY NODE, NOT BY HREF.** The href folds in a pixel checksum, so an href-keyed cache kept one
-full-size canvas per stroke for the life of the session. One entry per node, replaced when the
-payload changes. A payload that will not decode is remembered as a failure for THAT key — so it is
-not retried every frame, while a later, different payload for the same node still decodes.
+The cache holds one entry per live surface through a weak reference. It checks the exact
+payload and both dimensions before reusing a canvas, PNG or failed decode. A changed
+surface gets a new canvas even when the href matches. Dropping the surface allows its
+cached pixels to be collected once the last draw releases them.
 
 **All three backends draw rasters.** `Draw.image.surface` carries the run-length payload alongside
 the identity href; WebGL resolves it through the same surface cache, uploads the decoded canvas as
@@ -2617,16 +2615,15 @@ const TEXT_RASTER_MIN: number; const TEXT_RASTER_MAX: number;
 
 // ImageCache.ts — decoded bitmaps, shared by every backend that draws one.
 function resolveImage(href: string): HTMLImageElement | null;        // null while it loads / fails / no DOM
-function imageGeneration(): number;                                  // bumps on each DECODE — a texture's cue to re-upload
-// ONE cache for all backends: switching Canvas↔WebGL from the toolbar must not re-download the
-// document. A failed load is remembered and never retried. `imageGeneration` exists for the GPU
-// alone — Canvas hands `drawImage` a live element, while a texture is a COPY that would either
-// be re-encoded every frame or keep forever the blank bitmap from before the load finished.
+function imageGeneration(): number;                                  // successful image and surface decodes
+// All backends share decoded bitmaps. Failed image loads stay cached.
+// The 2D WebGL backend uses decoded bitmap identity for texture reuse. Replacing one
+// surface leaves the other layers resident. Sampling is selected on every draw.
 function renderSVG(container: HTMLElement, doc: ReadonlyDocument, state: RendererState): void;    // buildRenderModel ∘ emitSVG
 function renderCanvas(container: HTMLElement, doc: ReadonlyDocument, state: RendererState, onAsyncReady?: () => void): void; // ∘ emitCanvas (sizes a <canvas> for the DPR; onAsyncReady repaints on image load)
 function clearRenderState(container: HTMLElement): void;             // drop the container's cached prev frame (call when its DOM is cleared)
 function emitWebGL(canvas: HTMLCanvasElement, list: DisplayList, vp: {x: number; y: number; zoom: number}, dpr?: number): boolean; // GPU transcription; false = unavailable
-interface GLState { gl; program; buffer; normalBuffer; posLoc; normalLoc; viewLoc; colorLoc; zLoc; ambientLoc; lightCountLoc; lightDirLoc; lightColorLoc }
+interface GLState { gl; bitmaps; program; buffer; normalBuffer; posLoc; normalLoc; viewLoc; colorLoc; zLoc; ambientLoc; lightCountLoc; lightDirLoc; lightColorLoc }
 function initGL(canvas: HTMLCanvasElement): GLState | null;                          // program + buffer, or null when WebGL is refused
 function parseColor(css: string): [number, number, number, number] | null;           // #rgb / #rrggbb / #rrggbbaa only; null = do not draw
 function shapeToLocalCommands(shape: Shape, radius: number | null): PathCommand[] | null;   // LOCAL, so a stroke offsets in the units its width means

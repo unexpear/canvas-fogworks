@@ -5,6 +5,13 @@
 > Status reconciled **2026-09-05** against the shared animation-controller implementation and the 2026-08-21
 > mutation-battery close-out; engine **v0.0.5**, schema **90**.
 
+**2026-12-19 editor and 2D follow-up.** Animation exercises open as unsaved projects.
+Project switches drop pending gestures. The raster codec processes runs in bounded blocks,
+and redraws reuse unchanged surface checksums and WebGL textures. Play and the exported
+2D game batch tile edits by layer and resolve tile animation once per tileset per frame.
+The [regression checks](docs/TESTING.md#engine-regressions) cover these changes.
+Document schema 90 and raster format 1 are unchanged.
+
 **2026-12-19 engine improvements.** Failed edits preserve redo history. Editor Play and
 the exported games share input resets and a bounded decoded audio cache. The 3D runtime
 filters collision pairs, handles fast movement near walls and shares poses across repeated

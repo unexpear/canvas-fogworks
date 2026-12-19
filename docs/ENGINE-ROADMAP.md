@@ -582,6 +582,11 @@ neither legal conclusions about packs nor historical asset purging.
 **State:** substantial existing product; refinement and scaling remain first-class work.
 **Phases:** every phase, especially F3/F4. **Role:** 2D editor/graphics engineering and UX.
 
+The 2026-12-19 follow-up covers bounded raster encoding, unchanged layer redraws,
+per-context 2D texture reuse and batched tilemap updates. The benchmark reports first
+draw and repeat frame construction separately. Large first draws and painting changed
+surfaces remain targets for profiling.
+
 - **First slice:** regression contract for snapping, pixel-selection transforms, palettes,
   layer/component editing, sprite timing, tiled placement and import/export fidelity. Address
   large/noisy raster latency and component invalidation from measured workloads.

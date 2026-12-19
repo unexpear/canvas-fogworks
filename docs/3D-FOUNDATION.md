@@ -1,6 +1,7 @@
 # 3D Foundation — adoption plan
 
 <!-- describes: src/core/document, src/core/runtime, src/core/import, src/runtime, src/renderer -->
+<!-- Reviewed 2026-12-19. Project switches clear pending camera and gizmo drags. The bitmap cache applies to the 2D renderer. The 3D material and streaming paths are unchanged. -->
 <!-- Reviewed 2026-12-19. Game provenance accepts prerelease app versions. Package format and 3D behavior are unchanged. -->
 <!-- re-read 2026-10-04: schema 90 stores the save-migration list on the document. World-partition cells stream declared payloads around a caller focus. Meshes, lighting, collision and import are unchanged. No clean-machine EXE pass or release signature is recorded. -->
 <!-- re-read 2026-10-02: progress adoption does not change meshes, lighting, collision or import.

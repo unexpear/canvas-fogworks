@@ -150,7 +150,7 @@
  * the next slices are for, and each wants its own design against real content.
  */
 
-import { ReadonlyDocument, ProjectDocument } from "../document/Document";
+import { DeepReadonly, ReadonlyDocument, ProjectDocument } from "../document/Document";
 import { Node, UserData } from "../document/Node";
 import { ReadonlyTilemap, TILE_EMPTY, tileAt, visibleCells } from "../document/Tilemap";
 import { Tileset, findTileset, tilesetTile } from "../document/Tileset";
@@ -1860,49 +1860,75 @@ export function applySpawns(doc: ReadonlyDocument, world: WorldState): ReadonlyD
 export function applyCells(doc: ReadonlyDocument, world: WorldState): ReadonlyDocument {
     if (world.cells.size === 0) return doc;
     let nodes: Map<string, Node> | null = null;
+    // Every step replays all overrides accumulated during the run. Copy each changed grid
+    // once, keyed by layer because multiple instances can share the same authored tiles.
+    const edits = new Map<string, number[]>();
     for (const [key, tile] of world.cells) {
-        const sep = key.indexOf("\u0000");
-        const nodeId = key.slice(0, sep);
-        const rest = key.slice(sep + 1).split("\u0000");
-        const col = Number(rest[0]), row = Number(rest[1]);
-        const node = (nodes ?? doc.nodes).get(nodeId) as Node | undefined;
-        const map = node?.tilemap as ReadonlyTilemap | undefined;
-        if (!node || !map) continue;
+        const [nodeId, colText, rowText] = key.split("\u0000");
+        const node = doc.nodes.get(nodeId);
+        if (!node?.tilemap || !colText || !rowText) continue;
+        const map = node.tilemap;
+        const col = Number(colText), row = Number(rowText);
+        // A column lost in a resize could otherwise wrap into a different row.
+        if (!Number.isInteger(col) || col < 0 || col >= map.cols
+            || !Number.isInteger(row) || row < 0 || row >= map.rows) continue;
         const i = row * map.cols + col;
         if (i < 0 || i >= map.tiles.length || map.tiles[i] === tile) continue;
-        if (!nodes) nodes = new Map(doc.nodes as ReadonlyMap<string, Node>);
-        const tiles = [...map.tiles];
+        let tiles = edits.get(nodeId);
+        if (!tiles) {
+            tiles = [...map.tiles];
+            edits.set(nodeId, tiles);
+            if (!nodes) nodes = new Map(doc.nodes as ReadonlyMap<string, Node>);
+            nodes.set(nodeId, { ...node, tilemap: { ...map, tiles } } as Node);
+        }
         tiles[i] = tile;
-        nodes.set(nodeId, { ...node, tilemap: { ...map, tiles } } as Node);
     }
     if (!nodes) return doc;
     return { ...(doc as ProjectDocument), nodes } as ReadonlyDocument;
+}
+
+/** Only tiles showing a different id need a substitution in this frame. */
+function tileFrameOverrides(set: DeepReadonly<Tileset>, elapsedMs: number): Map<number, number> {
+    const overrides = new Map<number, number>();
+    for (const tile of set.tiles) {
+        const frames = tile.animation;
+        if (!frames?.length) continue;
+        const total = frames.reduce((sum, frame) => sum + frame.duration, 0);
+        if (!(total > 0)) continue;
+        let at = elapsedMs % total;
+        let chosen = frames[frames.length - 1].tileId;
+        for (const frame of frames) {
+            if (at < frame.duration) { chosen = frame.tileId; break; }
+            at -= frame.duration;
+        }
+        if (chosen !== tile.id) overrides.set(tile.id, chosen);
+    }
+    return overrides;
 }
 
 /** Resolve Tiled's single looping per-tile animation from deterministic world time. */
 export function applyTileAnimations(doc: ReadonlyDocument, seconds: number): ReadonlyDocument {
     if (!(seconds >= 0) || !doc.tilesets) return doc;
     let nodes: Map<string, Node> | null = null;
+    // Layers using the same tileset share a clock. Keep the lookup local to this frame
+    // so a seek, a restart or an edit to the tileset takes effect on the next call.
+    const byTileset = new Map<string, Map<number, number>>();
     for (const node of doc.nodes.values()) {
         if (node.type !== "core.tilemap" || !node.tilemap) continue;
-        const set = findTileset(doc.tilesets, node.tilemap.tilesetId) as Tileset | null;
-        if (!set) continue;
-        const animated = new Map(set.tiles.filter(t => t.animation?.length).map(t => [t.id, t.animation!]));
-        if (animated.size === 0) continue;
+        const { tilesetId, tiles: source } = node.tilemap;
+        let overrides = byTileset.get(tilesetId);
+        if (!overrides) {
+            const set = findTileset(doc.tilesets, tilesetId);
+            if (!set) continue;
+            overrides = tileFrameOverrides(set, seconds * 1000);
+            byTileset.set(tilesetId, overrides);
+        }
+        if (overrides.size === 0) continue;
         let tiles: number[] | null = null;
-        for (let i = 0; i < node.tilemap.tiles.length; i++) {
-            const frames = animated.get(node.tilemap.tiles[i]);
-            if (!frames) continue;
-            const total = frames.reduce((sum, frame) => sum + frame.duration, 0);
-            if (!(total > 0)) continue;
-            let at = (seconds * 1000) % total;
-            let chosen = frames[frames.length - 1].tileId;
-            for (const frame of frames) {
-                if (at < frame.duration) { chosen = frame.tileId; break; }
-                at -= frame.duration;
-            }
-            if (chosen === node.tilemap.tiles[i]) continue;
-            if (!tiles) tiles = [...node.tilemap.tiles];
+        for (let i = 0; i < source.length; i++) {
+            const chosen = overrides.get(source[i]);
+            if (chosen === undefined) continue;
+            if (!tiles) tiles = [...source];
             tiles[i] = chosen;
         }
         if (!tiles) continue;

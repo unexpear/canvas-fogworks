@@ -16,11 +16,13 @@
  * a request every frame.
  */
 
+import type { RasterSurface } from "../core/document/Node";
+import { decodeSurface } from "../core/paint/PixelCodec";
+
 type ImageEntry = { img: HTMLImageElement; loaded: boolean };
 
 const imageCache = new Map<string, ImageEntry>();
 let onImageReady: (() => void) | null = null;
-import { decodeSurface } from "../core/paint/PixelCodec";
 
 let generation = 0;
 
@@ -29,16 +31,7 @@ export function setImageReadyCallback(cb: (() => void) | null): void {
     onImageReady = cb;
 }
 
-/**
- * How many images have DECODED so far — a version number for "the pixels available have changed".
- *
- * The GPU backend needs this and the Canvas one does not, which is the whole reason it exists.
- * Canvas hands `drawImage` a live element every frame, so a load finishing is picked up for free.
- * A texture is a COPY: re-uploading every frame would re-encode every image on screen, and
- * uploading once would leave the texture holding the blank bitmap that existed before the load
- * finished. A generation number is what lets the backend upload exactly when there is something
- * new to upload.
- */
+/** Monotonic count of successful image and surface decodes across all backends. */
 export function imageGeneration(): number {
     return generation;
 }
@@ -58,68 +51,43 @@ export function imageGeneration(): number {
  * `CanvasImageSource`, `texImage2D` accepts a canvas, and SVG takes `toDataURL()` — which is where
  * the URL still gets built, once, in `surfaceUrl` below.
  *
- * KEYED BY NODE, NOT BY HREF. The href changes with every stroke, so an href-keyed cache would keep
- * one full-size canvas PER STROKE for the life of the session — a 512-square surface is a megabyte,
- * and a few minutes of drawing is hundreds. One entry per node, replaced when the payload changes,
- * is the only version of this that does not leak while someone paints.
+ * Each surface owns at most one entry. The weak key allows a closed document or an old
+ * stroke to release its canvas and optional PNG. A checksum alone can alias different pixels.
  */
-type SurfaceEntry = { key: string; canvas: HTMLCanvasElement | null; url: string | null };
+type SurfaceEntry = RasterSurface & { canvas: HTMLCanvasElement | null; url: string | null };
+const surfaceCache = new WeakMap<RasterSurface, SurfaceEntry>();
 
-const surfaceCache = new Map<string, SurfaceEntry>();
-
-/**
- * The node id inside a `raster:<id>:<w>x<h>:<len>:<sum>` key.
- *
- * Falls back to the WHOLE href when the shape is not recognised, which degrades to the old
- * href-keyed behaviour rather than collapsing every unrecognised surface onto one entry — being
- * wrong about identity is worse than being wrong about memory.
- */
-function surfaceNodeId(href: string): string {
-    const parts = href.split(":");
-    return parts.length >= 3 && parts[0] === "raster" && parts[1].length > 0 ? parts[1] : href;
-}
-
-function surfaceEntry(
-    href: string, surface: { data: string; width: number; height: number }
-): SurfaceEntry | null {
+function surfaceEntry(surface: RasterSurface): SurfaceEntry | null {
     if (typeof document === "undefined") return null;
-    const id = surfaceNodeId(href);
-    const held = surfaceCache.get(id);
-    // SAME PAYLOAD, SAME PICTURE — the key carries the dimensions, the length and a checksum, so an
-    // unchanged key means unchanged pixels and the decode is skipped.
-    if (held && held.key === href) return held;
+    const { data, width, height } = surface;
+    const held = surfaceCache.get(surface);
+    if (held && held.width === width && held.height === height && held.data === data) return held;
 
-    const buffer = decodeSurface(surface.data, surface.width, surface.height);
+    const buffer = decodeSurface(data, width, height);
+    const entry: SurfaceEntry = { data, width, height, canvas: null, url: null };
     if (!buffer) {
-        // A payload that will not decode is remembered as a failure for THAT key, so it is not
-        // retried every frame — but a later, different payload for the same node still decodes.
-        const dead: SurfaceEntry = { key: href, canvas: null, url: null };
-        surfaceCache.set(id, dead);
-        return dead;
+        // Remember malformed data until the payload or its dimensions change.
+        surfaceCache.set(surface, entry);
+        return entry;
     }
     const canvas = document.createElement("canvas");
-    canvas.width = surface.width;
-    canvas.height = surface.height;
+    canvas.width = width;
+    canvas.height = height;
     const ctx = canvas.getContext("2d");
     if (!ctx) return null;
-    // `data` is already straight RGBA in exactly the order `ImageData` wants, which is why the
-    // paint layer is not premultiplied — handing it over is a copy rather than a conversion.
-    ctx.putImageData(new ImageData(buffer.data, surface.width, surface.height), 0, 0);
-    const entry: SurfaceEntry = { key: href, canvas, url: null };
-    // REPLACES the node's previous entry, which is what stops a stroke-per-entry leak.
-    surfaceCache.set(id, entry);
-    // The generation moves because the pixels available really did change — a future GPU path
-    // re-uploads on it. `onImageReady` is deliberately NOT called: this runs inside a draw, and
-    // asking for a repaint from there is a loop.
+    ctx.putImageData(new ImageData(buffer.data, width, height), 0, 0);
+    entry.canvas = canvas;
+    surfaceCache.set(surface, entry);
+    // This runs inside a synchronous draw. Asking for a repaint here would loop.
     generation++;
     return entry;
 }
 
 /** The surface as something to draw, ready THIS frame, or null when it cannot be decoded. */
 export function resolveSurface(
-    href: string, surface: { data: string; width: number; height: number }
+    _href: string, surface: RasterSurface
 ): HTMLCanvasElement | null {
-    return surfaceEntry(href, surface)?.canvas ?? null;
+    return surfaceEntry(surface)?.canvas ?? null;
 }
 
 /**
@@ -129,9 +97,9 @@ export function resolveSurface(
  * stroke, ruinous once per frame.
  */
 export function surfaceUrl(
-    href: string, surface: { data: string; width: number; height: number }
+    _href: string, surface: RasterSurface
 ): string | null {
-    const entry = surfaceEntry(href, surface);
+    const entry = surfaceEntry(surface);
     if (!entry || !entry.canvas) return null;
     if (entry.url === null) entry.url = entry.canvas.toDataURL();
     return entry.url;

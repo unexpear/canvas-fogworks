@@ -6,6 +6,7 @@
 import { ActionDispatcher } from "../core/actions/ActionDispatcher";
 import { createEmptyDocument } from "../core/document/Document";
 import { serializeDocument } from "../core/document/Serializer";
+import { fullMask } from "../core/paint/Selection";
 import { createEditorState } from "../editor/EditorState";
 import { ElectronAPI } from "./ElectronAPI";
 import { applyOpenedProject, bindProjectFileWorkflow, ProjectFileTarget } from "./ProjectFileWorkflow";
@@ -59,6 +60,32 @@ test("a malformed project changes no live document, path or editor state", () =>
     expect(target.refresh).not.toHaveBeenCalled();
     expect(target.reportError).toHaveBeenCalledTimes(1);
     expect(target.afterOpen).not.toHaveBeenCalled();
+});
+
+test("project switches clear old node references and playback while preserving tool preferences", () => {
+    const target = makeTarget();
+    const state = target.editorState;
+    state.activeTool = "paint";
+    state.onion = 2;
+    state.pixelSelection = { nodeId: "sprite", mask: fullMask(2, 2) };
+    state.meshPoint = { nodeId: "sprite", index: 1 };
+    state.hoveredNodeId = "sprite";
+    state.pendingGeometry = new Map([["sprite", { x: 8 }]]);
+    state.playingTimeline = true;
+    state.playing = true;
+    state.controlled = "sprite";
+    state.frame = 10;
+    state.playReturnViewport = { x: 5, y: 6, zoom: 2 };
+    const payload = { filePath: "second.vde", content: serializeDocument(createEmptyDocument()) };
+
+    target.beforeOpen = () => false;
+    expect(applyOpenedProject(payload, target).ok).toBe(false);
+    expect(state.pixelSelection?.nodeId).toBe("sprite");
+    expect(state.playing).toBe(true);
+    target.beforeOpen = () => true;
+    expect(applyOpenedProject(payload, target).ok).toBe(true);
+    expect(target.editorState).toBe(state);
+    expect(state).toEqual({ ...createEditorState(), activeTool: "paint", onion: 2, playingTimeline: false });
 });
 
 test("an unsaved-change cancellation preserves the current project and does not run afterOpen", () => {

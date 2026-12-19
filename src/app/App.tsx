@@ -6,7 +6,7 @@
 
 import React, { useEffect, useRef, useState, useCallback, useMemo } from "react";
 import "./ElectronAPI";
-import { applyOpenedProject, bindProjectFileWorkflow, ProjectFileTarget } from "./ProjectFileWorkflow";
+import { applyOpenedProject, bindProjectFileWorkflow, installProjectDocument, ProjectFileTarget } from "./ProjectFileWorkflow";
 import { ProjectSession } from "./ProjectSession";
 import {
     BROWSER_DOCUMENT_KEY, BROWSER_RECOVERY_KEY, isDeclinedRecovery, isPreservedRecovery,
@@ -48,7 +48,7 @@ import { DetachInstanceAction } from "../core/actions/DetachInstanceAction";
 import { UpdateNodeTransformAction } from "../core/actions/UpdateNodeTransformAction";
 import { UpdateNodeLayoutAction } from "../core/actions/UpdateNodeLayoutAction";
 import { createEditorState, frameOnLoad, pickedMeshPoint, pixelMaskFor, EditorState, zoomAt, viewportToFit, viewportToOpen, viewportToScreen, FIT_PADDING_PX, screenToWorld, overlayTransform } from "../editor/EditorState";
-import { ToolController } from "../editor/tools/ToolController";
+import { Tool, ToolController } from "../editor/tools/ToolController";
 import { SelectTool } from "../editor/tools/SelectTool";
 import { MoveTool } from "../editor/tools/MoveTool";
 import { PenTool } from "../editor/tools/PenTool";
@@ -725,20 +725,22 @@ export function App() {
     // which the text/image OS clipboard cannot represent without a lossy side channel.
     const pixelClipboardRef = useRef<PixelSelectionClipboard | null>(null);
 
-    const toolControllerRef = useRef<ToolController | null>(null);
-    if (!toolControllerRef.current) {
-        toolControllerRef.current = new ToolController(dispatcher, es, refresh);
-    }
-    const toolController = toolControllerRef.current;
-
-    const toolsRef = useRef<Record<string, any>>({});
-    if (Object.keys(toolsRef.current).length === 0) {
-        toolsRef.current = {
+    // Both the controller and individual tools own unfinished gestures. Native events can
+    // arrive immediately after Open, before React has rendered the new document.
+    type EditorTools = Record<string, Tool> & { pen: PenTool };
+    const projectToolsRef = useRef<{ controller: ToolController; tools: EditorTools } | null>(null);
+    const resetProjectTools = () => {
+        const controller = new ToolController(dispatcher, es, refresh);
+        const pickProjectImage = async () => {
+            const source = await pickImageSource();
+            return projectToolsRef.current?.controller === controller ? source : null;
+        };
+        const tools: EditorTools = {
             select: new SelectTool(dispatcher, es, refresh),
             move: new MoveTool(dispatcher, es, refresh),
             // One ShapeTool per basic shape, keyed by the SAME names the toolbar maps over.
             ...Object.fromEntries(SHAPE_KINDS.map(kind =>
-                [kind, new ShapeTool(dispatcher, es, refresh, kind, pickImageSource, () => polygonSidesRef.current, () => paintModeRef.current, () => strokeWidthRef.current)])),
+                [kind, new ShapeTool(dispatcher, es, refresh, kind, pickProjectImage, () => polygonSidesRef.current, () => paintModeRef.current, () => strokeWidthRef.current)])),
             // The PEN — the first way to create a `core.path`, which has been renderable since
             // schema 17 with no way to author one.
             pen: new PenTool(dispatcher, es, refresh, () => paintModeRef.current === "outline" ? "none" : "#4a90d9"),
@@ -778,8 +780,10 @@ export function App() {
                     : makeBrush(brushSizeRef.current, brushRoundRef.current)),
                 () => symmetryRef.current)
         };
-        toolController.setTool(toolsRef.current.select);
-    }
+        controller.setTool(tools[es.activeTool] ?? tools.select);
+        projectToolsRef.current = { controller, tools };
+    };
+    if (!projectToolsRef.current) resetProjectTools();
 
     /**
      * Align / distribute the current selection. Both resolve geometry FRESH rather than reusing
@@ -1108,12 +1112,13 @@ export function App() {
     const setTool = useCallback((name: string) => {
         // Switching away mid-stroke abandons it: a preview that outlived its tool would hang
         // on screen with nothing able to finish or cancel it.
-        const leaving = toolsRef.current.pen as PenTool | undefined;
+        const { tools, controller } = projectToolsRef.current!;
+        const leaving = tools.pen;
         if (name !== "pen" && leaving) leaving.cancel();
-        toolController.setTool(toolsRef.current[name] ?? toolsRef.current.select);
+        controller.setTool(tools[name] ?? tools.select);
         es.activeTool = name;
         setToolName(name);
-    }, [toolController]);
+    }, [es]);
 
     /**
      * Switch the window's job.
@@ -1196,7 +1201,7 @@ export function App() {
                 e.preventDefault();
                 return;
             }
-            toolController.onMouseDown(e, rect);
+            projectToolsRef.current!.controller.onMouseDown(e, rect);
         };
         /**
          * DOUBLE-CLICK A LABEL TO EDIT IT — what every canvas tool does, and what this one made
@@ -1246,15 +1251,16 @@ export function App() {
                 e.preventDefault();
                 return;
             }
-            toolController.onMouseMove(e, rect);
+            projectToolsRef.current!.controller.onMouseMove(e, rect);
         };
         const handleMouseUp = (e: MouseEvent) => {
             if (cameraDrag3dRef.current) { cameraDrag3dRef.current = null; e.preventDefault(); return; }
             if (gizmoDrag3dRef.current) { gizmoDrag3dRef.current = null; e.preventDefault(); return; }
-            toolController.onMouseUp(e);
+            projectToolsRef.current!.controller.onMouseUp(e);
         };
         const syncPlayInput = () => { es.input = platformerInput(inputActionsRef.current!); };
         const handleKeyDown = (e: KeyboardEvent) => {
+            const toolController = projectToolsRef.current!.controller;
             // WHILE PLAYING THE KEYBOARD IS THE GAME'S, and it takes the key before any shortcut
             // sees it. THE COLLISION IS THE ARROWS, and it is not a tidiness question: an arrow is
             // "Nudge by 1", which dispatches a real `TransactionAction` and EDITS THE DOCUMENT.
@@ -1349,7 +1355,7 @@ export function App() {
             // across a click into a panel, must still clear — a stuck "right" walks the body into
             // a wall forever with nothing on screen to say why.
             if (handleGameKey(inputActionsRef.current!, e, false)) syncPlayInput();
-            toolController.onKeyUp(e);
+            projectToolsRef.current!.controller.onKeyUp(e);
         };
         const handleWheel = (e: WheelEvent) => {
             e.preventDefault();
@@ -1370,7 +1376,7 @@ export function App() {
             // Zoom about the cursor (the world point under the pointer stays fixed).
             const zoomFactor = e.deltaY > 0 ? 0.9 : 1.1;
             zoomAt(es.viewport, zoomFactor, e.clientX - rect.left, e.clientY - rect.top);
-            toolController.onWheel(e, rect);
+            projectToolsRef.current!.controller.onWheel(e, rect);
             refresh(); // repaint at the new zoom (wheel doesn't go through a tool commit)
         };
 
@@ -1393,7 +1399,7 @@ export function App() {
             removeFocusListener();
             target.removeEventListener("wheel", handleWheel);
         };
-    }, [toolController, releaseHeldInput]);
+    }, [releaseHeldInput, setTool]);
 
     useEffect(() => {
         if (canvasRef.current) {
@@ -1870,6 +1876,46 @@ export function App() {
         refresh();
     }), [dispatcher, refresh]);
 
+    /** Called after a successful replacement, including recovery and built-in exercises. */
+    const resetProjectRuntime = () => {
+        runtimeProjectRef.current.reset();
+        campaignRef.current = emptyCampaign();
+        audioRef.current?.stop();
+        releaseHeldInput();
+        transitionLoadingRef.current = null;
+        runtimeEntryFrameRef.current = undefined;
+        runOutcomeRef.current = null;
+        runBoundsRef.current = null;
+        setRunOutcome(null);
+        setLastEvent(null);
+        setEditingTextId(null);
+        resetProjectTools();
+        world3dRef.current = null;
+        world3dLastAtRef.current = null;
+        gizmoDrag3dRef.current = null;
+        cameraDrag3dRef.current = null;
+        orbitTarget3dRef.current = { x: 0, y: 0, z: 0 };
+        meshHydrationGenerationRef.current++;
+        meshLibrary3dRef.current.clear();
+        environmentLibrary3dRef.current.clear();
+    };
+
+    const startUntitledProject = (exercise?: () => ProjectDocument) => {
+        if (!confirmLeaveProject()) return;
+        const blank = createEmptyDocument();
+        installProjectDocument({ dispatcher, editorState: es, currentFilePath: currentFilePathRef },
+            exercise ? exercise() : blank, null);
+        resetProjectRuntime();
+        // An exercise is unsaved content in a new project. Its recovery must never point to
+        // the project the user just left, even before their first edit.
+        projectSession.adopt(serializeDocument(blank));
+        void projectSession.checkpoint();
+        setProjectDirty(projectSession.dirty);
+        if (exercise) pickWorkspace("animate");
+        setFileStatus(exercise ? "Exercise opened. Save to keep a copy." : "");
+        refresh();
+    };
+
     // Bridge the Electron native File menu (no-op in the browser build).
     useEffect(() => {
         const api = window.electronAPI;
@@ -1894,23 +1940,7 @@ export function App() {
              */
             api.onMenuCommand((command: string) => {
                 switch (command) {
-                    case "file.new":
-                        if (!confirmLeaveProject()) return;
-                        runtimeProjectRef.current.reset();
-                        campaignRef.current = emptyCampaign();
-                        audioRef.current?.stop();
-                        es.playing = false; es.world = null; es.worldClock = null;
-                        dispatcher.loadDocument(createEmptyDocument());
-                        meshHydrationGenerationRef.current++;
-                        meshLibrary3dRef.current.clear();
-                        environmentLibrary3dRef.current.clear();
-                        currentFilePathRef.current = null;
-                        projectSession.adopt();
-                        void projectSession.checkpoint();
-                        setFileStatus("");
-                        es.selectedNodeIds = [];
-                        refresh();
-                        return;
+                    case "file.new": startUntitledProject(); return;
                     case "file.save": {
                         saveProject();
                         return;
@@ -2002,15 +2032,10 @@ export function App() {
                 beforeOpen: confirmLeaveProject,
                 reportError: (message, error) => setFileStatus(`${message}: ${String(error)}`),
                 afterOpen: ({ filePath }) => {
-                    runtimeProjectRef.current.reset();
-                    campaignRef.current = emptyCampaign();
-                    audioRef.current?.stop();
-                    es.playing = false; es.world = null; es.worldClock = null;
+                    resetProjectRuntime();
                     projectSession.adopt();
                     setFileStatus("Opened.");
-                    const generation = ++meshHydrationGenerationRef.current;
-                    meshLibrary3dRef.current.clear();
-                    environmentLibrary3dRef.current.clear();
+                    const generation = meshHydrationGenerationRef.current;
                     const assets = dispatcher.getDocument().assets3d ?? [];
                     void rehydrateAssets3D(api, filePath, assets).then(({ meshes, failures }) => {
                         if (generation !== meshHydrationGenerationRef.current
@@ -2099,13 +2124,7 @@ export function App() {
                     saveTo: () => {},
                     beforeOpen: confirmLeaveProject,
                     reportError: (message, error) => setFileStatus(`${message}: ${String(error)}`),
-                    afterOpen: () => {
-                        runtimeProjectRef.current.reset();
-                        campaignRef.current = emptyCampaign();
-                        audioRef.current?.stop();
-                        es.playing = false; es.world = null; es.worldClock = null;
-                        projectSession.adopt();
-                    }
+                    afterOpen: resetProjectRuntime
                 });
                 if (!opened.ok) return false;
                 currentFilePathRef.current = snapshot.filePath;
@@ -3241,21 +3260,12 @@ export function App() {
                     <div style={{ width: 200, background: UI.panel, borderLeft: `1px solid ${UI.line}`, padding: 10, overflow: "auto" }}>
                         <div style={PANEL_HEADING}>Exercises</div>
                         <p style={{ fontSize: 10, color: UI.textFaint, margin: "0 0 8px", lineHeight: 1.5 }}>
-                            The classics animators learn on. Each stresses a different capability, and
-                            building them is how the engine&apos;s holes get found.
+                            Each exercise opens as a new, unsaved project in Animate.
                         </p>
                         {DEMOS.map(d => (
                             <button
                                 key={d.name}
-                                onClick={() => {
-                                    // LOADED like any other document, through the same path a file
-                                    // takes, so a demo cannot pass by being special-cased. If one of
-                                    // these will not load, neither will somebody's work.
-                                    dispatcher.loadDocument(d.build());
-                                    es.selectedNodeIds = [];
-                                    es.frame = 0;
-                                    refresh();
-                                }}
+                                onClick={() => startUntitledProject(d.build)}
                                 style={{ display: "block", width: "100%", textAlign: "left", fontSize: 11,
                                     padding: "4px 6px", marginBottom: 2, background: "transparent",
                                     color: "#ccc", border: `1px solid ${UI.line}`, borderRadius: 3,

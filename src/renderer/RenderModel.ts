@@ -23,7 +23,7 @@
  * resolve to the visible fallback magenta; presence checks stay on the raw style values.
  */
 
-import { SourceRect } from "../core/document/Node";
+import { RasterSurface, SourceRect } from "../core/document/Node";
 import { ReadonlyDocument } from "../core/document/Document";
 import { FillRule, PathCommand, Shadow, StrokeCap, StrokeJoin, TextAlign, flatFill } from "../core/document/Node";
 import { Gradient, GradientStop, GradientUnits } from "../core/document/Gradient";
@@ -310,30 +310,34 @@ function hexColor(s: string): string {
     return h;
 }
 
+// The document owns each surface. Replacing a stroke or closing a project also releases
+// its memo once no display list refers to the old surface.
+const rasterChecksums = new WeakMap<RasterSurface, { data: string; sum: number }>();
+
+/** Stable display-list name. ImageCache checks the actual payload before reusing pixels. */
+export function rasterHref(nodeId: string, surface: RasterSurface): string {
+    const { data, width, height } = surface;
+    let memo = rasterChecksums.get(surface);
+    if (!memo || memo.data !== data) {
+        let sum = 0;
+        for (let i = 0; i < data.length; i++) {
+            sum += data.charCodeAt(i) * (i + 1);
+            // Preserve the original weighted checksum. Even one more UTF-16 term at
+            // the largest supported string length fits exactly before the next reduction.
+            if (sum >= 2 ** 52) sum %= 0xffffffff;
+        }
+        memo = { data, sum: sum % 0xffffffff };
+        rasterChecksums.set(surface, memo);
+    }
+    return `raster:${nodeId}:${width}x${height}:${data.length}:${memo.sum}`;
+}
+
 /**
  * Deterministic, INJECTIVE, SVG-id-safe filter id for an effect (the twin of `commandsToPathData`
  * — a pure string build, unit-tested in the node env). `null` when there is no effect, so identical
  * effects share ONE `<filter>` def and the backend needs zero escaping. The `fx` prefix guarantees a
  * letter-leading id; the charset is `[A-Za-z0-9_]`.
  */
-/**
- * The href a raster surface is resolved by.
- *
- * IDENTITY, NOT A LOCATION. Nothing fetches this — a renderer-side cache decodes the surface it
- * names, exactly as `ImageCache` decodes a `src`. The payload's own length and a cheap checksum ride
- * along so the key CHANGES when the pixels do: a key built from the node id alone would leave every
- * stroke showing the picture from before it, because the id is what does not change when a surface
- * is painted.
- */
-export function rasterHref(nodeId: string, surface: { data: string; width: number; height: number }): string {
-    // A sum of char codes rather than a real hash: this only has to change when the payload does,
-    // and it is recomputed for every raster node on every frame. Collisions cost a stale frame,
-    // not a wrong picture, because the length and dimensions travel with it.
-    let sum = 0;
-    for (let i = 0; i < surface.data.length; i++) sum = (sum + surface.data.charCodeAt(i) * (i + 1)) % 0xffffffff;
-    return `raster:${nodeId}:${surface.width}x${surface.height}:${surface.data.length}:${sum}`;
-}
-
 export function effectFilterId(shadow: Shadow | null, blur: number | null): string | null {
     const hasBlur = blur !== null && blur > 0;
     if (!shadow && !hasBlur) return null;

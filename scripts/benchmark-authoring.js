@@ -20,7 +20,8 @@ export { buildRenderModel } from './src/renderer/RenderModel';
 export { ActionDispatcher } from './src/core/actions/ActionDispatcher';
 export { MoveNodeAction } from './src/core/actions/MoveNodeAction';
 export { world3DFrom, stepWorld3D, queryCollisions3D } from './src/core/runtime/World3D';
-export { worldFrom, NO_INPUT } from './src/core/runtime/World';
+export { createEmptyDocument } from './src/core/document/Document';
+export { worldFrom, NO_INPUT, cellKey, applyCells, applyTileAnimations } from './src/core/runtime/World';
 export { stepGameplay } from './src/core/runtime/GameplaySession';
 export { animatedTriangle } from './src/core/examples/AnimatedTriangle';
 export { sampleGltfMotion } from './src/core/import/GltfMotion';` }, bundle: true, platform: "node", format: "cjs", write: false });
@@ -31,6 +32,30 @@ function measure(fn, count = 20) {
     for(let i=0;i<count;i++) { const at=performance.now(); fn(); times.push(performance.now()-at); }
     times.sort((a,b)=>a-b); return +times[Math.ceil(.95*times.length)-1].toFixed(3);
 }
+// Time the two runtime passes separately. Every sample starts from the same authored grid.
+function tilemapUpdates() {
+    const doc = api.createEmptyDocument();
+    const side = 256, edits = 128, samples = 20;
+    const tiles = Array(side * side).fill(0);
+    const animation = Array.from({ length: 16 }, (_, tileId) => ({ tileId, duration: 80 }));
+    doc.tilesets = [{ id: "terrain", name: "Terrain", src: "tiles.png", offsetX: 0, offsetY: 0,
+        sheet: { columns: 16, tileWidth: 16, tileHeight: 16, spacing: 0, margin: 0 },
+        tiles: [{ id: 0, animation }] }];
+    doc.nodes.set("map", { id: "map", type: "core.tilemap", parent: null, children: [],
+        geometry: { x: 0, y: 0, width: side * 16, height: side * 16 }, layout: {}, style: { fill: "none", opacity: 1 },
+        tilemap: { cols: side, rows: side, tileWidth: 16, tileHeight: 16, tilesetId: "terrain", tiles } });
+    doc.rootNodeUuids.push("map");
+    const world = api.worldFrom(doc);
+    for (let i = 0; i < edits; i++) world.cells.set(api.cellKey("map", i, i), 1);
+    const applyEdits = () => api.applyCells(doc, world);
+    const animate = () => api.applyTileAnimations(doc, 0.9);
+    if (applyEdits().nodes.get("map").tilemap.tiles.filter(tile => tile === 1).length !== edits
+        || !animate().nodes.get("map").tilemap.tiles.every(tile => tile === 11)
+        || tiles.some(tile => tile !== 0)) throw new Error("Unexpected runtime tile grid");
+    return { side, edits, frames: animation.length, samples,
+        editsP95Ms: measure(applyEdits, samples), animationP95Ms: measure(animate, samples) };
+}
+
 function rectDocument(size) {
     const doc=api.visualReference(), original=doc.nodes.values().next().value;
     doc.nodes.clear(); doc.rootNodeUuids=[];
@@ -182,8 +207,11 @@ const sceneStarted=performance.now();
 const textured=api.texturedRasterScene();
 const texturedBuildMs=+((performance.now()-sceneStarted)/1000).toFixed(3);
 const payloadBytes=[...textured.nodes.values()].reduce((sum,node)=>sum+(node.surface?.data.length??0),0);
+const firstFrameStart=performance.now();
+frameOf(textured,1280,800);
+const firstFrameCpuMs=+(performance.now()-firstFrameStart).toFixed(3);
 const texturedRasters = { nodes:textured.nodes.size, payloadMiB:+(payloadBytes/1048576).toFixed(3), sceneBuildSeconds:texturedBuildMs, samples:5,
-    frameCpuP95Ms:measure(()=>frameOf(textured,1280,800),5) };
+    firstFrameCpuMs, frameCpuP95Ms:measure(()=>frameOf(textured,1280,800),5) };
 async function report() {
 const fs=require("fs"), {resolveConfined}=require("../src/electron/confine");
 const project=path.join(__dirname,"../reference-projects/animated-3d.vde"),folder=path.dirname(project);
@@ -194,6 +222,7 @@ for(let i=0;i<21;i++){const at=performance.now();const loadedAssets=await api.re
     if(loadedAssets.failures.length)throw new Error(loadedAssets.failures[0].error);if(i)reload.push(performance.now()-at);}
 const assetReloadP95Ms=+reload.sort((a,b)=>a-b)[18].toFixed(3);
 const collisions3D = [collisionScenario("box", 256, 8), collisionScenario("room", 96, 4)];
+const tilemap256 = tilemapUpdates();
 const prior=budgets.PRIOR_WINDOWS_IRIS_XE;
 const relayFrames=authoringProjects.filter(item=>item.name.startsWith("relay-")).map(item=>item.frameCpuP95Ms);
 const relayPlay=authoringProjects.filter(item=>item.gameplay100StepsP95Ms!=null).map(item=>item.gameplay100StepsP95Ms);
@@ -229,11 +258,12 @@ const budgetComparison=budgets.compareHostSample(hostSample);
 console.log(JSON.stringify({ node:process.version, platform:process.platform, arch:process.arch,
     cpu:os.cpus()[0]?.model??"unknown", cpuCount:os.cpus().length, totalMemMiB:Math.round(os.totalmem()/1048576),
     gcControlled:typeof global.gc==="function", cases, collisions3D, gameplay100StepsP95Ms, skin3000VerticesP95Ms,
-    authoringProjects, raster1024, raster2048Noisy, components500, animatedMeshes100FrameCpuP95Ms,
+    authoringProjects, tilemap256, raster1024, raster2048Noisy, components500, animatedMeshes100FrameCpuP95Ms,
     texturedRasters, texturedBillboards80, assetReloadP95Ms, soak, releaseComparison, hostSample, budgetComparison,
     policy:{ headroom:budgets.HEADROOM, interactiveFrameMs:budgets.INTERACTIVE_FRAME_MS, deserializeGoalMs:budgets.DESERIALIZE_GOAL_MS,
         historyTrimBytes:budgets.HISTORY_TRIM_BYTES, priorHost:prior.id, ciGateEnabled:budgets.CI_GATE_ENABLED },
     notes:["Frame measurements cover geometry/display-list CPU work, not GPU presentation.",
+        "Textured rasters report the first frame separately. The budgeted p95 covers redraws of unchanged artwork.",
         "History serializedUtf8Bytes plus payloadUtf8Bytes is the exact canonical JSON retention. processHeapDeltaMiB is a separate process measurement.",
         "Frozen release budgets live in scripts/benchmark-budgets.js: 1.5× the highest frozen-cohort p95. This run reports whether it exceeded them and does not move them.",
         "hostSample is a CPU record. Pass this JSON to scripts/record-benchmark-sample.js to store it. That command does not admit the sample.",

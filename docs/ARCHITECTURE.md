@@ -405,13 +405,10 @@ because of it — an image is the same path with a picture in it instead of a su
 same triangles as any rect, so a picture is lit and shadowed by exactly the arithmetic a fill is,
 which is why it goes through the fragment shader rather than being blitted. The picture REPLACES
 the fill rather than covering it (Canvas returns before it fills, for the same reason: a colour
-under a transparent PNG shows through). Decoded bitmaps moved to `ImageCache`, shared by both
-backends — switching Canvas↔WebGL from the toolbar must not re-download the document — and it
-carries a GENERATION counter that exists for the GPU alone: Canvas hands `drawImage` a live
-element, while a texture is a copy that would otherwise be re-encoded every frame or keep forever
-the blank bitmap from before the load finished. `WebGLRenderer` now registers the image-ready
-callback too, which it had never needed; without it, opening a document straight into the GPU
-backend left images missing until something else happened to repaint.
+under a transparent PNG shows through). Canvas and WebGL share decoded bitmaps through `ImageCache`.
+Both renderers register the image-ready callback so the first successful load triggers a
+repaint. The decode counter records successful loads. Each WebGL context tracks the bitmaps
+it has uploaded independently.
 
 **DASHES are cut as GEOMETRY (`geometry/DashPath`).** SVG and Canvas take a pattern as an
 instruction and do the cutting themselves; a GPU has to be handed the pieces. That the GPU is the
@@ -1009,10 +1006,12 @@ nothing: a painted canvas invisible on the GPU while SVG and Canvas both showed 
 rides on the draw, exactly as it already rides on the display list, and the shared cache turns it
 into a canvas synchronously — a `TexImageSource` like any bitmap.
 
-**The texture key carries no decode generation**, unlike the image path. An image's href is stable
-while its bitmap loads, so that path needs the generation to notice the arrival; a surface decodes
-at once and its href already carries the size, length and checksum of the payload. The href
-changing IS the pixels changing.
+**Bitmap lifetime.** `BitmapTextures` keeps up to 64 textures with a combined 64 MiB of
+RGBA pixels per 2D WebGL context. Uploaded images, painted surfaces and typeset text share
+that limit. Each new surface or text raster produces a fresh canvas. Switching between
+unchanged layers only binds the corresponding texture and sets the requested filter.
+At frame end the renderer deletes entries that went unused. A separate scratch texture
+handles overflow or an allocation refusal, keeping the other layers available.
 
 ### Editing text where it is
 
@@ -1503,50 +1502,17 @@ investigation away from the error that was there all along.
 
 ### Pixels — the one thing no import can add
 
-**A `core.raster` NODE IS NAMED, RESOLVED AND DRAWN — on the Canvas backend.** `buildRenderModel`
-emits it as an image whose `href` identifies the surface, the same seam `core.image` uses, and
-`ImageCache.resolveSurface` decodes it.
+The display list carries the document's `RasterSurface` alongside a compact `raster:` name.
+The name retains its original format and weighted checksum. `RenderModel` memoizes the sum
+per surface, so panning, zooming or moving an unchanged layer skips the payload scan.
+The name can match for different pixels, including two valid one-pixel surfaces. The
+decoder checks the full data string and both dimensions before reusing an entry.
 
-**THE HREF CARRIES IDENTITY, NOT THE PAYLOAD** — deliberately, since a base64 surface in a cache key
-would be enormous and would be rebuilt every frame. `resolveImage` works by `img.src = href`, which
-for a `raster:` key simply fails to load, so the cache cannot decode a surface it cannot see.
-
-**The registration question dissolved rather than being answered: the SHAPE carries the payload**
-along the display list. That is a reference to a string the document already holds, not a copy, so
-the model stays plain data and stays pure — and the cache decodes lazily on a miss. All three
-alternatives cost something this codebase already refuses: registering from inside
-`buildRenderModel` makes the model impure, which is the property the codec decision exists to
-protect; registering on every document change decodes whether or not anything drew the node;
-lazy-on-miss costs one frame without the picture, which is exactly what an ordinary image load
-already costs — the ESTABLISHED behaviour rather than a new one.
-
-**ONE NOTION OF "LOADED" ACROSS THE BACKENDS.** A raster could have been handed to each as raw
-pixels — `putImageData` for Canvas, `texImage2D` for the GPU — but SVG has no such path and would
-still need a URL, so the three would have disagreed about when a surface was ready. Turning it into
-the same `HTMLImageElement` every other href resolves to means they cannot, and the `onload` path
-that bumps the generation and asks for a repaint stays in one place. `data` is already straight RGBA
-in exactly the order `ImageData` wants — which is WHY the paint layer is not premultiplied.
-
-Verified in the real renderer rather than by construction: an 11-byte run-length payload decodes,
-reaches a canvas, survives `toDataURL` and an `Image` load, and reads back `[255,0,0,255]` where it
-should be red and `[0,0,0,0]` where it should be clear. `putImageData` is present in the shipped
-bundle, where it was tree-shaken before.
-
-**THE GPU BACKEND IS NOT WIRED.** Its `Draw` carries an image structure with no payload field, so
-threading it through `itemDraws` is a real change rather than a two-line one. It continues to skip
-rasters, alongside the effects regression already recorded against it above.
-
-**SVG WAS THE SAME, AND IS NOW FIXED.** It emitted `<image href="raster:<id>:<w>x<h>:<len>:<sum>">`
-— an identity key, not a URL — so the element was present, correctly placed, carried
-`image-rendering="pixelated"`, and loaded NOTHING. A painted canvas was invisible on the DEFAULT
-backend while behaving normally everywhere else. Found by driving the running app; no test in 1312
-could see it, because the emitters have no DOM coverage.
-
-`emitSVG` now resolves the surface through `ImageCache.resolveSurface` — the SAME cache the Canvas
-backend uses, so there is one notion of "loaded" rather than a second that could disagree — and
-sets the decoded element's `src`. **While it decodes there is NO href at all**, rather than the
-unusable key: an `<image>` with a broken href is a broken-image glyph in some renderers, which is a
-WRONG picture rather than a missing one.
+`ImageCache` decodes synchronously into an offscreen canvas. Canvas and WebGL can draw it
+immediately. SVG asks `surfaceUrl` for a PNG the first time it needs a URL. A weak map
+associates the canvas, PNG or failed decode with the surface object. This lets the
+renderer release old strokes and closed projects without parsing node ids or retaining
+a global list of every layer ever drawn.
 
 Verified live end to end: the emitted href is a `data:image` URL, and decoding it back gives a
 70x50 picture holding exactly 51 opaque black pixels — the stroke — against 3,449 transparent.
@@ -1559,73 +1525,17 @@ payload from 128 to 404 bytes; ONE undo returns it to exactly 128 and redo resto
 byte; and the Canvas backend really does display it — 63 magenta and 36 black pixels counted inside
 the node's own box.
 
-**PAINTING IS NO LONGER A REPAINT BEHIND** — `resolveSurface` decodes into an offscreen CANVAS and
-returns it synchronously, so the frame that asks for the pixels gets them. The `Image` round-trip it
-replaced was the whole cause: `toDataURL` then `onload` is asynchronous, and while one late frame is
-nothing for a picture that arrives once, a brush changes the cache key on EVERY MOVE, so every move
-paid it. All three backends take a canvas (`drawImage` accepts a `CanvasImageSource`, `texImage2D`
-accepts a canvas); SVG alone needs a URL and gets it from `surfaceUrl`, which encodes lazily and
-caches per entry because `toDataURL` re-encodes the whole surface.
+The `smoke:authoring` check draws two layers, redraws both, edits one and redraws again.
+It reads the pixels after each draw and counts WebGL bitmap uploads. The expected counts
+are 2, 0, 1 and 0. The edit deliberately preserves the compact name to exercise the
+exact payload check.
 
-**The cache is now keyed by NODE, not by href.** The href folds in a pixel checksum, so an
-href-keyed cache kept one full-size canvas PER STROKE for the life of the session — a 512-square
-surface is a megabyte and a few minutes of drawing is hundreds. One entry per node, replaced when
-the payload changes, is the only version that does not leak while somebody paints.
-
-Measured live: a stroke is visible after ONE animation frame (46 near-black pixels found with no
-settling delay, where the previous build found nothing).
-
-> **RESOLVED — and it was the implementation this replaced.** The open question here was that two
-> strokes on one surface left the stored surface holding BOTH (rows 24 and 39 of a 70x50) while the
-> Canvas backend drew only the newer one. Re-measured against the synchronous cache: Canvas draws
-> BOTH — surface rows 12 and 36 appear as device rows 11/12 and 35/36 at dpr 2.41, 128 dark pixels
-> each, which is a 53px stroke scaled. The divergence belonged to the `Image` + `onload` version,
-> where every stroke minted a NEW href-keyed entry and the load was asynchronous, so which entry a
-> frame drew from could depend on which had finished loading. Two consumers can no longer disagree
-> because `resolveSurface` and `surfaceUrl` both go through one `surfaceEntry`, keyed by node, and
-> the decode has no load to race.
->
-> Two things that cost time and are worth not repeating. **Sampling with 3,500 separate
-> `getImageData` calls crashed Chromium's network service** — read the region ONCE and scan the
-> buffer in the page. And the backend switch is no longer a toolbar button (it moved to the View
-> menu, which CDP cannot click), so putting the Canvas backend under test now means flipping the
-> default in `App.tsx`, measuring, and reverting.
-
-**The superseded reasoning, for the record:** The cache is
-keyed on the href, the href folds in a checksum of the pixels, so EVERY STROKE IS A FRESH MISS —
-`resolveSurface` returns null, decodes, and asks for a repaint. The "lazy on miss costs one frame"
-trade recorded above was reasoned about a picture that arrives once; a brush changes the key on
-every move. The first sample after a stroke found nothing and only a settled repaint showed the
-paint. Left as it is for now because the fix is a decoded-buffer fast path for the node being
-painted, which is a second source of truth for the picture — the thing this seam exists to avoid.
-
-**The previous state, for the record:** `buildRenderModel` does
-not know the type, so it falls through to a `rect` shape carrying the node's `fill` — which for a
-raster node is `"none"`. The node exists, validates, serializes, round-trips and accepts paint
-through the dispatcher; nothing draws it. Measured, not assumed: a document with a raster node and
-a rectangle produces two items, both `shape: "rect"`, neither carrying an image.
-
-**That is the same failure class as the delta layer dropping `surface`** — no error, no log, just
-nothing. Twice in one sitting, which says the shape is systemic: a field or a type that one layer
-emits and the next does not recognise fails SILENTLY here, because every layer is permissive about
-what it does not understand.
-
-**The design question it opens.** A backend draws pictures by `href`; a `RasterSurface` is
-run-length text. Three ways out, none obviously right:
-- decode to pixels in the render model and have each backend upload them (`putImageData`,
-  `texImage2D`) — but SVG has no such path and would still need a URL;
-- encode to a PNG data URL at render time — needs a canvas, so the render model stops being pure,
-  which is the property the whole codec decision was made to protect;
-- cache a data URL beside the node, invalidated on paint — impure at the edge only, but a cache is
-  a second source of truth for what the picture is.
-
-Settle that before writing any of it.
-
-
-
-**Every node type this engine has is composed from geometry or references an image someone else
-made.** Nothing holds pixels Canvas Fogworks authored, which is why no amount of import work adds up to pixel
-art: a sprite editor's whole subject is a buffer you can change one dot at a time.
+**Stored pixels.** The version 1 codec groups adjacent RGBA pixels into runs of up to
+255. Its temporary run buffer holds at most 122,881 bytes. The encoder carries incomplete
+three-byte groups across blocks, so only the final base64 block can contain padding.
+The input pixels and resulting string still scale with the image. Node uses Buffer views
+and the browser uses native byte-oriented base64 where available. Older browsers use
+`atob` and `btoa`.
 
 **THE OPERATIONS ARE PURE FUNCTIONS OVER A BUFFER, not methods on a canvas.** A 2D context would do
 all of this and could not be unit-tested, undone, or replayed — and the action layer needs exactly

@@ -994,7 +994,23 @@ describe("buildRenderModel — raster (schema 55)", () => {
         expect(emptyShape.href).toBeNull();
     });
 
-    test("the href CHANGES when the pixels do, and only then", () => {
+    test("raster names stay compatible across large sums, dimension changes and edits in place", () => {
+        // Large code units exercise several intermediate reductions in a short fixture.
+        const surface = { width: 64, height: 32, data: "\uffffA".repeat(480_000) };
+        let sum = 0;
+        for (let i = 0; i < surface.data.length; i++) {
+            sum = (sum + (i + 1) * surface.data.charCodeAt(i)) % 0xffffffff;
+        }
+        expect(rasterHref("sprite", surface)).toBe(`raster:sprite:64x32:960000:${sum}`);
+        surface.width = 32;
+        expect(rasterHref("copy", surface)).toBe(`raster:copy:32x32:960000:${sum}`);
+        surface.data = "AB";
+        expect(rasterHref("sprite", surface)).toBe("raster:sprite:32x32:2:197");
+        surface.data = "BA";
+        expect(rasterHref("sprite", surface)).toBe("raster:sprite:32x32:2:196");
+    });
+
+    test("raster names reflect node, dimensions and position-weighted payload", () => {
         // A cache key built from the node id alone would show the picture from before every
         // stroke, because the id is exactly what does not change when a surface is painted.
         const a = rasterHref("r", { data: "AQAAAAA=", width: 8, height: 8 });

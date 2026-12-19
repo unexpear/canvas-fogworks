@@ -9,6 +9,13 @@
 Delivered in schema 77: named timeline clips, preview and per-node runtime controllers,
 shared by 2D editing and animated 2D planes/billboards in the 3D workspace.
 
+## Try an exercise
+
+Choose an exercise to open it in **Animate** as a new, unsaved project. If your current
+project has edits, cancel the discard prompt to keep working on it. While a save is in
+progress, the editor keeps that project open. Each exercise gets its own recovery
+snapshot with no file path. The first desktop **Save** opens **Save As**.
+
 ## Author and preview
 
 1. Enable Timeline or import an Aseprite file. On import, the editor selects the

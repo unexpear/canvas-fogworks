@@ -15,6 +15,7 @@ import {
     SKID_TURN, walkAccel, skidAccel, walkRunup, skidDistance,
     bodyTypeOf, worldFrom, solidsOf, stepWorld, applyWorld, movedIds, stepsFor, propertyOf,
     tileIsSolid, tileSolidsNear, documentHasSolidTiles, frictionOf, regionsOf,
+    applyCommands, applyCells, applyTileAnimations,
     worldOffsetOf, runtimeRefusal, runtimeExclusions, applyWorld as applyWorldFn,
     sideOf, ContactSide, oppositeSide
 } from "./World";
@@ -864,6 +865,71 @@ describe("a level made of TILES, not rectangles", () => {
                    [0, 0, 0, 0, 0, 0],
                    [0, 0, 0, 0, 0, 0],
                    [1, 1, 1, 0, 1, 1]];      // column 3 is a hole
+
+    it("ignores stale columns after a resize, even when their flat indices still exist", () => {
+        const original = level([[0, 0, 0], [0, 0, 0]]);
+        const world = applyCommands(worldFrom(original), [
+            { kind: "setCell", nodeId: "map", col: 2, row: 0, tile: 1 },
+            { kind: "setCell", nodeId: "map", col: -1, row: 1, tile: 1 },
+            { kind: "setCell", nodeId: "map", col: 0, row: 0.5, tile: 1 }
+        ]);
+        const narrower = level([[0, 0], [0, 0]]);
+        expect(applyCells(narrower, world)).toBe(narrower);
+    });
+
+    it("keeps interleaved edits separate when layers share the authored tile grid", () => {
+        const doc = level([[0, 0], [0, 0]]);
+        const map = doc.nodes.get("map")!;
+        Object.freeze(map.tilemap!.tiles);
+        doc.nodes.set("copy", { ...map, id: "copy" });
+        doc.nodes.set("untouched", { ...map, id: "untouched" });
+        doc.rootNodeUuids.push("copy", "untouched");
+        const world = applyCommands(worldFrom(doc), [
+            { kind: "setCell", nodeId: "map", col: 0, row: 0, tile: 1 },
+            { kind: "setCell", nodeId: "copy", col: 0, row: 1, tile: 2 },
+            { kind: "setCell", nodeId: "map", col: 1, row: 1, tile: -1 },
+            { kind: "setCell", nodeId: "copy", col: 1, row: 1, tile: 1 },
+            { kind: "setCell", nodeId: "untouched", col: 0, row: 0, tile: 0 }
+        ]);
+        const live = applyCells(doc, world);
+        expect(live.nodes.get("map")!.tilemap!.tiles).toEqual([1, 0, 0, -1]);
+        expect(live.nodes.get("copy")!.tilemap!.tiles).toEqual([0, 0, 2, 1]);
+        expect(live.nodes.get("untouched")).toBe(doc.nodes.get("untouched"));
+        expect(applyCells(live, world)).toBe(live);
+    });
+
+    it("resolves repeated tile animations once across layers and starts over at the loop boundary", () => {
+        const doc = level([[1, 1, 1, 1]]);
+        const map = doc.nodes.get("map")!;
+        doc.nodes.set("copy", { ...map, id: "copy" });
+        doc.rootNodeUuids.push("copy");
+        let reads = 0;
+        doc.tilesets![0].tiles[0].animation = [
+            { tileId: 1, get duration() { reads++; return 100; } },
+            { tileId: 0, duration: 150 }
+        ];
+        const visual = applyTileAnimations(doc, 0.1);
+        expect(visual.nodes.get("map")!.tilemap!.tiles).toEqual([0, 0, 0, 0]);
+        expect(visual.nodes.get("copy")!.tilemap!.tiles).toEqual([0, 0, 0, 0]);
+        // The first duration can be read to total the cycle and to locate the current frame.
+        expect(reads).toBeLessThanOrEqual(3);
+        expect(applyTileAnimations(doc, 0.25)).toBe(doc);
+        expect(map.tilemap!.tiles).toEqual([1, 1, 1, 1]);
+    });
+
+    it("uses each tileset's own tile ids and substitutes only once per cell", () => {
+        const doc = level([[1, 2, -1]]);
+        const map = doc.nodes.get("map")!;
+        const set = doc.tilesets![0];
+        set.tiles[0].animation = [{ tileId: 2, duration: 100 }];
+        set.tiles[1].animation = [{ tileId: 3, duration: 100 }];
+        doc.tilesets!.push({ ...set, id: "other", tiles: [{ id: 1, animation: [{ tileId: 0, duration: 100 }] }] });
+        doc.nodes.set("other", { ...map, id: "other", tilemap: { ...map.tilemap!, tilesetId: "other" } });
+        doc.rootNodeUuids.push("other");
+        const visual = applyTileAnimations(doc, 0);
+        expect(visual.nodes.get("map")!.tilemap!.tiles).toEqual([2, 3, -1]);
+        expect(visual.nodes.get("other")!.tilemap!.tiles).toEqual([0, 2, -1]);
+    });
 
     it("asks the TILESET which tiles are solid — a field with no reader until now", () => {
         const doc = level(FLOOR);
