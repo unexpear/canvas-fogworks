@@ -17,6 +17,15 @@ function deadPid(): number {
     return exited.pid;
 }
 
+// Model a filesystem that supports directory sync even when the host refuses
+// to open directories. File writes, file syncs and renames still use real I/O.
+function directoryHandle(onSync: () => void) {
+    return {
+        sync: async () => { onSync(); },
+        close: async () => undefined
+    };
+}
+
 describe("atomicWrite", () => {
     let dir = "";
     beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "vde-write-")); });
@@ -52,7 +61,7 @@ describe("atomicWrite", () => {
         expect(readdirSync(dir)).toEqual(["map.tmx"]);
     });
 
-    test("flushes the parent directory after rename when this platform allows it", async () => {
+    test("flushes the parent directory after rename on a filesystem that allows it", async () => {
         const target = join(dir, "project.vde");
         writeFileSync(target, "old");
         const events: string[] = [];
@@ -63,6 +72,7 @@ describe("atomicWrite", () => {
                 return fsPromises.rename(from, to);
             },
             open: async (file: string, flags: string, mode?: number) => {
+                if (file === dir) return directoryHandle(() => events.push("sync-dir"));
                 const handle = await fsPromises.open(file, flags, mode);
                 return {
                     writeFile: async (data: string) => {
@@ -70,7 +80,7 @@ describe("atomicWrite", () => {
                         return handle.writeFile(data);
                     },
                     sync: async () => {
-                        events.push(file === dir ? "sync-dir" : "sync-file");
+                        events.push("sync-file");
                         return handle.sync();
                     },
                     close: () => handle.close()
@@ -118,21 +128,10 @@ describe("atomicWrite", () => {
                 return fsPromises.rename(from, to);
             },
             open: async (file: string, flags: string, mode?: number) => {
-                if (file === dir) {
-                    return {
-                        writeFile: async () => undefined,
-                        sync: async () => {
-                            if (renamed) throw Object.assign(new Error("disk error"), { code: "EIO" });
-                        },
-                        close: async () => undefined
-                    };
-                }
-                const handle = await fsPromises.open(file, flags, mode);
-                return {
-                    writeFile: (data: string | Buffer) => handle.writeFile(data),
-                    sync: () => handle.sync(),
-                    close: () => handle.close()
-                };
+                if (file !== dir) return fsPromises.open(file, flags, mode);
+                return directoryHandle(() => {
+                    if (renamed) throw Object.assign(new Error("disk error"), { code: "EIO" });
+                });
             }
         };
         await expect(atomicWrite(target, "new", io)).rejects.toThrow(/could not flush its directory/);
@@ -145,14 +144,15 @@ describe("atomicWrite", () => {
         writeFileSync(target, "old");
         const own = join(dir, `.project.vde.${process.pid}.1.1.tmp`);
         const dead = join(dir, `.project.vde.${deadPid()}.2.1.tmp`);
-        const live = join(dir, ".project.vde.1.3.1.tmp");
+        const liveName = `.project.vde.${process.ppid}.3.1.tmp`;
+        const live = join(dir, liveName);
         writeFileSync(own, "partial");
         writeFileSync(dead, "partial");
         writeFileSync(live, "in progress");
         writeFileSync(join(dir, "notes.tmp"), "keep");
         await atomicWrite(target, "new");
         expect(readFileSync(target, "utf8")).toBe("new");
-        expect(readdirSync(dir).sort()).toEqual([".project.vde.1.3.1.tmp", "notes.tmp", "project.vde"]);
+        expect(readdirSync(dir).sort()).toEqual([liveName, "notes.tmp", "project.vde"]);
         expect(readFileSync(live, "utf8")).toBe("in progress");
     });
 
@@ -226,24 +226,16 @@ describe("atomicWrite power-loss model", () => {
                 renamed = true;
             },
             open: async (file: string, flags: string, mode?: number) => {
-                const handle = await fsPromises.open(file, flags, mode);
-                const directory = file === dir;
-                return {
-                    writeFile: (data: string | Buffer) => handle.writeFile(data),
-                    sync: async () => {
-                        // Directory operations since the last returned flush are discarded.
-                        // This is not an unplugged disk; the bytes stay on this machine.
-                        if (directory && renamed && armed && durable) {
-                            armed = false;
-                            restore(durable);
-                            throw new Error("crash before directory fsync returns");
-                        }
-                        await handle.sync();
-                        if (directory) durable = snapshot();
-                    },
-                    close: () => handle.close(),
-                    stat: () => handle.stat()
-                };
+                if (file !== dir) return fsPromises.open(file, flags, mode);
+                return directoryHandle(() => {
+                    // Discard directory operations since the last completed flush.
+                    if (renamed && armed && durable) {
+                        armed = false;
+                        restore(durable);
+                        throw new Error("crash before directory fsync returns");
+                    }
+                    durable = snapshot();
+                });
             }
         };
         await expect(atomicWrite(target, "published", io)).rejects.toThrow(/directory fsync returns/);
@@ -272,25 +264,16 @@ describe("atomicWrite power-loss model", () => {
         const io = {
             ...fsPromises,
             open: async (file: string, flags: string, mode?: number) => {
-                const handle = await fsPromises.open(file, flags, mode);
-                const directory = file === dir;
-                return {
-                    writeFile: (data: string | Buffer) => handle.writeFile(data),
-                    sync: async () => {
-                        if (directory) {
-                            directoryFlushes += 1;
-                            if (directoryFlushes === 2 && durable) {
-                                crashedImage = new Map(durable);
-                                restore(durable);
-                                throw new Error("crash before directory fsync returns");
-                            }
-                        }
-                        await handle.sync();
-                        if (directory) durable = snapshot();
-                    },
-                    close: () => handle.close(),
-                    stat: () => handle.stat()
-                };
+                if (file !== dir) return fsPromises.open(file, flags, mode);
+                return directoryHandle(() => {
+                    directoryFlushes += 1;
+                    if (directoryFlushes === 2 && durable) {
+                        crashedImage = new Map(durable);
+                        restore(durable);
+                        throw new Error("crash before directory fsync returns");
+                    }
+                    durable = snapshot();
+                });
             }
         };
         await expect(atomicWrite(target, "unpublished", io)).rejects.toThrow(/directory fsync returns/);
@@ -317,21 +300,14 @@ describe("atomicWrite power-loss model", () => {
                 renamed = true;
             },
             open: async (file: string, flags: string, mode?: number) => {
-                const handle = await fsPromises.open(file, flags, mode);
-                const directory = file === dir;
-                return {
-                    writeFile: (data: string | Buffer) => handle.writeFile(data),
-                    sync: async () => {
-                        if (directory && renamed && durable) {
-                            restore(durable);
-                            throw new Error("crash before directory fsync returns");
-                        }
-                        await handle.sync();
-                        if (directory) durable = snapshot();
-                    },
-                    close: () => handle.close(),
-                    stat: () => handle.stat()
-                };
+                if (file !== dir) return fsPromises.open(file, flags, mode);
+                return directoryHandle(() => {
+                    if (renamed && durable) {
+                        restore(durable);
+                        throw new Error("crash before directory fsync returns");
+                    }
+                    durable = snapshot();
+                });
             }
         };
         await expect(atomicWrite(target, "crashed-save", publishing)).rejects.toThrow(/directory fsync returns/);

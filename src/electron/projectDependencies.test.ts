@@ -261,7 +261,7 @@ test("an unclean journal temp is removed and a live writer's temp is kept", asyn
     const exited = deadPid();
     const stale = `.${DEPENDENCY_JOURNAL_NAME}.${exited}.10.0.tmp`;
     const linked = `.${DEPENDENCY_JOURNAL_NAME}.${deadPid()}.12.0.tmp`;
-    const live = `.${DEPENDENCY_JOURNAL_NAME}.1.11.0.tmp`;
+    const live = `.${DEPENDENCY_JOURNAL_NAME}.${process.ppid}.11.0.tmp`;
     writeFileSync(join(dest, stale), "partial journal");
     writeFileSync(join(dest, live), "live writer");
     const outside = join(dir, "secret");

@@ -6,6 +6,7 @@
  */
 const fs = require("fs"), path = require("path"), os = require("os");
 const { fork, spawnSync } = require("child_process");
+const { crashWriterIO } = require("./crash-writer-io");
 const { atomicWrite } = require("../src/electron/atomicWrite");
 const { copyProjectDependencies, readDependencyJournal, DEPENDENCY_JOURNAL_NAME } = require("../src/electron/projectDependencies");
 
@@ -63,7 +64,7 @@ async function dependencyCheckpoint(mode, dir) {
                 if (String(data).includes('"filesSynced":true')) await pause();
                 return result;
             };
-        } else if (mode === "dep-commit-dirsynced") {
+        } else if (mode === "dep-commit-dirsync-attempted") {
             const realAppend = atomic.appendFileSynced.bind(atomic);
             const realSync = atomic.syncDirectory.bind(atomic);
             let armed = false;
@@ -119,30 +120,7 @@ async function child(mode, dir) {
         process.send({ ready: true });
         await new Promise(() => { setInterval(() => {}, 1000); });
     };
-    let renamed = false;
-    const io = { ...fs.promises,
-        open: async (file, ...args) => {
-            const handle = await fs.promises.open(file, ...args);
-            const directory = file === dir;
-            return { close: () => handle.close(),
-                writeFile: async data => {
-                    if (!directory && mode === "partial-write") { await handle.writeFile(data.slice(0, 19)); await pause(); }
-                    await handle.writeFile(data);
-                },
-                sync: async () => {
-                    await handle.sync();
-                    if (!directory && mode === "flushed" && !renamed) await pause();
-                    if (directory && mode === "directory-synced" && renamed) await pause();
-                }
-            };
-        },
-        rename: async (...args) => {
-            if (mode === "before-rename") await pause();
-            await fs.promises.rename(...args);
-            renamed = true;
-            if (mode === "after-rename") await pause();
-        }
-    };
+    const io = crashWriterIO(dir, mode, pause);
     const session = new ProjectSession({ serialize: () => content, path: { current: project },
         write: async (file, bytes) => { await atomicWrite(file, bytes, io); return true; },
         recover: snapshot => atomicWrite(recovery, JSON.stringify(snapshot)), status: () => {} });
@@ -177,8 +155,8 @@ if (process.argv[2] === "--child") {
             throw error;
         }
     }
-    const renamed = new Set(["after-rename", "directory-synced"]);
-    for (const phase of ["editing", "partial-write", "flushed", "before-rename", "after-rename", "directory-synced"]) {
+    const renamed = new Set(["after-rename", "directory-sync-attempted"]);
+    for (const phase of ["editing", "partial-write", "flushed", "before-rename", "after-rename", "directory-sync-attempted"]) {
         test(`forced process exit: ${phase}`, { timeout: 20000 }, async () => {
             const dir = await killAt(phase);
             try {
@@ -233,7 +211,7 @@ if (process.argv[2] === "--child") {
             }
         });
     }
-    for (const phase of ["dep-partial", "dep-commit-before-dirsync", "dep-commit-dirsynced", "dep-unlinked"]) {
+    for (const phase of ["dep-partial", "dep-commit-before-dirsync", "dep-commit-dirsync-attempted", "dep-unlinked"]) {
         test(`forced process exit: ${phase}`, { timeout: 20000 }, async () => {
             const dir = await killAt(phase);
             const dest = path.join(dir, "destination");
@@ -246,7 +224,7 @@ if (process.argv[2] === "--child") {
                     assert.ok(index >= 0);
                     assert.equal(fs.readFileSync(path.join(dest, parsed.stage, String(index)), "utf8"), "PARTIAL");
                     assert.equal(fs.existsSync(path.join(dest, "color.png")), false);
-                } else if (phase === "dep-unlinked" || phase === "dep-commit-dirsynced") {
+                } else if (phase === "dep-unlinked" || phase === "dep-commit-dirsync-attempted") {
                     assert.equal(fs.existsSync(journal), false);
                     assert.equal(fs.readFileSync(path.join(dest, "color.png"), "utf8"), "owned texture");
                     if (phase === "dep-unlinked") {

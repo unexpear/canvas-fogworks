@@ -5,6 +5,7 @@
  */
 const fs = require("fs"), path = require("path"), os = require("os");
 const { fork, spawnSync } = require("child_process");
+const { crashWriterIO } = require("./crash-writer-io");
 const hash = "a".repeat(64);
 
 function progress(x) {
@@ -39,30 +40,7 @@ async function child(mode, dir) {
         process.send({ ready: true });
         await new Promise(() => { setInterval(() => {}, 1000); });
     };
-    let renamed = false;
-    const io = { ...fs.promises,
-        open: async (file, ...args) => {
-            const handle = await fs.promises.open(file, ...args);
-            const directory = file === dir;
-            return { close: () => handle.close(),
-                writeFile: async data => {
-                    if (!directory && mode === "partial-write") { await handle.writeFile(data.slice(0, 19)); await pause(); }
-                    await handle.writeFile(data);
-                },
-                sync: async () => {
-                    await handle.sync();
-                    if (!directory && mode === "flushed" && !renamed) await pause();
-                    if (directory && mode === "directory-synced" && renamed) await pause();
-                }
-            };
-        },
-        rename: async (...args) => {
-            if (mode === "before-rename") await pause();
-            await fs.promises.rename(...args);
-            renamed = true;
-            if (mode === "after-rename") await pause();
-        }
-    };
+    const io = crashWriterIO(dir, mode, pause);
     await createProgressFile(dir, hash, { io }).write(progress(2));
     throw new Error("Crash checkpoint was not reached");
 }
@@ -91,8 +69,8 @@ if (process.argv[2] === "--child") {
             throw error;
         }
     }
-    const renamed = new Set(["after-rename", "directory-synced"]);
-    for (const phase of ["partial-write", "flushed", "before-rename", "after-rename", "directory-synced"]) {
+    const renamed = new Set(["after-rename", "directory-sync-attempted"]);
+    for (const phase of ["partial-write", "flushed", "before-rename", "after-rename", "directory-sync-attempted"]) {
         test(`gameplay save survives forced process exit: ${phase}`, { timeout: 30000 }, async () => {
             const dir = await killAt(phase);
             try {
