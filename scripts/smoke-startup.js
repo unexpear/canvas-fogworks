@@ -22,6 +22,11 @@ const target = packaged
     ? path.resolve(ROOT, process.argv[packagedAt + 1] || "")
     : require("electron");
 const args = packaged ? [] : [path.join(ROOT, "dist", "electron", "main.js")];
+// The headless Ubuntu runner blocklists WebGL. Only opt in for the generated
+// project fixture, leaving normal launches and hardware validation untouched.
+if (projectOpen && process.argv.includes("--software-webgl")) {
+    args.unshift("--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist");
+}
 const TIMEOUT_MS = 45_000;
 const READY = historical
     ? `VDE_HISTORICAL_MIGRATION_READY ${historicalSchema}`

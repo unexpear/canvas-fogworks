@@ -14,10 +14,15 @@ cleanup() {
 }
 trap cleanup EXIT
 
+project_flags=()
+if [[ ${1:-} == --ubuntu-runner ]]; then
+    project_flags+=(--software-webgl)
+fi
+
 smoke() {
     echo "Testing $1"
     node scripts/smoke-startup.js --packaged "$1"
-    node scripts/smoke-startup.js --packaged "$1" --project-open
+    node scripts/smoke-startup.js --packaged "$1" --project-open "${project_flags[@]}"
 }
 
 dpkg-deb -x "$output/canvas-fogworks_${version}_amd64.deb" "$work/ubuntu"
