@@ -1,6 +1,6 @@
 # Animation workflow
 
-<!-- describes: src/core/document/AnimationController.ts, src/core/runtime/AnimationPlayback.ts, src/core/runtime/AnimationWorld.ts, src/app/AnimationPanel.tsx, src/app/TimelineTransport.tsx, src/app/App.tsx -->
+<!-- describes: src/core/document/AnimationController.ts, src/core/runtime/AnimationPlayback.ts, src/core/runtime/AnimationWorld.ts, src/core/import/Aseprite.ts, src/core/actions/asepriteImport.ts, src/app/ImportPlacement.ts, src/app/AnimationPanel.tsx, src/app/TimelineTransport.tsx, src/app/App.tsx -->
 <!-- re-read 2026-10-04: the inspector shows the document save-migration editor. Animation authoring is unchanged. -->
 <!-- re-read 2026-10-02: Play, scrub, key, hold and onion skin are TimelineTransport.tsx.
      App.tsx still owns the preview clock, keyframe actions, one-shot restart and clip selection.
@@ -11,7 +11,8 @@ shared by 2D editing and animated 2D planes/billboards in the 3D workspace.
 
 ## Author and preview
 
-1. Enable Timeline or import an Aseprite file (its tags become clips).
+1. Enable Timeline or import an Aseprite file. On import, the editor selects the
+   new node and turns valid tags into clips.
 2. Expand **Animation clips and states** above the timeline. Choose a clip or create one
    with a name, inclusive From/To frames and Loop setting.
 3. Use timeline Play to preview the chosen range. Scrubbing pauses preview. A one-shot
@@ -26,6 +27,19 @@ Controller and clip edits are undoable and saved. Preview selection and running 
 Timeline removal is disabled while named clips still depend on it; remove those clips first.
 The panel refuses deletion/renaming of a clip still used by a controller. Imported or manually
 edited missing clip/driver references remain loadable and are reported for repair.
+
+## Aseprite imports
+
+The editor places one animated image at the center of the current view, using the file's
+original canvas dimensions. Tags outside the file's timeline are skipped with a console
+warning. If a clip named `Walk` already exists, the editor names the new clip `Walk (2)`
+and increments the number until the name is unique.
+
+The importer derives a single frame rate from the shortest positive frame duration,
+so variable frame durations can change. If the project already has a timeline, it keeps
+its frame rate, clips, tracks and controller references. The editor rejects the import
+if the converted timing requires fractional project frames. One undo removes the image
+and restores the previous timeline and clips.
 
 ## Runtime contract
 
@@ -64,8 +78,6 @@ stored driver.
 Composed 2D visuals now sample timeline tracks and image source rectangles in the 3D renderer.
 Sprite atlas crops share one uploaded texture and preserve nearest-neighbor filtering when authored.
 Schema 78 additionally imports native glTF TRS tracks and four-influence skins. Choose a clip in the 3D inspector, Run to play or scrub an enabled timeline to preview. STEP, LINEAR and CUBICSPLINE sampling and two-clip pose blending are supported. CPU skinning is bounded to 100,000 vertices and 128 joints per skin. Morph weights (at most 8 targets) are applied before skinning. Skins of at most 16 joints upload a palette and deform in the vertex shader; larger skins stay on the CPU path, which is the reference for the same formula. A 3D `fade` crossfades from the previous clip when the selected clip changes during a run. This is not a complete character-animation system.
-
-Aseprite imports now preserve the existing project frame rate and clips. Incoming frames are converted only when exact integer-frame timing is possible; incompatible timing is explicitly refused. Colliding names receive numeric suffixes. Existing tracks and controller references are unchanged, and import remains one undoable transaction.
 
 The implementation follows the existing inclusive `Clips.ts` contract. Transition condition/at-end
 behavior was checked against [Godot's animation state machine documentation](https://docs.godotengine.org/en/stable/tutorials/animation/animation_tree.html);

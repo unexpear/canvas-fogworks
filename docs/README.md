@@ -68,7 +68,9 @@ For clip browsing, preview and state-driven playback, see [Animation workflow](A
 - **Product direction:** dual-track — visual/pixel editing and game authoring are equal products over one shared engine; 3D extends that engine through the boundary in [3D-FOUNDATION.md](3D-FOUNDATION.md).
 - **Stack:** TypeScript (strict) · React 19 · Electron 43 · esbuild · Jest (ts-jest).
 - **Engine version:** `CURRENT_VERSION = "0.0.5"` (`src/core/document/Document.ts`).
-- **Verify everything:** `npm run check` (typecheck + lint + test + build).
+- Run `npm run check` for type checking, lint, tests and the build. Run `npm run doc-drift` separately
+  after committing documentation updates. It compares the last commit for each document with
+  the history of its declared sources.
 - **Tests:** more than 2,000 across core, runtime, renderer, Electron confinement, project workflows, and import workflows; the test runner reports the exact current count.
 - **Verify the tests themselves:** `npm run mutate:dimensions` (402 mutants; 400 killable plus two deliberate controls) — breaks the paint arithmetic
   on purpose in the ways a square fixture cannot see. Not in `check`: it runs the suite per mutant,
@@ -122,17 +124,21 @@ src/
                 there in the SAME commit; see TESTING.md)
   editor/       EditorState + tools/ (Select/Move/Shape/Pen/Raster,
                 ToolController)
-  app/          App.tsx — the shell: workspace tabs (Design/Paint/
-                Animate/Map), a 48px tool strip, a fixed-height tool
-                options row, Layers + Inspector, status bar. The
-                native menu owns File/Edit/View/Developer/Help and
-                reaches the renderer through ONE `menu-command`
-                channel carrying a command string.
+  app/          index.tsx mounts App.tsx, the editor shell. It handles
+                native File/Edit/View/Developer/Help commands through
+                the `menu-command` channel.
+                AppShellControls.tsx — Design, Paint, Animate, Map and 3D
+                workspaces, transform controls and runtime controls
+                DocumentControls.tsx — document toolbar and timeline toggle
+                LayersPanel.tsx — layer tree, search and drag targets
+                NodeInspectorSections.tsx — states, slots, variants and metadata
+                FoldersDrawer.tsx — folder selection and asset decoding
+                ImportPlacement.ts — places images, sequences, Aseprite
+                animations, SVG paths and tile maps in the document
   renderer/     RenderModel (pure display list) + emitSVG /  (read-only)
                 emitCanvas / emitWebGL backends + ImageCache/TextRaster +
                 renderScene selector (SVG/Canvas/WebGL — all three agree pixel-for-pixel
                 on gradients, nine-slice, clipping and blend modes)
-  app/          App.tsx + React bootstrap
   app/theme/    Cursors (generated: the tool in your hand, as the
                 pointer) + AlignIcons (four bars, so text alignment
                 stops borrowing the glyphs that MOVE a node)
@@ -140,7 +146,8 @@ src/
                 confine.js — the ONE containment rule, in its own
                 module because main.js opens a window on require
                 and so could only ever be grep-tested
-scripts/build.js   three esbuild builds -> dist/{app,electron}
+scripts/build.js   five esbuild bundles for the editor, 2D and 3D players,
+                   Electron main process and preload script -> dist/{app,electron}
 scripts/{check-module-headers,check-doc-drift}.js   lint + doc-staleness tripwire
 scripts/menu-command.js   fire a native menu item in the running app (main-process
                           inspector); the only reliable way — an accelerator never

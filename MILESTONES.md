@@ -23,6 +23,10 @@ for limits and verification; this does not complete the broader engine milestone
 > passing, which is now itself a reported condition.
 
 <!-- describes: src/core, src/editor, src/renderer -->
+<!-- re-read 2026-12-19 after 389ab23. NodeInspectorSections.tsx now handles states, slots,
+     variants and metadata. ImportPlacement.ts places prepared 2D imports. The pipe test follows
+     the named "back" binding through platformerInput to input.down. SHELL-001 remains open.
+     Milestone status and historical slice counts are unchanged. -->
 <!-- re-read 2026-10-04: schema 90 stores the optional save-migration list. Milestone status and historical slice counts are unchanged. -->
 <!-- re-read 2026-10-02: the 2D game package can carry an optional saveMigrations list. Milestone
      status and historical slice counts are unchanged. -->
