@@ -116,8 +116,12 @@ function createWindow() {
             return;
         }
         if (PROJECT_OPEN_SMOKE) {
-            // A fully hidden Chromium window lays the flex viewport out at height zero. Show it
-            // off-screen so the smoke exercises real canvas and fixed-pixel gizmo dimensions.
+            // Xvfb can suspend animation frames outside its virtual screen. Texture
+            // uploads and animation playback both need a visible rendering surface.
+            if (process.env.VDE_SMOKE_VIRTUAL_DISPLAY === "1") {
+                mainWindow.setPosition(0, 0);
+                mainWindow.webContents.setBackgroundThrottling(false);
+            }
             mainWindow.showInactive();
             // Give React's effects time to subscribe, then send exactly what the Open dialog sends.
             setTimeout(async () => {
@@ -334,7 +338,7 @@ ipcMain.on("project-open-result", (event, result) => {
             // rather than merely proving that the current schema deserializes.
             const hydrated = await mainWindow.webContents.executeJavaScript(`new Promise(resolve => {
                 document.querySelector('button[title="3D workspace"]')?.click();
-                const deadline = Date.now() + 5000;
+                const deadline = Date.now() + 15000;
                 let selected = false;
                 const check = () => {
                     const canvas = document.querySelector('canvas');
@@ -421,6 +425,8 @@ ipcMain.on("project-open-result", (event, result) => {
                         material: document.querySelector('[data-material-slot="0"]')?.value ?? null,
                         textures: canvas?.__vde3D?.textures?.size ?? null,
                         readyTextures: canvas?.__vde3D?.readyTextures?.size ?? null,
+                        pendingUploads: canvas?.__vde3D?.uploads?.length ?? null,
+                        visibility: document.visibilityState,
                         hostSize: canvas?.parentElement
                             ? [canvas.parentElement.clientWidth, canvas.parentElement.clientHeight]
                             : null,

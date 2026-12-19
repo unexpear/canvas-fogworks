@@ -21,7 +21,8 @@ const historicalSchema = schemaAt >= 0 ? process.argv[schemaAt + 1] || "" : "";
 const target = packaged
     ? path.resolve(ROOT, process.argv[packagedAt + 1] || "")
     : require("electron");
-const args = packaged ? [] : [path.join(ROOT, "dist", "electron", "main.js")];
+const entry = path.join(ROOT, "dist", "electron", "main.js");
+const args = packaged ? [] : [entry];
 // The headless Ubuntu runner blocklists WebGL. Only opt in for the generated
 // project fixture, leaving normal launches and hardware validation untouched.
 if (projectOpen && process.argv.includes("--software-webgl")) {
@@ -50,8 +51,8 @@ if (!fs.existsSync(target)) {
     console.error(`Startup smoke target does not exist: ${target}`);
     process.exit(2);
 }
-if (!packaged && !fs.existsSync(args[0])) {
-    console.error(`Built Electron main process does not exist: ${args[0]}; run npm run build first.`);
+if (!packaged && !fs.existsSync(entry)) {
+    console.error(`Built Electron main process does not exist: ${entry}; run npm run build first.`);
     process.exit(2);
 }
 
@@ -60,7 +61,8 @@ let settled = false;
 if (projectOpen) {
     fs.copyFileSync(path.join(ROOT, "src", "core", "tests", "fixtures", "triangle.gltf"), smokeModel);
     const texturedModel = JSON.parse(fs.readFileSync(smokeModel, "utf8"));
-    texturedModel.images = [{ uri: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nkwAAAAASUVORK5CYII=" }];
+    // A 1x1 opaque white RGBA PNG. The test requires a successful texture decode and GPU upload.
+    texturedModel.images = [{ uri: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4////fwAJ+wP9KobjigAAAABJRU5ErkJggg==" }];
     texturedModel.textures = [{ source: 0 }];
     texturedModel.materials[0].pbrMetallicRoughness.baseColorTexture = { index: 0 };
     texturedModel.materials[0].pbrMetallicRoughness.metallicFactor = 0.4;
