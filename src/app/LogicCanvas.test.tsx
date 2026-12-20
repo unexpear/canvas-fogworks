@@ -15,7 +15,7 @@ function createBoard() {
     const items = logicCatalog();
     let graph = starterBehaviorGraph();
     function Board({ name }: { name: string }) {
-        const [selected, pick] = useState("");
+        const [selected, pick] = useState<string[]>([]);
         const [value, setValue] = useState(graph);
         const commit = (next: typeof graph) => {
             expect(behaviorGraphError(next)).toBeNull();
@@ -28,7 +28,7 @@ function createBoard() {
             onAdd={(item, from) => {
                 const added = addLogicNode(value, item, from);
                 commit(added.graph);
-                pick(added.id);
+                pick([added.id]);
                 return added.id;
             }}/>;
     }
@@ -54,10 +54,10 @@ beforeEach(() => {
 afterEach(() => { board.dispose(); localStorage.clear(); });
 
 // jsdom exposes pointer coordinates through MouseEvent and has no native hit testing.
-function pointer(selector: string, type: string, x: number, y: number) {
+function pointer(selector: string, type: string, x: number, y: number, shiftKey = false) {
     act(() => {
         board.get(selector).dispatchEvent(new MouseEvent(type, {
-            bubbles: true, cancelable: true, button: type === "contextmenu" ? 2 : 0, clientX: x, clientY: y
+            bubbles: true, cancelable: true, button: type === "contextmenu" ? 2 : 0, clientX: x, clientY: y, shiftKey
         }));
     });
 }
@@ -155,6 +155,44 @@ test("a final pointer move batched with release persists the same position shown
     board.render("door");
     board.render("goal");
     expect(position("count")).toEqual(moved);
+});
+
+test("Shift-drag selects cards in either direction at zoom, then a drag moves the entire selection", () => {
+    const selected = () => [...board.host.querySelectorAll<HTMLElement>(".lg-card.chosen")].map(el=>el.dataset.logicNode);
+    const before = ["count","check","win"].map(position);
+    act(()=>board.ref.current!.zoom(2));
+    pointer(canvas, "pointerdown", 1320, 405, true);
+    pointer(canvas, "pointermove", 440, 95);
+    expect(board.get(".lg-marquee").style.width).toBe("880px");
+    expect(selected()).toEqual(["count","check"]);
+    pointer(canvas,"pointerup",440,95);
+    expect(board.host.querySelector(".lg-marquee")).toBeNull();
+    expect(selected()).toEqual(["count","check"]);
+    pointer(card("count"), "pointerdown", 550, 220);
+    pointer(canvas,"pointermove",630,270);
+    expect(position("count")).toEqual([before[0][0]+40,before[0][1]+25]);
+    expect(position("check")).toEqual([before[1][0]+40,before[1][1]+25]);
+    expect(position("win")).toEqual(before[2]);
+    act(()=>board.ref.current!.cancel());
+    expect(["count","check","win"].map(position)).toEqual(before);
+    pointer(card("check"),"pointerdown",940,220);
+    pointer(canvas,"pointerup",990,320);
+    expect(position("count")).toEqual([before[0][0]+25,before[0][1]+50]);
+    expect(position("check")).toEqual([before[1][0]+25,before[1][1]+50]);
+    expect(selected()).toEqual(["count","check"]);
+    pointer(card("check"),"pointerdown",990,320,true);
+    expect(selected()).toEqual(["count"]);
+    pointer(canvas,"pointerdown",990,320,true);
+    pointer(canvas,"pointermove",1990,520);
+    act(()=>board.ref.current!.cancel());
+    expect(selected()).toEqual(["count"]);
+    pointer(canvas,"pointerdown",1500,800);
+    pointer(canvas,"pointerup",1500,800);
+    expect(selected()).toEqual([]);
+    board.render("other");
+    board.render("goal");
+    expect(position("count")).toEqual([before[0][0]+25,before[0][1]+50]);
+    expect(position("check")).toEqual([before[1][0]+25,before[1][1]+50]);
 });
 
 test("Escape cancels wire, menu and move gestures, leaving a later pointer release harmless", () => {

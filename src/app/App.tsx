@@ -25,7 +25,7 @@ import { AnimationPanel } from "./AnimationPanel";
 import { SetClipsAction } from "../core/actions/SetClipsAction";
 import { SetAnimationControllerAction } from "../core/actions/SetAnimationControllerAction";
 import { findClip } from "../core/document/Clips";
-import { applyAnimations, applyMotionFades, sampleClip } from "../core/runtime/AnimationPlayback";
+import { sampleClip } from "../core/runtime/AnimationPlayback";
 import { animateWorld2D } from "../core/runtime/AnimationWorld";
 import { ActionDispatcher } from "../core/actions/ActionDispatcher";
 import { createEmptyDocument, CURRENT_VERSION } from "../core/document/Document";
@@ -127,12 +127,12 @@ import { clampSides, POLYGON_DEFAULT_SIDES, POLYGON_MIN_SIDES, POLYGON_MAX_SIDES
 import { Tileset, findTileset, tilesetTile, copyTileset, withTileWeight } from "../core/document/Tileset";
 import { SetTilesetsAction } from "../core/actions/SetTilesetsAction";
 import { generateUUID } from "../core/ids/UUID";
-import { worldFrom, stepWorld, applyWorld, movedIds, stepsFor, applyCommands, applyFacing, facedIds, applyCells, applySpawns, applyTileAnimations, playBounds, runReadout } from "../core/runtime/World";
+import { movedIds, stepsFor, facedIds, playBounds, runReadout } from "../core/runtime/World";
 import { marioRules } from "../core/runtime/Rules";
-import { applyPose } from "../core/runtime/Parts";
+import { gameplayFrame2D, gameplayFrame3D } from "../core/runtime/GameplayFrame";
 import { restartRun, respawnRun } from "../core/runtime/RunFlow";
 import { EDITOR_CAMPAIGN_GAME_ID, emptyCampaign, openCampaignLevel, rememberLeavingLevel } from "../runtime/CampaignProgress";
-import { advanceWorld3D, applyWorld3D, respawnRun3D, restartRun3D, takeWorldSounds, World3DState } from "../core/runtime/World3D";
+import { advanceWorld3D, respawnRun3D, restartRun3D, takeWorldSounds, World3DState } from "../core/runtime/World3D";
 import { playerEntityId } from "../core/document/Entity";
 import { RuntimeProject } from "./LevelTransitionWorkflow";
 import { followCamera } from "../core/runtime/Camera";
@@ -152,8 +152,9 @@ import { emitRotateGizmo3D, emitScaleGizmo3D, emitTranslateGizmo3D } from "../re
 import { Spatial3D } from "../core/document/Spatial3D";
 import { interact3D } from "../core/runtime/Gameplay3D";
 import { interactGameplay2D } from "../core/runtime/GameplaySession";
+import { InputDevices } from "../core/runtime/InputDevices";
 import { InputActions, ActionBindings } from "../core/runtime/InputActions";
-import { browserInputStorage, platformerInput, readInputSettings, spatialInput } from "../core/runtime/InputSettings";
+import { browserInputStorage, platformerInput, readInputSettings, spatialInput, stepPlatformerInput } from "../core/runtime/InputSettings";
 import { handleGameKey, onInputFocusLoss } from "../core/runtime/InputKeyboard";
 import { InputSettingsHost } from "./InputSettingsHost";
 import { SetSpatial3DAction } from "../core/actions/SetSpatial3DAction";
@@ -640,14 +641,17 @@ export function App() {
     const [controlsOpen, setControlsOpen] = useState(false);
     const inputActionsRef = useRef<InputActions | null>(null);
     if (!inputActionsRef.current) inputActionsRef.current = new InputActions(readInputSettings(browserInputStorage()));
+    const [devices] = useState(() => new InputDevices(inputActionsRef.current!));
+    const touchLayer = useRef<HTMLDivElement>(null);
+    const closeControls = useCallback(() => setControlsOpen(false), []);
     const releaseHeldInput = useCallback(() => {
-        inputActionsRef.current!.clear();
+        devices.reset();
         es.input = platformerInput(inputActionsRef.current!);
-    }, [es]);
+    }, [es, devices]);
     const applyInputBindings = useCallback((bindings: ActionBindings) => {
         inputActionsRef.current!.rebind(bindings);
-        es.input = platformerInput(inputActionsRef.current!);
-    }, [es]);
+        releaseHeldInput();
+    }, [releaseHeldInput]);
 
     const dispatcherRef = useRef<ActionDispatcher | null>(null);
     if (!dispatcherRef.current) {
@@ -668,6 +672,10 @@ export function App() {
                 if (api) return api.saveFile(path, content, source);
                 localStorage.setItem(BROWSER_DOCUMENT_KEY, content);
                 return true;
+            },
+            onConflict: async (choice, path) => {
+                if (choice === "copy") await window.electronAPI?.requestSaveAs();
+                else await window.electronAPI?.reloadProject(path);
             },
             recover: async snapshot => {
                 if (window.electronAPI) await window.electronAPI.writeRecovery(snapshot);
@@ -1139,6 +1147,24 @@ export function App() {
         setTool(def.defaultTool);
     }, [setTool]);
 
+    const syncPlayInput = useCallback(() => {
+        es.input = platformerInput(inputActionsRef.current!);
+        if (!es.playing) return;
+        if (inputActionsRef.current!.pressed("interact")) {
+            const runtimeDoc = runtimeProjectRef.current.document ?? dispatcher.getDocument();
+            const player = playerEntityId(runtimeDoc.nodes.values());
+            if (world3dRef.current && workspaceRef.current.id === "3d" && player) {
+                const taken = takeWorldSounds(interact3D(runtimeDoc, world3dRef.current, player));
+                for (const sound of taken.sounds) void audioRef.current?.play(sound);
+                world3dRef.current = taken.world;
+            }
+            else if (es.world) { const result = interactGameplay2D(runtimeDoc, es.world, player); es.world = result.world; result.sounds.forEach(sound => { void audioRef.current?.play(sound); }); }
+            refresh();
+        }
+    }, [es, dispatcher, refresh]);
+    useEffect(() => devices.attach(touchLayer.current, workspace === "3d", syncPlayInput),
+        [devices, workspace, syncPlayInput]);
+
     useEffect(() => {
         const target = canvasRef.current;
         if (!target) return;
@@ -1265,7 +1291,6 @@ export function App() {
             if (gizmoDrag3dRef.current) { gizmoDrag3dRef.current = null; e.preventDefault(); return; }
             projectToolsRef.current!.controller.onMouseUp(e);
         };
-        const syncPlayInput = () => { es.input = platformerInput(inputActionsRef.current!); };
         const handleKeyDown = (e: KeyboardEvent) => {
             if (logicOpenRef.current) return;
             const toolController = projectToolsRef.current!.controller;
@@ -1281,17 +1306,6 @@ export function App() {
             if (document.body.dataset.inputCapturing === "1" || e.defaultPrevented || e.isComposing) return;
             if (es.playing && handleGameKey(inputActionsRef.current!, e, true)) {
                 syncPlayInput();
-                if (inputActionsRef.current!.pressed("interact")) {
-                    const runtimeDoc = runtimeProjectRef.current.document ?? dispatcher.getDocument();
-                    const player = playerEntityId(runtimeDoc.nodes.values());
-                    if (world3dRef.current && workspaceRef.current.id === "3d" && player) {
-                        const taken = takeWorldSounds(interact3D(runtimeDoc, world3dRef.current, player));
-                        for (const sound of taken.sounds) void audioRef.current?.play(sound);
-                        world3dRef.current = taken.world;
-                    }
-                    else if (es.world) { const result = interactGameplay2D(runtimeDoc, es.world, player); es.world = result.world; result.sounds.forEach(sound => { void audioRef.current?.play(sound); }); }
-                    refresh();
-                }
                 return;
             }
             // A shortcut must never fire while someone is typing in the inspector — Delete
@@ -1405,10 +1419,66 @@ export function App() {
             removeFocusListener();
             target.removeEventListener("wheel", handleWheel);
         };
-    }, [releaseHeldInput, setTool]);
+    }, [releaseHeldInput, setTool, syncPlayInput]);
+
+    const resetPlayClocks = () => {
+        es.worldClock = es.world ? { accumulator: 0, lastAt: Date.now() } : null;
+        world3dLastAtRef.current = world3dRef.current ? Date.now() : null;
+    };
+    const beginRun = () => {
+        const entry = dispatcher.getDocument();
+        es.world = es.playing && workspace !== "3d" ? restartRun(entry) : null;
+        world3dRef.current = es.playing && workspace === "3d" ? restartRun3D(entry) : null;
+        resetPlayClocks();
+    };
+
+    // The world that requested the load also owns the campaign snapshot and any failure.
+    const followLevel = async (target: string) => {
+        const world = world3dRef.current ?? es.world;
+        if (!world || transitionLoadingRef.current !== null) return;
+        transitionLoadingRef.current = target;
+        try {
+            const api = window.electronAPI;
+            if (!api) throw new Error("Level transitions require the desktop editor.");
+            const runtime = runtimeProjectRef.current;
+            const profile = world3dRef.current ? "3d" : "2d";
+            const campaign = rememberLeavingLevel(campaignRef.current, profile, world, EDITOR_CAMPAIGN_GAME_ID,
+                runtime.filePath ?? currentFilePathRef.current, es.controlled);
+            // A restart or Stop invalidates the pending load and clears its marker.
+            if (!await runtime.transition(api, currentFilePathRef.current, target) || !es.playing) return;
+            const runtimeDoc = runtime.document!;
+            const opened = openCampaignLevel(runtimeDoc, campaign, runtime.filePath!, profile, EDITOR_CAMPAIGN_GAME_ID);
+            releaseHeldInput();
+            audioRef.current?.stop();
+            es.frame = frameOnLoad(runtimeDoc);
+            es.controlled = playerEntityId(runtimeDoc.nodes.values());
+            es.world = opened.world2d;
+            world3dRef.current = opened.world3d;
+            campaignRef.current = opened.campaign;
+            resetPlayClocks();
+            runBoundsRef.current = null;
+            runOutcomeRef.current = null;
+            setRunOutcome(null);
+            setLastEvent(null);
+            prevComputedRef.current = null;
+        } catch (error) {
+            setFileStatus(`Level transition to ${target} failed: ${String(error)}`);
+            if (world3dRef.current) world3dRef.current = { ...world3dRef.current, outcome: "lost", transitionTo: null };
+            if (es.world) es.world = { ...es.world, outcome: "lost", transitionTo: null };
+            runOutcomeRef.current = "lost";
+            setRunOutcome("lost");
+        }
+        transitionLoadingRef.current = null;
+        refresh();
+    };
 
     useEffect(() => {
         if (canvasRef.current) {
+            // Crossing between 2D and 3D workspaces ends the old run before another profile can step it.
+            if (es.playing && (workspace === "3d") !== !!world3dRef.current) {
+                toggleRuntime();
+                return;
+            }
             // PLAY MODE (M7): the scene is the prototype's current state, or a frame part-way
             // between two of them. Both are ordinary DOCUMENTS produced by a pure function, so
             // everything below — geometry, picking, both backends — is unchanged; an animation
@@ -1432,8 +1502,10 @@ export function App() {
             // only place that knows the clock, which is why the accumulator lives here and the
             // physics does not. `stepsFor` caps a long gap (a backgrounded tab) rather than
             // spending 600 derivations on the frame that resumes.
+            const activeWorld = workspace === "3d" ? world3dRef.current : es.world;
+            devices.update(!!(es.playing && activeWorld?.outcome === "running" && !activeWorld.transitionTo
+                && !activeWorld.behaviorState?.debug.paused && !logicOpenRef.current));
             let worldMoved: Set<string> | null = null;
-            let played: ReadonlyDocument = timed;
             if (es.playing && workspace === "3d" && world3dRef.current) {
                 const now3d = Date.now(), last3d = world3dLastAtRef.current ?? now3d;
                 const inputs3d = es.controlled ? new Map([[es.controlled, spatialInput(inputActionsRef.current!)]]) : new Map();
@@ -1443,16 +1515,7 @@ export function App() {
                 world3dRef.current = stepped3d.world;
                 world3dLastAtRef.current = now3d;
                 if (world3dRef.current.diagnostics?.length) setFileStatus(world3dRef.current.diagnostics[0]);
-                if (world3dRef.current.transitionTo && es.world) {
-                    es.world = { ...es.world, transitionTo: world3dRef.current.transitionTo };
-                }
-                if (world3dRef.current.outcome !== "running"
-                    && runOutcomeRef.current !== world3dRef.current.outcome) {
-                    runOutcomeRef.current = world3dRef.current.outcome;
-                    setRunOutcome(world3dRef.current.outcome);
-                }
-            }
-            if (es.playing && es.world && es.worldClock && !(workspace === "3d" && world3dRef.current?.behaviorState?.debug.paused)) {
+            } else if (es.playing && es.world && es.worldClock) {
                 const now = Date.now();
                 const spend = stepsFor(es.worldClock.accumulator, (now - es.worldClock.lastAt) / 1000);
                 const before = es.world;              // what the last frame DREW, for the dirty set
@@ -1477,7 +1540,8 @@ export function App() {
                     // popped another coin, 2 spawns where the level authored 1 — and a BROKEN
                     // brick's cell must stop being solid, which only a step that reads the
                     // stamped document can see.
-                    const step = stepGameplay(base, world, { controlled: es.controlled, bounds: runBoundsRef.current, input: es.input });
+                    const step = stepGameplay(base, world, { controlled: es.controlled, bounds: runBoundsRef.current,
+                        input: stepPlatformerInput(inputActionsRef.current!, es.input) });
                     // THE RULES RUN PER STEP, INSIDE THE LOOP. A frame may earn five steps, and
                     // batching the commands to the end of it would delay every bounce by up to four
                     // — measured at 14.25px on a stomp. The physics still decides nothing: it
@@ -1502,61 +1566,6 @@ export function App() {
                 }
                 es.world = world;
                 es.worldClock = { accumulator: spend.accumulator, lastAt: now };
-                if (world.transitionTo && transitionLoadingRef.current === null) {
-                    const target = world.transitionTo;
-                    transitionLoadingRef.current = target;
-                    const api = window.electronAPI;
-                    if (!api) {
-                        es.world = applyCommands(world, [{ kind: "endRun", outcome: "lost" }]);
-                        setRunOutcome("lost");
-                    } else {
-                        const leavingKey = runtimeProjectRef.current.filePath ?? currentFilePathRef.current;
-                        const profile = workspace === "3d" && world3dRef.current ? "3d" as const : "2d" as const;
-                        let nextCampaign = campaignRef.current;
-                        try {
-                            nextCampaign = rememberLeavingLevel(campaignRef.current, profile, profile === "3d" ? world3dRef.current! : world, EDITOR_CAMPAIGN_GAME_ID, leavingKey, es.controlled);
-                        } catch (error) {
-                            console.error("Campaign snapshot failed:", error);
-                            es.world = applyCommands(world, [{ kind: "endRun", outcome: "lost" }]);
-                            runOutcomeRef.current = "lost";
-                            setRunOutcome("lost");
-                            transitionLoadingRef.current = null;
-                        }
-                        if (transitionLoadingRef.current !== null) runtimeProjectRef.current.transition(api, currentFilePathRef.current, target).then(adopted => {
-                            if (!adopted || !es.playing) return;
-                            const runtimeDoc = runtimeProjectRef.current.document!;
-                            releaseHeldInput();
-                            audioRef.current?.stop();
-                            es.frame = frameOnLoad(runtimeDoc);
-                            es.controlled = playerEntityId(runtimeDoc.nodes.values());
-                            const arrived = runtimeProjectRef.current.filePath;
-                            if (arrived) {
-                                const opened = openCampaignLevel(runtimeDoc, nextCampaign, arrived, profile, EDITOR_CAMPAIGN_GAME_ID);
-                                es.world = opened.world2d;
-                                world3dRef.current = profile === "3d" ? opened.world3d : null;
-                                campaignRef.current = opened.campaign;
-                            } else {
-                                es.world = restartRun(runtimeDoc);
-                                world3dRef.current = profile === "3d" ? restartRun3D(runtimeDoc) : null;
-                            }
-                            world3dLastAtRef.current = Date.now();
-                            es.worldClock = { accumulator: 0, lastAt: Date.now() };
-                            runBoundsRef.current = null;
-                            runOutcomeRef.current = null;
-                            setRunOutcome(null);
-                            setLastEvent(null);
-                            prevComputedRef.current = null;
-                            transitionLoadingRef.current = null;
-                            refresh();
-                        }).catch(error => {
-                            console.error(`Level transition to ${target} failed:`, error);
-                            if (es.world) es.world = applyCommands(es.world, [{ kind: "endRun", outcome: "lost" }]);
-                            runOutcomeRef.current = "lost";
-                            setRunOutcome("lost");
-                            transitionLoadingRef.current = null;
-                        });
-                    }
-                }
                 // THE PREVIOUS WORLD IS PART OF THE QUESTION. A dirty set must name what changed
                 // since the LAST frame, not what disagrees with the stored document — a body that
                 // jumps and lands back on its authored position agrees with the document again, so
@@ -1594,34 +1603,18 @@ export function App() {
                 // is React state, so this schedules a repaint, and the loop is already asking for
                 // one every frame while a world is running.
                 if (world.events.length > 0) setLastEvent(world.events[world.events.length - 1]);
-                // A RUN THAT HAS ENDED SAYS SO ONCE, and the guard is what stops a setState on
-                // every frame of a finished run — which would re-render for ever.
-                if (world.outcome !== "running" && runOutcomeRef.current !== world.outcome) {
-                    runOutcomeRef.current = world.outcome;
-                    setRunOutcome(world.outcome);
-                }
-                // …and the bodies reach the scene the way the PLAYHEAD does: stamped onto a copy.
-                // …and then MIRRORED to face the way it is going. A sibling of applyWorld rather
-                // than part of it: this changes no box, so nothing derived from bounds can shift.
-                // …and POSED at the frame its distance has reached (M18). A third sibling, after
-                // the stamp and the mirror, and the last of them that changes what is DRAWN without
-                // changing what is THERE — `sourceRect` reaches no geometry, so no bounds, no
-                // camera clamp and no death plane can move because a character took a step.
-                // …and the CELLS this run has changed, stamped like the bodies are (M18). A bumped
-                // block is the level looking different for the length of a run, so it belongs on the
-                // derived copy beside the moved bodies rather than in the file.
-                // `applySpawns` FIRST, and it is the only one of these five that also ran BEFORE
-                // the step. It has to appear twice: once so the physics can collide with what was
-                // spawned, and once so it is drawn. Feeding only the picture would put a coin on
-                // screen that nothing can touch; feeding only the step would collide with one
-                // nobody can see.
-                played = applyTileAnimations(applyCells(
-                    applyPose(applyFacing(applyWorld(applySpawns(timed, world), world), world), world),
-                    world), world.time);
             }
-            if (es.playing) played = applyAnimations(played, workspace === "3d"
-                ? world3dRef.current?.animations : es.world?.animations);
-            const stored = applyParallax(played as ProjectDocument, es.viewport) as ReadonlyDocument;
+            const current = world3dRef.current ?? es.world;
+            if (es.playing && current) {
+                if (current.transitionTo) void followLevel(current.transitionTo);
+                if (current.outcome !== "running" && runOutcomeRef.current !== current.outcome) {
+                    runOutcomeRef.current = current.outcome;
+                    setRunOutcome(current.outcome);
+                }
+            }
+            const stored = es.playing && es.world
+                ? gameplayFrame2D(timed, es.world, es.viewport)
+                : applyParallax(timed, es.viewport);
             const doc: ReadonlyDocument = !es.playing
                 ? stored
                 : es.transition
@@ -1754,7 +1747,7 @@ export function App() {
                 const canvas = host.firstElementChild as HTMLCanvasElement;
                 canvas.style.width = `${host.clientWidth}px`;
                 canvas.style.height = `${host.clientHeight}px`;
-                const scene3d = es.playing && world3dRef.current ? applyMotionFades(applyWorld3D(doc, world3dRef.current), world3dRef.current.motionFades, world3dRef.current.time) : doc;
+                const scene3d = es.playing && world3dRef.current ? gameplayFrame3D(doc, world3dRef.current) : doc;
                 const runtimeAssets = es.playing && runtimeProjectRef.current.document ? runtimeProjectRef.current : null;
                 const frame3d = buildFrame3D(scene3d, runtimeAssets?.meshes ?? meshLibrary3dRef.current, host.clientWidth, host.clientHeight,
                     runtimeAssets?.environments ?? environmentLibrary3dRef.current, es.playing ? world3dRef.current?.time ?? 0 : (es.frame ?? 0) / (doc.timeline?.fps ?? 24));
@@ -1795,7 +1788,7 @@ export function App() {
             // which is what makes it a loop rather than a transition that happens to tick: a
             // transition ends and stops asking, and a world never does. It is armed only while
             // PLAYING, so an editing session still repaints on demand and costs nothing when idle.
-            if (es.playing && (es.transition || es.viewportTransition || es.world)) {
+            if (es.playing && (es.transition || es.viewportTransition || current)) {
                 if (es.transition && Date.now() - es.transition.startedAt >= es.transition.duration) es.transition = null;
                 requestAnimationFrame(() => refresh());
             }
@@ -2562,11 +2555,7 @@ export function App() {
         es.viewportTransition = null;
         if (es.playing) runtimeEntryFrameRef.current = es.frame;
         else es.frame = runtimeEntryFrameRef.current;
-        es.world = es.playing ? worldFrom(dispatcher.getDocument()) : null;
-        world3dRef.current = es.playing && workspace === "3d"
-            ? restartRun3D(dispatcher.getDocument()) : null;
-        world3dLastAtRef.current = es.playing && workspace === "3d" ? Date.now() : null;
-        es.worldClock = es.playing ? { accumulator: 0, lastAt: Date.now() } : null;
+        beginRun();
         es.controlled = es.playing
             ? (playerEntityId(dispatcher.getDocument().nodes.values()) ?? es.selectedNodeIds[0] ?? null)
             : null;
@@ -2593,12 +2582,9 @@ export function App() {
         runtimeProjectRef.current.reset();
         campaignRef.current = emptyCampaign();
         audioRef.current?.stop();
-        es.world = restartRun(dispatcher.getDocument());
+        beginRun();
         es.controlled = playerEntityId(dispatcher.getDocument().nodes.values());
         es.frame = runtimeEntryFrameRef.current;
-        if (workspace === "3d") world3dRef.current = restartRun3D(dispatcher.getDocument());
-        world3dLastAtRef.current = workspace === "3d" ? Date.now() : null;
-        es.worldClock = { accumulator: 0, lastAt: Date.now() };
         runOutcomeRef.current = null;
         setRunOutcome(null);
         setLastEvent(null);
@@ -2609,16 +2595,13 @@ export function App() {
     };
 
     const respawnRuntime = () => {
-        if (!es.world || !es.controlled) return;
+        if ((!es.world && !world3dRef.current) || !es.controlled) return;
         releaseHeldInput();
         audioRef.current?.stop();
         const runtimeDoc = runtimeProjectRef.current.document ?? dispatcher.getDocument();
-        es.world = respawnRun(runtimeDoc, es.world, es.controlled);
-        if (workspace === "3d" && world3dRef.current) {
-            world3dRef.current = respawnRun3D(runtimeDoc, world3dRef.current, es.controlled);
-            world3dLastAtRef.current = Date.now();
-        }
-        es.worldClock = { accumulator: 0, lastAt: Date.now() };
+        if (world3dRef.current) world3dRef.current = respawnRun3D(runtimeDoc, world3dRef.current, es.controlled);
+        else if (es.world) es.world = respawnRun(runtimeDoc, es.world, es.controlled);
+        resetPlayClocks();
         runOutcomeRef.current = null;
         setRunOutcome(null);
         setLastEvent(null);
@@ -2726,19 +2709,19 @@ export function App() {
                                 <Divider />
                 <RuntimeControls
                     playing={es.playing}
-                    canRestart={!!es.world}
+                    canRestart={!!(world3dRef.current ?? es.world)}
                     canRespawn={runOutcome === "lost" && !!es.controlled}
                     onTogglePlay={toggleRuntime}
                     onRestart={restartRuntime}
                     onRespawn={respawnRuntime}
                 />
                 <button type="button" aria-expanded={controlsOpen} aria-controls="editor-input-settings"
-                    title="Rebind named gameplay controls" onClick={() => setControlsOpen(open => !open)}
+                    title="Keyboard, gamepad and touch controls" onClick={() => setControlsOpen(open => !open)}
                     style={{ fontSize: 11, padding: "3px 8px", marginLeft: 4 }}>Controls</button>
                 {controlsOpen && <div id="editor-input-settings" role="region" aria-label="Input settings"
-                    style={{ position: "fixed", top: 46, right: 12, zIndex: 30, background: "#1c1c33", color: "#eee",
-                        border: "1px solid #444", padding: 8, maxWidth: 380, maxHeight: "70vh", overflow: "auto" }}>
-                    <InputSettingsHost onChange={applyInputBindings} onCaptureStart={releaseHeldInput} />
+                    style={{ position: "fixed", top: 46, right: 12, zIndex: 30, maxHeight: "calc(100vh - 56px)", overflow: "auto" }}>
+                    <InputSettingsHost devices={devices} onClose={closeControls}
+                        onChange={applyInputBindings} onCaptureStart={releaseHeldInput} />
                 </div>}
                 <Divider />
                 {ui.truncated && (
@@ -3211,19 +3194,21 @@ export function App() {
                     />
                 </div>
 
-                <div style={{ flex: 1, overflow: "hidden", position: "relative" }}>
+                <div className="cf-play-area" style={{ flex: 1, overflow: "hidden", position: "relative" }}>
                     {/* Imperative render surface (SVG or Canvas) fills the pane; React never touches its children. */}
                     <div
-                        ref={canvasRef}
+                        ref={canvasRef} className="cf-play-surface"
                         style={{ position: "absolute", inset: 0, cursor: canvasCursor }}
                     />
+                    <div ref={touchLayer} style={{ position: "absolute", inset: 0, pointerEvents: "none", zIndex: 6 }} />
                     {/* THE RUN'S HUD (M18 slice 37): tallies, power tier, star countdown — over
                         the canvas only while a world runs, reading `runReadout` fresh each frame
                         (the play loop already repaints every frame). This is the smallest honest
                         surface for state that was otherwise visible only in a debugger — the same
                         reasoning as the event status line, one shelf up. */}
-                    {es.playing && es.world && (() => {
-                        const r = runReadout(es.world, es.controlled);
+                    {es.playing && (() => {
+                        const r = es.world ? runReadout(es.world, es.controlled)
+                            : { tallies: [...(world3dRef.current?.tallies ?? [])], power: 0, starLeft: 0 };
                         if (r.tallies.length === 0 && r.power === 0 && r.starLeft === 0) return null;
                         return (
                             <div data-run-hud="1" style={{ position: "absolute", top: 8, left: 8,

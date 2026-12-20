@@ -18,6 +18,7 @@ import { parseUnityPackage, UnityAsset } from "../core/import/UnityPackage";
 import { scanCapabilities, Capability } from "../core/scan/CapabilityScan";
 import { exportSVG, TextLines } from "../core/export/ExportSVG";
 import { exportTiledMap } from "../core/export/ExportTiled";
+import { gameAssetOwners } from "../core/export/GameAssets3D";
 import { planSheet, sheetAtlas, sheetTooLarge, drawSheet, SheetPlan } from "../core/export/SpriteSheet";
 import { sliceGrid, sliceCells, sliceTrack } from "../core/import/SheetSlice";
 import { groupSequences } from "../core/import/Sequence";
@@ -237,7 +238,7 @@ export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImpo
     const [environmentFolder, setEnvironmentFolder] = useState<string | null>(null);
     const [environmentFiles, setEnvironmentFiles] = useState<{ path: string; name: string; bytes: number; relative: string }[]>([]);
     const [importNote, setImportNote] = useState<string | null>(null);
-    const [exported, setExported] = useState<string | null>(null);
+    const [exportResult, setExportResult] = useState<{ written: string } | { error: string } | null>(null);
     const [preview, setPreview] = useState<string | null>(null);
     /** The sheet the preview canvas is showing, or null for none. */
     const [sheet, setSheet] = useState<SheetPlan | null>(null);
@@ -303,6 +304,21 @@ export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImpo
     if (!api) {
         return <div style={{ fontSize: 11, color: "#666", padding: 8 }}>Folder access needs the desktop app.</div>;
     }
+
+    const runExport = async (kind: string, write: (folder: string) => Promise<string>, selected?: string) => {
+        if (busy) return;
+        setBusy(true);
+        setExportResult(null);
+        try {
+            const folder = selected ?? await api.pickFolder();
+            if (!folder || !isProjectCurrent()) return;
+            const written = await write(folder);
+            if (isProjectCurrent()) setExportResult({ written });
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            if (isProjectCurrent()) setExportResult({ error: `${kind} export failed. ${message}` });
+        } finally { setBusy(false); }
+    };
 
     return (
         <div style={{ fontSize: 11 }}>
@@ -1030,43 +1046,23 @@ export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImpo
             ) : tab === "export" ? (
                 <>
                     <button
-                        onClick={async () => {
-                            const folder = await api.pickFolder();
-                            if (!folder || !isProjectCurrent()) return;
-                            setBusy(true);
-                            try {
-                                // The SAME pure exporter the tests exercise; the main process only writes.
-                                const written = await api.writeIntoFolder(folder, "design.svg", exportSVG(getDocument(), exportTextLines, EXPORT_IMAGES));
-                                setExported(written);
-                            } finally { setBusy(false); }
-                        }}
+                        onClick={() => runExport("SVG", folder =>
+                            api.writeIntoFolder(folder, "design.svg", exportSVG(getDocument(), exportTextLines, EXPORT_IMAGES)))}
                         disabled={busy}
                         style={DRAWER_BUTTON}
                     >{busy ? "Writing…" : "Export SVG to a folder…"}</button>
-                    <button disabled={busy} style={DRAWER_BUTTON} data-export-png="1" onClick={async () => {
-                        setBusy(true);
-                        try {
-                            const folder = await api.pickFolder();
-                            if (folder && isProjectCurrent()) setExported(await api.writePngIntoFolder(folder, "design.png", await exportCanvasPng(getDocument())));
-                        } catch (error) { setExported(`PNG export failed: ${String(error)}`); }
-                        finally { setBusy(false); }
-                    }}>Export whole canvas as PNG…</button>
-                    <button disabled={busy} style={DRAWER_BUTTON} data-export-game="1" onClick={async () => {
-                        setBusy(true);
-                        try {
-                            const folder = await api.pickFolder();
-                            if (folder && isProjectCurrent()) setExported(await api.exportGame(folder, serializeDocument(getDocument()), getProjectPath()));
-                        } catch (error) { setExported(`Game export failed: ${String(error)}`); }
-                        finally { setBusy(false); }
-                    }}>Export offline 2D game (HTML)…</button>
-                    <button disabled={busy} style={DRAWER_BUTTON} data-export-game-3d="1" onClick={async () => {
-                        setBusy(true);
-                        try {
-                            const folder = await api.pickFolder();
-                            if (folder && isProjectCurrent()) setExported(await api.exportGame3D(folder, serializeDocument(getDocument()), getProjectPath(), registeredFontPayloads()));
-                        } catch (error) { setExported(`3D game export failed: ${String(error)}`); }
-                        finally { setBusy(false); }
-                    }}>Export offline 3D game (HTML)…</button>
+                    <button disabled={busy} style={DRAWER_BUTTON} data-export-png="1" onClick={() => runExport("PNG", async folder =>
+                        api.writePngIntoFolder(folder, "design.png", await exportCanvasPng(getDocument())))
+                    }>Export whole canvas as PNG…</button>
+                    <button disabled={busy} style={DRAWER_BUTTON} data-export-game="1" onClick={() => runExport("Game", folder =>
+                        api.exportGame(folder, serializeDocument(getDocument()), getProjectPath()))
+                    }>Export offline 2D game (HTML)…</button>
+                    <button disabled={busy} style={DRAWER_BUTTON} data-export-game-3d="1" onClick={() => runExport("3D game", async folder => {
+                        const doc = getDocument();
+                        const skipped = (doc.assets3d?.length ?? 0) - gameAssetOwners(doc).size;
+                        const written = await api.exportGame3D(folder, serializeDocument(doc), getProjectPath(), registeredFontPayloads());
+                        return skipped ? `${written} · Skipped ${skipped} unused 3D asset${skipped === 1 ? "" : "s"} in the entry level.` : written;
+                    })}>Export offline 3D game (HTML)…</button>
                     <small>3D export includes referenced assets only. Check their redistribution and credit requirements before sharing.</small>
 
                     {/* A MAP CAN LEAVE AGAIN (2026-08-10). Canvas Fogworks reads a Tiled map, turns each layer
@@ -1076,22 +1072,12 @@ export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImpo
                         only the person choosing the folder knows what is beside it. */}
                     <button
                         data-export-tmx="1"
-                        onClick={async () => {
-                            const folder = await api.pickFolder();
-                            if (!folder || !isProjectCurrent()) return;
-                            setBusy(true);
-                            try {
-                                // The SAME pure exporter the round-trip test exercises; the main
-                                // process only writes.
-                                const out = exportTiledMap(getDocument(), "tiles.png");
-                                if (out.xml === "") { setExported(out.notes[0] ?? "nothing to export"); return; }
-                                const written = await api.writeIntoFolder(folder, "map.tmx", out.xml);
-                                // WHAT COULD NOT BE WRITTEN IS SAID, not swallowed: a .tmx holds one
-                                // size for every layer, and a map that quietly lost one is the kind
-                                // of export somebody discovers a week later.
-                                setExported(written + (out.notes.length > 0 ? ` · ${out.notes[0]}` : ""));
-                            } finally { setBusy(false); }
-                        }}
+                        onClick={() => runExport("Tile map", async folder => {
+                            const out = exportTiledMap(getDocument(), "tiles.png");
+                            if (out.xml === "") throw new Error(out.notes[0] ?? "Nothing to export.");
+                            const written = await api.writeIntoFolder(folder, "map.tmx", out.xml);
+                            return written + (out.notes.length > 0 ? ` · ${out.notes[0]}` : "");
+                        })}
                         disabled={busy}
                         style={DRAWER_BUTTON}
                     >{busy ? "Writing…" : "Export the tile layers as .tmx…"}</button>
@@ -1102,13 +1088,14 @@ export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImpo
                             if (e.key !== "Enter") return;
                             const folder = (e.target as HTMLInputElement).value.trim();
                             if (!folder) return;
-                            setBusy(true);
-                            try { setExported(await api.writeIntoFolder(folder, "design.svg", exportSVG(getDocument(), exportTextLines, EXPORT_IMAGES))); }
-                            finally { setBusy(false); }
+                            await runExport("SVG", folder =>
+                                api.writeIntoFolder(folder, "design.svg", exportSVG(getDocument(), exportTextLines, EXPORT_IMAGES)), folder);
                         }}
                         style={{ width: "100%", boxSizing: "border-box", fontSize: 11, padding: "3px 5px", background: UI.raised, color: UI.text, border: `1px solid ${UI.line}`, borderRadius: 3, marginBottom: 6 }}
                     />
-                    {exported && <div style={{ color: "#6a9", wordBreak: "break-all" }}>Wrote {exported}</div>}
+                    {exportResult && ("written" in exportResult
+                        ? <div role="status" style={{ color: "#6a9", wordBreak: "break-all" }}>Wrote {exportResult.written}</div>
+                        : <div role="alert" style={{ color: "#f99", wordBreak: "break-word" }}>{exportResult.error}</div>)}
                     {/* PREVIEW: the same `exportSVG` output, without writing a file. Worth having
                         on its own — you can read what you are about to hand someone — and it is
                         the only way to see the export without a native dialog in the way. */}
@@ -1126,12 +1113,7 @@ export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImpo
                                 setPreview(`Sheet would be ${plan.width}x${plan.height}px — too large to export.`);
                                 return;
                             }
-                            const folder = await api.pickFolder();
-                            if (!folder || !isProjectCurrent()) return;
-                            setBusy(true);
-                            try {
-                                setExported(await writeSheet(getDocument(), plan, folder));
-                            } finally { setBusy(false); }
+                            await runExport("Sprite sheet", folder => writeSheet(getDocument(), plan, folder));
                         }}
                         disabled={busy}
                         style={DRAWER_BUTTON}

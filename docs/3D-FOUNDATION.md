@@ -3,6 +3,7 @@
 <!-- describes: src/core/document, src/core/runtime, src/core/import, src/runtime, src/renderer -->
 <!-- Reviewed 2026-12-19. Project switches clear pending camera and gizmo drags. The bitmap cache applies to the 2D renderer. The 3D material and streaming paths are unchanged. -->
 <!-- Reviewed 2026-12-19. Game provenance accepts prerelease app versions. Package format and 3D behavior are unchanged. -->
+<!-- re-read 2026-10-20: schema 91 adds optional Spatial3D fog, particles and lightString. The renderer adds per-pixel clustered point lights, distance and height fog, CPU-evaluated billboard particles and generated light-string geometry with bulb lights. In-fog glow is fake additive sprites. Meshes, collision and import are unchanged. -->
 <!-- re-read 2026-10-04: schema 90 stores the save-migration list on the document. World-partition cells stream declared payloads around a caller focus. Meshes, lighting, collision and import are unchanged. No clean-machine EXE pass or release signature is recorded. -->
 <!-- re-read 2026-10-02: progress adoption does not change meshes, lighting, collision or import.
      The packaged 3D player plays embedded sound cues, draws screen-space text and can stream
@@ -11,6 +12,24 @@
 <!-- re-read 2026-09-28: runtime now stores named keyboard bindings for play. The packaged 3D
      player plays embedded sound cues and draws screen-space text. Meshes, lighting, collision
      and import behavior are unchanged. Clean-machine EXE certification remains open. -->
+
+## Lighting and effects in the editor
+
+Select a spatial node in the 3D workspace. Enable **Scene fog** on one node and
+choose linear, exponential or squared exponential falloff. The first fog in scene
+order applies to the scene. Under **Particles**, choose snowfall, chimney smoke
+or sparkles. Use signed velocity to change direction. Scrub the timeline or start
+Play to see the effect at different times.
+
+Enable **Light string** to hang bulbs along clip points in the node's local
+coordinates. Enter at least two XYZ triples separated by semicolons. Adjust
+spacing, sag, bulb style, range and intensity. [Save a copy](PRODUCTION-WORK.md#saving-and-sharing-a-project)
+if you need the original to remain readable by a schema 90 editor.
+
+The scene budget is 1,024 lights including string bulbs. Clustered lighting selects up
+to 32 point lights per grid cell. The GPU fallback selects 16, eight or four lights
+per draw. Particle limits are 4,096 per emitter and 16,384 per scene. For a rendered
+example, run `npm run demo:christmas-house -- --out release/lighting-demo`.
 
 ## Decision
 
@@ -155,6 +174,10 @@ bounded CPU skinning and opt-in gravity/restitution are delivered. Destination l
 material textures and HDR environments now stage before runtime publication; failed or late loads
 cannot replace the current runtime. Authoring asset libraries remain independent. A pluggable
 physics backend, dynamic-body impulses and production character control remain later fidelity work.
+
+In editor Play and the [standalone player](STANDALONE-PLAYER.md#controls-and-lifecycle),
+the left stick and on-screen stick drive movement on X/Z. Both produce digital directions.
+Use the gamepad bumpers or the on-screen **Up** and **Down** buttons for height.
 
 Read-only level and asset hydration now lives in `src/runtime`, independent of editor Actions,
 with compatibility exports preserving existing editor callers. The subsequent standalone-player

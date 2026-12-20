@@ -1,15 +1,16 @@
 /** @module LogicCanvas @description Movable behavior nodes, execution wires, canvas navigation and device-local positions. */
 import React, { forwardRef, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import type { BehaviorGraph } from "../core/document/BehaviorGraph";
-import { fitLogic, freeLogicPosition, layoutLogic, logicWire, LogicPoint, LogicView, NODE_HEIGHT, NODE_WIDTH, zoomLogic } from "./LogicLayout";
+import { fitLogic, freeLogicPosition, layoutLogic, logicWire, LogicPoint, LogicView, NODE_HEIGHT, NODE_WIDTH, placeLogicGroup, zoomLogic } from "./LogicLayout";
 import { LogicIcon, LogicLibrary, logicColor, nodeIcon, LOGIC_MIME } from "./LogicLibrary";
 import { LogicItem, LogicPort, logicPorts, logicSummary, logicTitle } from "./LogicModel";
 
 type Positions = Map<string, LogicPoint>;
 type From = { id:string; port:LogicPort };
 type Drag =
-    | { type:"pan"; start:LogicPoint; base:LogicView }
-    | { type:"move"; start:LogicPoint; base:LogicPoint; id:string }
+    | { type:"pan"; start:LogicPoint; base:LogicView; deselect:boolean }
+    | { type:"box"; start:LogicPoint }
+    | { type:"move"; start:LogicPoint; base:Positions; ids:readonly string[]; id:string }
     | { type:"wire"; start:LogicPoint; from:From };
 const PIN_Y = 72;
 const pinY = (index:number, count:number) => count === 1 ? PIN_Y : 58 + index * 28;
@@ -44,17 +45,21 @@ function remember(key:string, positions:Positions) {
 
 export interface LogicCanvasHandle {
     insert(item:LogicItem):void;
+    capture():Positions;
+    place(group:Positions):void;
     cancel():boolean;
     fit():void;
+    fitSelection():void;
+    resetZoom():void;
     zoom(factor:number):void;
 }
 interface Props {
     graph: BehaviorGraph;
     layoutKey: string;
-    selected: string;
+    selected: readonly string[];
     visited: readonly string[];
     items: LogicItem[];
-    onPick(id:string):void;
+    onPick(ids:string[]):void;
     onConnect(from:From, target:string|null):void;
     onAdd(item:LogicItem, from?:From):string|null;
     empty?:React.ReactNode;
@@ -68,6 +73,7 @@ export const LogicCanvas = forwardRef<LogicCanvasHandle,Props>(function LogicCan
     const [from,setFrom] = useState<From|null>(null);
     const [pointer,setPointer] = useState<LogicPoint|null>(null);
     const [menu,setMenu] = useState<LogicPoint|null>(null);
+    const [box,setBox] = useState<{left:number;top:number;width:number;height:number;ids:string[]}>();
     const drag = useRef<Drag|null>(null);
     const manualView = useRef(false);
     const coord = (e:{clientX:number;clientY:number}) => {
@@ -84,10 +90,10 @@ export const LogicCanvas = forwardRef<LogicCanvasHandle,Props>(function LogicCan
         manualView.current = true;
         setView(z => zoomLogic(z,center(),z.zoom * factor));
     };
-    const clear = () => { drag.current = null; setFrom(null); setPointer(null); setMenu(null); };
+    const clear = () => { drag.current = null; setFrom(null); setPointer(null); setMenu(null); setBox(undefined); };
     const cancel = () => {
         const d = drag.current;
-        if (d?.type === "move") setPositions(p => new Map(p).set(d.id,d.base));
+        if (d?.type === "move") setPositions(d.base);
         if (d?.type === "pan") setView(d.base);
         clear();
         return !!(d || from || menu);
@@ -97,6 +103,7 @@ export const LogicCanvas = forwardRef<LogicCanvasHandle,Props>(function LogicCan
         setPositions(next); remember(layoutKey,next); fit(next); clear();
     };
     const positionsRef = useRef(positions);
+    const removed = useRef(new Map<string,LogicPoint>());
     positionsRef.current = positions;
     useLayoutEffect(() => {
         fit(positionsRef.current);
@@ -114,6 +121,12 @@ export const LogicCanvas = forwardRef<LogicCanvasHandle,Props>(function LogicCan
         if (prior.size === graph.nodes.length && graph.nodes.every(n=>prior.has(n.id))) return;
         const next = new Map<string,LogicPoint>();
         for (const n of graph.nodes) if (prior.has(n.id)) next.set(n.id,prior.get(n.id)!);
+        // Keep the most recent deleted or undone layout so redo restores a pasted group intact.
+        if (next.size < prior.size) removed.current = new Map([...prior].filter(([id])=>!next.has(id)));
+        for (const n of graph.nodes) {
+            const point = removed.current.get(n.id);
+            if (point && !next.has(n.id)) next.set(n.id,point);
+        }
         const automatic = layoutLogic(graph);
         for (const [id,p] of automatic) if (!next.has(id)) next.set(id,freeLogicPosition(next,p));
         setPositions(next);
@@ -124,7 +137,7 @@ export const LogicCanvas = forwardRef<LogicCanvasHandle,Props>(function LogicCan
         const source = item.kind === "event" ? null : from;
         const id = onAdd(item,source ?? undefined);
         if (!id) return;
-        const origin = positions.get(source?.id ?? selected);
+        const origin = positions.get(source?.id ?? selected[0]);
         const pos = world(at ?? center());
         const desired = !at && origin ? {x:origin.x+NODE_WIDTH+56,y:origin.y}
             : {x:pos.x-NODE_WIDTH/2,y:pos.y-NODE_HEIGHT/2};
@@ -135,7 +148,19 @@ export const LogicCanvas = forwardRef<LogicCanvasHandle,Props>(function LogicCan
         if (left<12 || top<12 || left+NODE_WIDTH*view.zoom>center().x*2-12
             || top+NODE_HEIGHT*view.zoom>center().y*2-12) fit(next);
     };
-    useImperativeHandle(ref, () => ({insert,cancel,fit:()=>fit(positions),zoom}));
+    const capture = () => new Map([...positions].filter(([id])=>selected.includes(id)));
+    const fitSelection = () => {
+        const group = capture();
+        fit(group.size ? group : positions);
+        manualView.current = group.size>0 && group.size<positions.size;
+    };
+    useImperativeHandle(ref, () => ({
+        insert,cancel,fit:()=>fit(positions),fitSelection,zoom,resetZoom:()=>zoom(1/view.zoom),capture,
+        place(group) {
+            const next = placeLogicGroup(positions,group);
+            setPositions(next); remember(layoutKey,next); fit(next); clear();
+        }
+    }));
 
     const connect = (pin:From,target:string|null) => { clear(); onConnect(pin,target); };
     const begin = (e:React.PointerEvent, gesture:Drag) => {
@@ -144,9 +169,23 @@ export const LogicCanvas = forwardRef<LogicCanvasHandle,Props>(function LogicCan
         root.current!.setPointerCapture?.(e.pointerId);
         drag.current = gesture;
     };
-    const moved = (d: Extract<Drag,{type:"move"}>, at:LogicPoint) => new Map(positions).set(d.id,{
-        x:d.base.x+(at.x-d.start.x)/view.zoom, y:d.base.y+(at.y-d.start.y)/view.zoom
-    });
+    const toggle = (id:string) => onPick(selected.includes(id) ? selected.filter(s=>s!==id) : [...selected,id]);
+    const moved = (d: Extract<Drag,{type:"move"}>, at:LogicPoint) => {
+        const next = new Map(d.base);
+        for (const id of d.ids) {
+            const p = d.base.get(id)!;
+            next.set(id,{x:p.x+(at.x-d.start.x)/view.zoom,y:p.y+(at.y-d.start.y)/view.zoom});
+        }
+        return next;
+    };
+    const marquee = (start:LogicPoint,end:LogicPoint) => {
+        const left = Math.min(start.x,end.x), top = Math.min(start.y,end.y);
+        const width = Math.abs(end.x-start.x), height = Math.abs(end.y-start.y);
+        const min = world({x:left,y:top}), max = world({x:left+width,y:top+height});
+        const ids = [...positions].filter(([,p])=>p.x+NODE_WIDTH>=min.x && p.x<=max.x
+            && p.y+NODE_HEIGHT>=min.y && p.y<=max.y).map(([id])=>id);
+        return {left,top,width,height,ids};
+    };
     const move = (e:React.PointerEvent) => {
         const point = coord(e), d = drag.current;
         if (from && !menu) setPointer(world(point));
@@ -156,20 +195,24 @@ export const LogicCanvas = forwardRef<LogicCanvasHandle,Props>(function LogicCan
             manualView.current = true;
             setView({...d.base,x:d.base.x+dx,y:d.base.y+dy});
         }
+        else if (d.type === "box") setBox(marquee(d.start,point));
         else setPositions(moved(d,point));
     };
     const finish = (e:React.PointerEvent) => {
         const d = drag.current;
         drag.current = null;
         if (!d) return;
+        const p = coord(e);
+        const clicked = Math.hypot(p.x-d.start.x,p.y-d.start.y)<4;
+        if (d.type === "box") { setBox(undefined); onPick(marquee(d.start,p).ids); }
+        if (d.type === "pan" && clicked && d.deselect) onPick([]);
         if (d.type === "move") {
-            const next = moved(d,coord(e));
+            if (clicked && d.ids.length>1) { setPositions(d.base); onPick([d.id]); return; }
+            const next = moved(d,p);
             setPositions(next);
             remember(layoutKey,next);
         }
-        if (d.type !== "wire") return;
-        const p = coord(e);
-        if (Math.hypot(p.x-d.start.x,p.y-d.start.y)<4) return;
+        if (d.type !== "wire" || clicked) return;
         const hit = document.elementFromPoint?.(e.clientX,e.clientY) ?? e.target as Element;
         const dest = hit.closest<HTMLElement>("[data-logic-node]");
         if (dest) connect(d.from,dest.dataset.logicNode!);
@@ -205,7 +248,9 @@ export const LogicCanvas = forwardRef<LogicCanvasHandle,Props>(function LogicCan
             }}
             onPointerDown={e => {
                 if (e.button !== 0 && e.button !== 1) return;
-                clear(); begin(e,{type:"pan",start:coord(e),base:view});
+                clear();
+                if (e.button===0 && e.shiftKey) begin(e,{type:"box",start:coord(e)});
+                else begin(e,{type:"pan",start:coord(e),base:view,deselect:e.button===0 && !from && !menu});
             }}
             onPointerMove={move} onPointerUp={finish} onPointerCancel={cancel}
             onContextMenu={e=>{e.preventDefault();setMenu(coord(e));setPointer(world(coord(e)));}}
@@ -222,7 +267,7 @@ export const LogicCanvas = forwardRef<LogicCanvasHandle,Props>(function LogicCan
                             <path d={path} stroke={lit?"#6ce4b5":wireColor(p.key)} strokeWidth={lit?3.5:2.5}/>
                             <path d={path} className="lg-wire-hit" data-wire={p.id+"."+p.key} stroke="transparent" strokeWidth="14"
                                 onPointerDown={e=>e.stopPropagation()}
-                                onClick={()=>onPick(p.id)}
+                                onClick={()=>onPick([p.id])}
                                 onContextMenu={e=>{e.preventDefault();e.stopPropagation();connect({id:p.id,port:p.key},null);}}>
                                 <title>Right-click to disconnect</title>
                             </path>
@@ -233,21 +278,30 @@ export const LogicCanvas = forwardRef<LogicCanvasHandle,Props>(function LogicCan
                 {graph.nodes.map(n=>{
                     const p = positions.get(n.id);
                     if (!p) return null;
-                    const ports = logicPorts(n), chosen = n.id===selected;
-                    const accept = () => { if(from)connect(from,n.id); else onPick(n.id); };
+                    const ports = logicPorts(n), chosen = (box?.ids??selected).includes(n.id);
+                    const accept = (e:React.MouseEvent) => {
+                        if(from)connect(from,n.id);
+                        else if(e.shiftKey || e.ctrlKey || e.metaKey) toggle(n.id);
+                        else onPick([n.id]);
+                    };
                     const summary = logicSummary(n);
                     return <div key={n.id} data-logic-node={n.id}
                         className={"lg-card"+(chosen?" chosen":"")+(activeNodes.has(n.id)?" visited":"")}
                         style={{left:p.x,top:p.y,width:NODE_WIDTH,height:NODE_HEIGHT,"--node":logicColor(n.kind)} as React.CSSProperties}
-                        onContextMenu={e=>{e.preventDefault();e.stopPropagation();onPick(n.id);}}
+                        onContextMenu={e=>{e.preventDefault();e.stopPropagation();onPick([n.id]);}}
                         onPointerDown={e=>{
                             if(e.button!==0)return;
                             e.stopPropagation();
-                            if(from){accept();return;}
-                            onPick(n.id); begin(e,{type:"move",id:n.id,start:coord(e),base:p});
+                            if(from){accept(e);return;}
+                            if(e.shiftKey || e.ctrlKey || e.metaKey) {
+                                e.preventDefault(); root.current!.focus({preventScroll:true}); toggle(n.id); return;
+                            }
+                            if(!chosen) onPick([n.id]);
+                            begin(e,{type:"move",id:n.id,start:coord(e),base:positions,ids:chosen?selected:[n.id]});
                         }}>
                         <button className="lg-caption" aria-pressed={chosen} aria-label={"Select "+logicTitle(n)+" "+n.id}
-                            onClick={e=>{if(e.detail===0)accept();}}>
+                            title="Shift-click to add to or remove from the selection"
+                            onClick={e=>{if(e.detail===0)accept(e);}}>
                             <LogicIcon name={nodeIcon(n)} size={18}/>{logicTitle(n)}
                             {activeNodes.has(n.id) && <LogicIcon name="check" size={14}/>}
                         </button>
@@ -268,16 +322,17 @@ export const LogicCanvas = forwardRef<LogicCanvasHandle,Props>(function LogicCan
                                     e.stopPropagation();if(e.button!==0)return;
                                     if(e.altKey){connect(pin,null);return;}
                                     if(armed){clear();return;}
-                                    onPick(n.id);setFrom(pin);setPointer(world(coord(e)));
+                                    onPick([n.id]);setFrom(pin);setPointer(world(coord(e)));
                                     begin(e,{type:"wire",from:pin,start:coord(e)});
                                 }}
-                                onClick={e=>{if(e.detail===0){if(armed)clear();else{onPick(n.id);setFrom(pin);}}}}>
+                                onClick={e=>{if(e.detail===0){if(armed)clear();else{onPick([n.id]);setFrom(pin);}}}}>
                                 {port.label}
                             </button>;
                         })}
                     </div>;
                 })}
             </div>
+            {box && <div className="lg-marquee" style={{left:box.left,top:box.top,width:box.width,height:box.height}}/>}
         </div>
         {empty}
         {positions.size>0 && <>

@@ -63,11 +63,77 @@ async function checkRasterRedraws(win) {
     }
 }
 
+/** Play the exported graph twice more, without sending keyboard movement to either run. */
+async function checkDevices(win) {
+    const run = script => win.webContents.executeJavaScript(script);
+    async function capture(name) {
+        if (!process.env.FOGWORKS_SMOKE_ARTIFACTS) return;
+        const image = await win.webContents.capturePage();
+        fs.mkdirSync(process.env.FOGWORKS_SMOKE_ARTIFACTS, { recursive: true });
+        fs.writeFileSync(path.join(process.env.FOGWORKS_SMOKE_ARTIFACTS, name + ".png"), image.toPNG());
+    }
+    const frame = () => run("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))");
+    const waitVictory = async device => {
+        const won = await run(`(async () => {
+            const until = performance.now() + 5500;
+            while (performance.now() < until) {
+                if (document.getElementById("game").dataset.outcome === "won") return true;
+                await new Promise(resolve => setTimeout(resolve, 30));
+            }
+            return false;
+        })()`);
+        if (!won) throw new Error("Offline game could not reach the goal with " + device);
+    };
+    // Emulate the standard browser API. Remap right to the East button inside the real panel.
+    await run(`
+        window.pad = { connected: true, mapping: "standard", axes: [0,0],
+            buttons: Array.from({length:16}, () => ({pressed:false})) };
+        Object.defineProperty(navigator, "getGamepads", {value: () => [window.pad], configurable: true});
+        document.getElementById("input-settings").click();
+        document.querySelector('[data-device="Gamepad"]').click();
+        const right = document.querySelector('[aria-label="Gamepad button for Move right"]');
+        right.value = "1";
+        right.dispatchEvent(new Event("change"));
+    `);
+    await frame();
+    await capture("gamepad");
+    await run(`
+        document.querySelector('[aria-label="Close controls"]').click();
+        document.getElementById("start").click();
+    `);
+    await frame();
+    await run("window.pad.buttons[1].pressed = true");
+    await waitVictory("remapped gamepad");
+    await run(`
+        window.pad.buttons[1].pressed = false;
+        document.getElementById("input-settings").click();
+        document.querySelector('[data-device="Touch"]').click();
+        document.querySelector('[name="touch-mode"][value="on"]').click();
+        document.querySelector('[aria-label="Close controls"]').click();
+        document.getElementById("start").click();
+    `);
+    await frame();
+    const position = await run(`(() => {
+        const stick = document.querySelector('[data-touch-control="move"]');
+        const rect = stick.getBoundingClientRect();
+        const x = Math.round(rect.x + rect.width * .8), y = Math.round(rect.y + rect.height / 2);
+        if (!stick.contains(document.elementFromPoint(x, y))) throw new Error("The on-screen stick is obscured.");
+        return {x,y};
+    })()`);
+    win.webContents.sendInputEvent({ type: "mouseDown", ...position, button: "left", clickCount: 1 });
+    await frame();
+    await capture("touch");
+    await waitVictory("on-screen controls");
+    win.webContents.sendInputEvent({ type: "mouseUp", ...position, button: "left", clickCount: 1 });
+    await frame();
+    if (await run('!!document.querySelector("[data-touch-control]")')) throw new Error("Touch controls outlived Play");
+}
+
 app.whenReady().then(async()=>{
     // The packaged game needs a steady animation clock. A hidden native window
     // can stop getting frames, and showing it can steal focus from the desktop.
     const win = new BrowserWindow({ show: false, width: 800, height: 600,
-        webPreferences: { sandbox: true, backgroundThrottling: false, offscreen: true } });
+        webPreferences: { sandbox: true, backgroundThrottling: false, offscreen: true, partition: "authoring-smoke" } });
     try {
         const pngBundle=esbuild.buildSync({stdin:{resolveDir:root,contents:`import { visualReference } from './src/core/examples/ReferenceProjects'; import { exportCanvasPng } from './src/app/CanvasExport'; import { RuntimeAudio } from './src/app/RuntimeAudio'; window.RuntimeAudio=RuntimeAudio; window.pngSmoke=async(lit=false)=>{const doc=visualReference();if(lit){doc.lights=[{x:0,y:0,z:-1,color:'#ffffff',intensity:0.5}];doc.ambient=0;}return exportCanvasPng(doc);};`},bundle:true,platform:"browser",format:"iife",write:false}).outputFiles[0].text;
         await win.loadURL("data:text/html,<html></html>");await win.webContents.executeJavaScript(pngBundle);
@@ -131,6 +197,7 @@ app.whenReady().then(async()=>{
             } return false;
         })()`);
         if(!restored)throw new Error('2D progress restore after reload timed out');
+        await checkDevices(win);
         const levels = Object.fromEntries(Object.entries(loaded.exports.relayGameLevels()).map(([name, doc]) => [name,
             { content: serializeDocument(doc), links: Object.fromEntries([...doc.nodes.values()].filter(n=>n.entity?.transitionTo).map(n=>[n.entity.transitionTo,n.entity.transitionTo])) }]));
         fs.writeFileSync(file, gameHtml({entry:"relay-1.vde",levels},fs.readFileSync(path.join(root,"dist/app/player.js")).toString("base64")));
@@ -154,6 +221,6 @@ app.whenReady().then(async()=>{
             fs.mkdirSync(process.env.FOGWORKS_SMOKE_ARTIFACTS,{recursive:true});
             fs.writeFileSync(path.join(process.env.FOGWORKS_SMOKE_ARTIFACTS,"pixel-workshop.png"),Buffer.from(workshop.data.split(',')[1],"base64"));
         }
-        console.log("Authoring smoke passed: unlit/lit PNG pixels, WAV playback, offline behavior graph victory, 2D checkpoint save/reload/restore, complete three-level relay and component/raster workshop PNG.");finish(0);
+        console.log("Authoring smoke passed: unlit/lit PNG pixels, WAV playback, offline keyboard, gamepad and touch victories, 2D checkpoint save/reload/restore, complete three-level relay and component/raster workshop PNG.");finish(0);
     }catch(error){console.error(error);finish(1);}
 });

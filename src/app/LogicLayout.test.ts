@@ -1,7 +1,7 @@
 /** @module LogicLayout.test @description Graph layout, viewport and wire geometry on editable behavior graphs. */
 import { BehaviorGraph, BehaviorNode, behaviorLinks, starterBehaviorGraph } from "../core/document/BehaviorGraph";
 import { fitLogic, freeLogicPosition, layoutLogic, logicWire, LogicPoint, MAX_ZOOM, MIN_ZOOM,
-    NODE_HEIGHT, NODE_WIDTH, zoomLogic } from "./LogicLayout";
+    NODE_HEIGHT, NODE_WIDTH, placeLogicGroup, zoomLogic } from "./LogicLayout";
 
 const step = (id: string, next: string | null = null): BehaviorNode => ({ id, kind: "delay", seconds: 1, next });
 const event = (id: string, next: string): BehaviorNode => ({ id, kind: "event", event: "start", other: "any", next });
@@ -103,4 +103,18 @@ test("free placement keeps an empty drop point and finds the closest gap near ex
     positions.set("two", below);
     expect(freeLogicPosition(positions, { x: 0, y: 1 })).toEqual({ x: 0, y: -NODE_HEIGHT - 16 });
     expect(freeLogicPosition(positions, { x: -NODE_WIDTH, y: 1 })).toEqual({ x: -NODE_WIDTH - 16, y: 1 });
+});
+
+test("pasting preserves relative positions without overlaps, including negative or fractional coordinates", () => {
+    const group = new Map([["a",{x:-310.5,y:200}],["b",{x:-60,y:-20.5}]]);
+    const empty = placeLogicGroup(new Map(),group);
+    expect(empty.get("a")).toEqual({x:0,y:220.5});
+    expect(empty.get("b")).toEqual({x:250.5,y:0});
+    const original = layoutLogic(starterBehaviorGraph());
+    const pasted = placeLogicGroup(original,group);
+    expect(pasted.size).toBe(original.size+2);
+    const a = pasted.get("a")!, b = pasted.get("b")!;
+    expect([b.x-a.x,b.y-a.y]).toEqual([250.5,-220.5]);
+    for (const {x,y} of original.values()) for (const p of [a,b])
+        expect(Math.abs(p.x-x)>=NODE_WIDTH+16 || Math.abs(p.y-y)>=NODE_HEIGHT+16).toBe(true);
 });

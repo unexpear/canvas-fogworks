@@ -5,9 +5,15 @@
  */
 
 import { ENVIRONMENT_COLOR_3D, ENVIRONMENT_INTENSITY_3D, Frame3D, invertMat4,
-    MAX_FRAME_LIGHTS_3D, multiplyMat4, TextureInfo3D } from "./Scene3D";
+    multiplyMat4, TextureInfo3D } from "./Scene3D";
+import { DRAW_LIGHT_TIERS_3D, drawBoundingSphere3D, drawLightBudget3D, MAX_DRAW_LIGHTS_3D, MIN_DRAW_LIGHTS_3D,
+    packDrawLights3D, PackedLights3D, selectDrawLights3D } from "./LightSelection3D";
+import { buildLightClusters3D, LightClusters3D, lightSignature3D, MAX_CLUSTER_CELLS_3D,
+    MAX_CLUSTER_LIGHTS_3D } from "./LightClusters3D";
 import { preparedEnvironment3D } from "./EnvironmentIbl3D";
 import { GPU_SKIN_JOINTS } from "../core/import/GltfMotion";
+import { FOG_GLSL_3D, FOG_MODE_CODE_3D, fogBackground3D } from "./Fog3D";
+import { fogGlowBatch3D, type ParticleBatch3D } from "./Particles3D";
 
 /** Constant-index joint lookup. WebGL 1 rejects a dynamic index into a uniform array. */
 function skinShaderSource(): { declarations: string; functions: string } {
@@ -78,9 +84,11 @@ void main() {
     gl_Position = u_mvp * local;
 }
 `;
-function fragmentSource(derivatives: boolean): string { return `${derivatives ? "#extension GL_OES_standard_derivatives : enable" : ""}
+function fragmentSource(derivatives: boolean, lights: number, clustered: boolean): string { return `${derivatives ? "#extension GL_OES_standard_derivatives : enable" : ""}
 #define HAS_DERIVATIVES ${derivatives ? 1 : 0}
-precision mediump float;
+#define CLUSTERED ${clustered ? 1 : 0}
+#define CLUSTER_LIGHTS ${MAX_CLUSTER_LIGHTS_3D}
+precision ${clustered ? "highp" : "mediump"} float;
 uniform vec4 u_color;
 uniform bool u_picking;
 uniform bool u_unlit;
@@ -122,11 +130,16 @@ uniform int u_shadowLightIndex;
 uniform sampler2D u_shadowTexture;
 uniform vec2 u_shadowTexel;
 uniform int u_lightCount;
-uniform int u_lightKind[${MAX_FRAME_LIGHTS_3D}];
-uniform vec3 u_lightColor[${MAX_FRAME_LIGHTS_3D}];
-uniform vec3 u_lightVector[${MAX_FRAME_LIGHTS_3D}];
-uniform float u_lightIntensity[${MAX_FRAME_LIGHTS_3D}];
-uniform float u_lightRange[${MAX_FRAME_LIGHTS_3D}];
+uniform vec4 u_lightPosition[${lights}];
+uniform vec4 u_lightColorRange[${lights}];
+#if CLUSTERED
+uniform bool u_hasClusters;
+uniform sampler2D u_clusterLights;
+uniform vec3 u_clusterOrigin;
+uniform vec3 u_clusterDims;
+uniform float u_clusterCellSize;
+uniform vec2 u_clusterTextureSize;
+#endif
 varying vec3 v_worldPosition;
 varying vec3 v_worldNormal;
 varying vec4 v_shadowPosition;
@@ -140,6 +153,7 @@ vec3 linearToSrgb(vec3 c) {
     c = max(c, vec3(0.0));
     return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));
 }
+${FOG_GLSL_3D}
 vec3 fresnelSchlick(float cosTheta, vec3 f0) {
     return f0 + (1.0 - f0) * pow(1.0 - cosTheta, 5.0);
 }
@@ -174,6 +188,21 @@ float shadowVisibility() {
     }
     return visible;
 }
+float pointAttenuation(float distanceToLight, float range) {
+    float ratio = distanceToLight / range;
+    return max(min(1.0 - pow(ratio, 4.0), 1.0), 0.0) / max(distanceToLight * distanceToLight, 0.0001);
+}
+vec3 shadeLight(vec3 normal, vec3 view, float nv, vec3 f0, vec3 baseColor, float metallic, float roughness,
+                vec3 toLight, vec3 radiance) {
+    float nl = max(dot(normal, toLight), 0.0);
+    vec3 halfVector = normalize(view + toLight);
+    vec3 fresnel = fresnelSchlick(max(dot(halfVector, view), 0.0), f0);
+    float distribution = distributionGgx(normal, halfVector, roughness);
+    float geometry = geometrySchlick(nv, roughness) * geometrySchlick(nl, roughness);
+    vec3 specular = distribution * geometry * fresnel / max(4.0 * nv * nl, 0.0001);
+    vec3 diffuse = (vec3(1.0) - fresnel) * (1.0 - metallic) * baseColor / PI;
+    return (diffuse + specular) * radiance * nl;
+}
 vec2 materialUv(vec4 os, float rotation, int uvSet) {
     vec2 uv = uvSet == 1 ? v_uv1 : v_uv;
     float c = cos(rotation), s = sin(rotation);
@@ -198,7 +227,7 @@ void main() {
         roughness *= metallicRoughness.g;
         metallic *= metallicRoughness.b;
     }
-    if (u_unlit) { gl_FragColor = vec4(linearToSrgb(base.rgb), base.a); return; }
+    if (u_unlit) { gl_FragColor = vec4(linearToSrgb(applyFog(base.rgb, v_worldPosition)), base.a); return; }
     vec3 normal = normalize(v_worldNormal) * (gl_FrontFacing ? 1.0 : -1.0);
 #if HAS_DERIVATIVES
     if (u_hasNormalTexture) {
@@ -218,31 +247,49 @@ void main() {
     float nv = max(dot(normal, view), 0.0001);
     vec3 f0 = mix(vec3(0.04), base.rgb, metallic);
     vec3 reflected = vec3(0.0);
-    for (int i = 0; i < ${MAX_FRAME_LIGHTS_3D}; i++) {
+    for (int i = 0; i < ${lights}; i++) {
         if (i < u_lightCount) {
+            vec4 lightPosition = u_lightPosition[i];
+            vec4 lightColorRange = u_lightColorRange[i];
             vec3 toLight;
             float attenuation = 1.0;
-            if (u_lightKind[i] == 0) {
-                toLight = -u_lightVector[i];
+            if (lightPosition.w < 0.5) {
+                toLight = -lightPosition.xyz;
             } else {
-                vec3 offset = u_lightVector[i] - v_worldPosition;
+                vec3 offset = lightPosition.xyz - v_worldPosition;
                 float distanceToLight = length(offset);
-                toLight = normalize(offset);
-                float ratio = distanceToLight / u_lightRange[i];
-                attenuation = max(min(1.0 - pow(ratio, 4.0), 1.0), 0.0)
-                    / max(distanceToLight * distanceToLight, 0.0001);
+                toLight = offset / max(distanceToLight, 0.0001);
+                attenuation = pointAttenuation(distanceToLight, lightColorRange.w);
             }
-            float nl = max(dot(normal, toLight), 0.0);
-            vec3 halfVector = normalize(view + toLight);
-            vec3 fresnel = fresnelSchlick(max(dot(halfVector, view), 0.0), f0);
-            float distribution = distributionGgx(normal, halfVector, roughness);
-            float geometry = geometrySchlick(nv, roughness) * geometrySchlick(nl, roughness);
-            vec3 specular = distribution * geometry * fresnel / max(4.0 * nv * nl, 0.0001);
-            vec3 diffuse = (vec3(1.0) - fresnel) * (1.0 - metallic) * base.rgb / PI;
+            if (dot(normal, toLight) <= 0.0 || attenuation <= 0.0) continue;
             float visibility = i == u_shadowLightIndex ? shadowVisibility() : 1.0;
-            reflected += (diffuse + specular) * u_lightColor[i] * u_lightIntensity[i] * attenuation * nl * visibility;
+            reflected += shadeLight(normal, view, nv, f0, base.rgb, metallic, roughness, toLight,
+                lightColorRange.rgb * attenuation * visibility);
         }
     }
+#if CLUSTERED
+    // Per-pixel point lights: this fragment's world cell is one texture row of packed lights.
+    if (u_hasClusters) {
+        vec3 cell = floor((v_worldPosition - u_clusterOrigin) / u_clusterCellSize);
+        if (cell.x >= 0.0 && cell.y >= 0.0 && cell.z >= 0.0
+            && cell.x < u_clusterDims.x && cell.y < u_clusterDims.y && cell.z < u_clusterDims.z) {
+            float row = cell.x + u_clusterDims.x * (cell.y + u_clusterDims.y * cell.z);
+            float rowV = (row + 0.5) / u_clusterTextureSize.y;
+            for (int i = 0; i < CLUSTER_LIGHTS; i++) {
+                vec4 clusterPosition = texture2D(u_clusterLights, vec2((float(i) * 2.0 + 0.5) / u_clusterTextureSize.x, rowV));
+                if (clusterPosition.w <= 0.0) break;
+                vec3 offset = clusterPosition.xyz - v_worldPosition;
+                float distanceToLight = length(offset);
+                float attenuation = pointAttenuation(distanceToLight, clusterPosition.w);
+                vec3 toLight = offset / max(distanceToLight, 0.0001);
+                if (attenuation <= 0.0 || dot(normal, toLight) <= 0.0) continue;
+                vec4 clusterColor = texture2D(u_clusterLights, vec2((float(i) * 2.0 + 1.5) / u_clusterTextureSize.x, rowV));
+                reflected += shadeLight(normal, view, nv, f0, base.rgb, metallic, roughness, toLight,
+                    clusterColor.rgb * attenuation);
+            }
+        }
+    }
+#endif
     float sky = mix(0.55, 1.0, normal.y * 0.5 + 0.5);
     vec3 envFresnel = f0 + (max(vec3(1.0 - roughness), f0) - f0) * pow(1.0 - nv, 5.0);
     vec3 environment = (${ENVIRONMENT_INTENSITY_3D.toFixed(4)} * sky) * vec3(
@@ -262,7 +309,7 @@ void main() {
     vec3 emissive = u_emissive;
     if (u_hasEmissiveTexture) emissive *= srgbToLinear(texture2D(u_emissiveTexture,
         materialUv(u_emissiveOffsetScale, u_emissiveRotation, u_emissiveUvSet)).rgb);
-    gl_FragColor = vec4(linearToSrgb(reflected + environment + emissive), base.a);
+    gl_FragColor = vec4(linearToSrgb(applyFog(reflected + environment + emissive, v_worldPosition)), base.a);
 }
 `; }
 
@@ -283,9 +330,82 @@ vec4 packDepth(float depth) {
 void main() { gl_FragColor = packDepth(gl_FragCoord.z); }
 `;
 
-/** Exact production sources, exported so the Electron gate compiles what the viewport executes. */
-export function webGL3DShaderSources(derivatives: boolean): { vertex: string; fragment: string } {
-    return { vertex: VERTEX, fragment: fragmentSource(derivatives) };
+const PARTICLE_VERTEX = `
+attribute vec3 a_center;
+attribute vec2 a_corner;
+attribute float a_size;
+attribute vec4 a_color;
+uniform mat4 u_viewProjection;
+uniform vec3 u_cameraRight;
+uniform vec3 u_cameraUp;
+varying vec2 v_corner;
+varying vec4 v_color;
+varying vec3 v_worldPosition;
+void main() {
+    vec3 world = a_center + (u_cameraRight * a_corner.x + u_cameraUp * a_corner.y) * (a_size * 0.5);
+    v_corner = a_corner; v_color = a_color; v_worldPosition = world;
+    gl_Position = u_viewProjection * vec4(world, 1.0);
+}
+`;
+const PARTICLE_FRAGMENT = `
+precision mediump float;
+uniform vec3 u_cameraPosition;
+uniform bool u_additive;
+uniform bool u_sparkle;
+varying vec2 v_corner;
+varying vec4 v_color;
+varying vec3 v_worldPosition;
+${FOG_GLSL_3D}
+vec3 linearToSrgb(vec3 c) {
+    c = max(c, vec3(0.0));
+    return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));
+}
+void main() {
+    float r = length(v_corner);
+    if (r >= 1.0) discard;
+    float shape = (1.0 - r) * (1.0 - r);
+    if (u_sparkle) {
+        float flare = max(0.0, 1.0 - abs(v_corner.x) * 10.0) * (1.0 - abs(v_corner.y))
+            + max(0.0, 1.0 - abs(v_corner.y) * 10.0) * (1.0 - abs(v_corner.x));
+        shape = clamp(exp(-r * r * 9.0) + flare * 0.7, 0.0, 1.0);
+    }
+    float fog = clamp(fogAmount(v_worldPosition), 0.0, 1.0);
+    float alpha = v_color.a * shape;
+    if (u_additive) gl_FragColor = vec4(linearToSrgb(v_color.rgb * alpha * (1.0 - fog)), 1.0);
+    else gl_FragColor = vec4(linearToSrgb(mix(v_color.rgb, u_fogColor, fog)), alpha);
+}
+`;
+
+/** Particle program sources, exported so the Electron gate can compile them too. */
+export function webGL3DParticleShaderSources(): { vertex: string; fragment: string } {
+    return { vertex: PARTICLE_VERTEX, fragment: PARTICLE_FRAGMENT };
+}
+
+/** Largest particle batch per draw call in vertices; 16-bit indices cover four per particle. */
+export const PARTICLE_BATCH_MAX_3D = 16384;
+
+/**
+ * Exact production sources, exported so the Electron gate compiles what the viewport executes.
+ * lights sizes the per-draw light arrays; the viewport picks it with drawLightBudget3D.
+ */
+export function webGL3DShaderSources(derivatives: boolean, lights = MAX_DRAW_LIGHTS_3D,
+                                     clustered = false): { vertex: string; fragment: string } {
+    const size = Math.max(1, Math.floor(Number.isFinite(lights) ? lights : MIN_DRAW_LIGHTS_3D));
+    return { vertex: VERTEX, fragment: fragmentSource(derivatives, size, clustered) };
+}
+
+/** "clustered" shades point lights per pixel; "per-object" is the uniform-array fallback. */
+export type LightingMode3D = "clustered" | "per-object";
+const CLUSTER_TEXTURE_UNIT_3D = 8;
+
+/** Why the per-pixel path is unavailable on this context, or null when it can be tried. */
+export function clusteredLightingUnsupported3D(gl: WebGLRenderingContext): string | null {
+    if (!gl.getExtension("OES_texture_float")) return "OES_texture_float is unavailable";
+    const high = gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.HIGH_FLOAT);
+    if (!high || high.precision <= 0) return "fragment shaders have no highp float";
+    if ((gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS) as number) <= CLUSTER_TEXTURE_UNIT_3D) return "fewer than nine texture units";
+    if ((gl.getParameter(gl.MAX_TEXTURE_SIZE) as number) < MAX_CLUSTER_LIGHTS_3D * 2) return "MAX_TEXTURE_SIZE is too small";
+    return null;
 }
 
 interface State3D {
@@ -314,11 +434,22 @@ interface State3D {
     pickingLoc: WebGLUniformLocation | null;
     unlitLoc: WebGLUniformLocation | null;
     lightCountLoc: WebGLUniformLocation | null;
-    lightKindLoc: WebGLUniformLocation | null;
-    lightColorLoc: WebGLUniformLocation | null;
-    lightVectorLoc: WebGLUniformLocation | null;
-    lightIntensityLoc: WebGLUniformLocation | null;
-    lightRangeLoc: WebGLUniformLocation | null;
+    lightPositionLoc: WebGLUniformLocation | null;
+    lightColorRangeLoc: WebGLUniformLocation | null;
+    /** Light-array size the main program was compiled with. */
+    lightBudget: number;
+    packedLights: PackedLights3D | undefined;
+    lightingMode: LightingMode3D;
+    lightingNote: string | null;
+    hasClustersLoc: WebGLUniformLocation | null;
+    clusterLightsLoc: WebGLUniformLocation | null;
+    clusterOriginLoc: WebGLUniformLocation | null;
+    clusterDimsLoc: WebGLUniformLocation | null;
+    clusterCellSizeLoc: WebGLUniformLocation | null;
+    clusterTextureSizeLoc: WebGLUniformLocation | null;
+    clusterTexture: WebGLTexture | null;
+    clusterSignature: number | null;
+    clusters: LightClusters3D | null;
     hasTextureLoc: WebGLUniformLocation | null;
     textureLoc: WebGLUniformLocation | null;
     hasMetallicRoughnessTextureLoc: WebGLUniformLocation | null;
@@ -372,6 +503,18 @@ interface State3D {
     uploads: Map<string, () => void>;
     uploadScheduled: boolean;
     disposed: boolean;
+    fogLocs: (WebGLUniformLocation | null)[];
+    /** undefined until first needed; null when the particle program was rejected (particles are skipped). */
+    particles?: ParticleGL3D | null;
+    particleNote: string | null;
+}
+
+interface ParticleGL3D {
+    program: WebGLProgram; vertices: WebGLBuffer; indices: WebGLBuffer;
+    centerLoc: number; cornerLoc: number; sizeLoc: number; colorLoc: number;
+    viewProjectionLoc: WebGLUniformLocation | null; rightLoc: WebGLUniformLocation | null; upLoc: WebGLUniformLocation | null;
+    cameraPositionLoc: WebGLUniformLocation | null; additiveLoc: WebGLUniformLocation | null; sparkleLoc: WebGLUniformLocation | null;
+    fogLocs: (WebGLUniformLocation | null)[];
 }
 
 type Canvas3D = HTMLCanvasElement & { __vde3D?: State3D | null; __vde3DContextHandlers?: boolean;
@@ -391,33 +534,66 @@ function shader(gl: WebGLRenderingContext, kind: number, source: string): WebGLS
     return out;
 }
 
+function mainProgram(gl: WebGLRenderingContext, derivatives: boolean, lights: number, clustered = false): WebGLProgram | null {
+    const sources = webGL3DShaderSources(derivatives, lights, clustered);
+    const vs = shader(gl, gl.VERTEX_SHADER, sources.vertex), fs = shader(gl, gl.FRAGMENT_SHADER, sources.fragment);
+    const program = vs && fs ? gl.createProgram() : null;
+    if (!vs || !fs || !program) {
+        if (vs) gl.deleteShader(vs);
+        if (fs) gl.deleteShader(fs);
+        return null;
+    }
+    gl.attachShader(program, vs); gl.attachShader(program, fs); gl.linkProgram(program);
+    gl.deleteShader(vs); gl.deleteShader(fs);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+        failure = `3D program did not link: ${gl.getProgramInfoLog(program) ?? "no driver log"}`;
+        gl.deleteProgram(program); return null;
+    }
+    return program;
+}
+
 function init(canvas: HTMLCanvasElement): State3D | null {
     failure = null;
     const gl = canvas.getContext("webgl", { alpha: false, depth: true, antialias: true });
     if (!gl) { failure = "the browser would not provide a WebGL context for the 3D viewport"; return null; }
     const derivatives = !!gl.getExtension("OES_standard_derivatives");
-    const sources = webGL3DShaderSources(derivatives);
-    const vs = shader(gl, gl.VERTEX_SHADER, sources.vertex), fs = shader(gl, gl.FRAGMENT_SHADER, sources.fragment);
-    const program = gl.createProgram(), position = gl.createBuffer(), normal = gl.createBuffer(),
+    // Size the light arrays from the reported uniform limit, then step down a tier if a driver
+    // still refuses the program, so a weak GPU gets fewer lights per draw instead of no viewport.
+    let lightBudget = drawLightBudget3D(gl.getParameter(gl.MAX_FRAGMENT_UNIFORM_VECTORS) as number);
+    // Per-pixel clustered lighting first; any missing capability or a rejected program falls back
+    // to the per-object uniform path. A canvas with data-lighting="per-object" forces the fallback.
+    const forced = canvas.dataset?.lighting === "per-object" ? "per-object lighting was requested" : null;
+    let lightingNote = forced ?? clusteredLightingUnsupported3D(gl);
+    let lightingMode: LightingMode3D = "per-object";
+    let program: WebGLProgram | null = null;
+    if (!lightingNote) {
+        program = mainProgram(gl, derivatives, lightBudget, true);
+        if (program) lightingMode = "clustered";
+        else { lightingNote = failure ?? "the clustered program was rejected"; failure = null; }
+    }
+    if (!program) program = mainProgram(gl, derivatives, lightBudget);
+    for (const tier of DRAW_LIGHT_TIERS_3D) {
+        if (program) break;
+        if (tier >= lightBudget) continue;
+        lightBudget = tier; failure = null;
+        program = mainProgram(gl, derivatives, lightBudget);
+    }
+    const position = gl.createBuffer(), normal = gl.createBuffer(),
         uv = gl.createBuffer(), uv1 = gl.createBuffer(), indices = gl.createBuffer(),
         joints = gl.createBuffer(), weights = gl.createBuffer();
     const pickFramebuffer = gl.createFramebuffer(), pickTexture = gl.createTexture(), pickDepth = gl.createRenderbuffer();
     const shadowVs = shader(gl, gl.VERTEX_SHADER, SHADOW_VERTEX), shadowFs = shader(gl, gl.FRAGMENT_SHADER, SHADOW_FRAGMENT);
     const shadowProgram = gl.createProgram(), shadowFramebuffer = gl.createFramebuffer(), shadowTexture = gl.createTexture(),
         shadowDepth = gl.createRenderbuffer();
-    if (!vs || !fs || !program || !position || !normal || !uv || !uv1 || !indices || !joints || !weights || !pickFramebuffer || !pickTexture || !pickDepth
+    if (!program || !position || !normal || !uv || !uv1 || !indices || !joints || !weights || !pickFramebuffer || !pickTexture || !pickDepth
         || !shadowVs || !shadowFs || !shadowProgram || !shadowFramebuffer || !shadowTexture || !shadowDepth) {
         failure = failure ?? "the 3D viewport could not allocate its WebGL resources"; return null;
-    }
-    gl.attachShader(program, vs); gl.attachShader(program, fs); gl.linkProgram(program);
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-        failure = `3D program did not link: ${gl.getProgramInfoLog(program) ?? "no driver log"}`; return null;
     }
     gl.attachShader(shadowProgram, shadowVs); gl.attachShader(shadowProgram, shadowFs); gl.linkProgram(shadowProgram);
     if (!gl.getProgramParameter(shadowProgram, gl.LINK_STATUS)) {
         failure = `3D shadow program did not link: ${gl.getProgramInfoLog(shadowProgram) ?? "no driver log"}`; return null;
     }
-    gl.deleteShader(vs); gl.deleteShader(fs); gl.deleteShader(shadowVs); gl.deleteShader(shadowFs);
+    gl.deleteShader(shadowVs); gl.deleteShader(shadowFs);
     const state: State3D = { gl, program, position, normal, uv, uv1, indices, joints, weights,
         positionLoc: gl.getAttribLocation(program, "a_position"),
         jointsLoc: gl.getAttribLocation(program, "a_joints"),
@@ -433,11 +609,17 @@ function init(canvas: HTMLCanvasElement): State3D | null {
         colorLoc: gl.getUniformLocation(program, "u_color"),
         pickingLoc: gl.getUniformLocation(program, "u_picking"), unlitLoc: gl.getUniformLocation(program, "u_unlit"),
         lightCountLoc: gl.getUniformLocation(program, "u_lightCount"),
-        lightKindLoc: gl.getUniformLocation(program, "u_lightKind[0]"),
-        lightColorLoc: gl.getUniformLocation(program, "u_lightColor[0]"),
-        lightVectorLoc: gl.getUniformLocation(program, "u_lightVector[0]"),
-        lightIntensityLoc: gl.getUniformLocation(program, "u_lightIntensity[0]"),
-        lightRangeLoc: gl.getUniformLocation(program, "u_lightRange[0]"),
+        lightPositionLoc: gl.getUniformLocation(program, "u_lightPosition[0]"),
+        lightColorRangeLoc: gl.getUniformLocation(program, "u_lightColorRange[0]"),
+        lightBudget, packedLights: undefined, lightingMode, lightingNote,
+        hasClustersLoc: gl.getUniformLocation(program, "u_hasClusters"),
+        clusterLightsLoc: gl.getUniformLocation(program, "u_clusterLights"),
+        clusterOriginLoc: gl.getUniformLocation(program, "u_clusterOrigin"),
+        clusterDimsLoc: gl.getUniformLocation(program, "u_clusterDims"),
+        clusterCellSizeLoc: gl.getUniformLocation(program, "u_clusterCellSize"),
+        clusterTextureSizeLoc: gl.getUniformLocation(program, "u_clusterTextureSize"),
+        clusterTexture: lightingMode === "clustered" ? gl.createTexture() : null,
+        clusterSignature: null, clusters: null,
         hasTextureLoc: gl.getUniformLocation(program, "u_hasBaseColorTexture"),
         textureLoc: gl.getUniformLocation(program, "u_baseColorTexture"),
         hasMetallicRoughnessTextureLoc: gl.getUniformLocation(program, "u_hasMetallicRoughnessTexture"),
@@ -481,7 +663,9 @@ function init(canvas: HTMLCanvasElement): State3D | null {
         readyTextures: new Set(), redraw: null,
         pickFramebuffer, pickTexture, pickDepth, pickIds: [null], width: 0, height: 0,
         uintIndices: gl.getExtension("OES_element_index_uint"), decoding: new Map(), uploads: new Map(),
-        uploadScheduled: false, disposed: false };
+        uploadScheduled: false, disposed: false,
+        fogLocs: ["u_fogMode", "u_fogColor", "u_fogParams", "u_fogHeight"].map(name => gl.getUniformLocation(program, name)),
+        particleNote: null };
     const owned = canvas as Canvas3D;
     if (!owned.__vde3DContextHandlers) {
         owned.__vde3DContextHandlers = true;
@@ -751,6 +935,41 @@ function renderDirectionalShadow(state: State3D, frame: Frame3D): boolean {
     return true;
 }
 
+/** Rebins and uploads the light grid only when the frame's lights changed. */
+function bindClusters(state: State3D, frame: Frame3D): LightClusters3D | null {
+    const { gl } = state;
+    if (state.lightingMode !== "clustered" || !state.clusterTexture) return null;
+    const signature = lightSignature3D(frame.lights);
+    if (signature !== state.clusterSignature) {
+        const maxRows = Math.min(MAX_CLUSTER_CELLS_3D, gl.getParameter(gl.MAX_TEXTURE_SIZE) as number);
+        state.clusters = buildLightClusters3D(frame.lights, MAX_CLUSTER_LIGHTS_3D, maxRows);
+        state.clusterSignature = signature;
+        if (state.clusters) {
+            gl.activeTexture(gl.TEXTURE0 + CLUSTER_TEXTURE_UNIT_3D);
+            gl.bindTexture(gl.TEXTURE_2D, state.clusterTexture);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+            gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, state.clusters.width, state.clusters.height, 0,
+                gl.RGBA, gl.FLOAT, state.clusters.data);
+        }
+    }
+    const clusters = state.clusters;
+    gl.uniform1i(state.hasClustersLoc, clusters ? 1 : 0);
+    gl.uniform1i(state.clusterLightsLoc, CLUSTER_TEXTURE_UNIT_3D);
+    gl.activeTexture(gl.TEXTURE0 + CLUSTER_TEXTURE_UNIT_3D);
+    gl.bindTexture(gl.TEXTURE_2D, state.clusterTexture);
+    if (clusters) {
+        gl.uniform3fv(state.clusterOriginLoc, clusters.origin);
+        gl.uniform3fv(state.clusterDimsLoc, clusters.dims);
+        gl.uniform1f(state.clusterCellSizeLoc, clusters.cellSize);
+        gl.uniform2f(state.clusterTextureSizeLoc, clusters.width, clusters.height);
+    }
+    return clusters;
+}
+
 function drawFrame(state: State3D, frame: Frame3D, picking: boolean, hasShadow = false): void {
     const { gl } = state;
     const pv = multiplyMat4(frame.projection, frame.view);
@@ -762,26 +981,15 @@ function drawFrame(state: State3D, frame: Frame3D, picking: boolean, hasShadow =
     gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);
     gl.enable(gl.CULL_FACE); gl.frontFace(gl.CCW); gl.cullFace(gl.BACK);
     gl.uniform1i(state.pickingLoc, picking ? 1 : 0);
-    gl.uniform1i(state.lightCountLoc, frame.lights.length);
-    const kinds = new Int32Array(MAX_FRAME_LIGHTS_3D);
-    const colors = new Float32Array(MAX_FRAME_LIGHTS_3D * 3);
-    const vectors = new Float32Array(MAX_FRAME_LIGHTS_3D * 3);
-    const intensities = new Float32Array(MAX_FRAME_LIGHTS_3D);
-    const ranges = new Float32Array(MAX_FRAME_LIGHTS_3D); ranges.fill(1);
-    frame.lights.forEach((light, index) => {
-        kinds[index] = light.kind === "directional" ? 0 : 1;
-        colors.set(light.color, index * 3); intensities[index] = light.intensity;
-        vectors.set(light.kind === "directional" ? light.direction : light.position, index * 3);
-        if (light.kind === "point") ranges[index] = light.range;
-    });
-    gl.uniform1iv(state.lightKindLoc, kinds); gl.uniform3fv(state.lightColorLoc, colors);
-    gl.uniform3fv(state.lightVectorLoc, vectors); gl.uniform1fv(state.lightIntensityLoc, intensities);
-    gl.uniform1fv(state.lightRangeLoc, ranges);
+    gl.uniform1i(state.lightCountLoc, 0);
+    const clustered = !picking && !!bindClusters(state, frame);
+    if (picking && state.hasClustersLoc) gl.uniform1i(state.hasClustersLoc, 0);
     gl.uniform3fv(state.cameraPositionLoc, frame.cameraPosition);
+    setFogUniforms(gl, state.fogLocs, picking ? null : frame.fog);
     gl.uniformMatrix4fv(state.lightViewProjectionLoc, false,
         frame.shadow?.lightViewProjection ?? [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
     gl.uniform1i(state.hasShadowLoc, !picking && hasShadow ? 1 : 0);
-    gl.uniform1i(state.shadowLightIndexLoc, frame.shadow?.lightIndex ?? -1);
+    gl.uniform1i(state.shadowLightIndexLoc, -1);
     gl.uniform1i(state.shadowTextureLoc, 7); gl.uniform2f(state.shadowTexelLoc,
         1 / Math.max(1, state.shadowSize), 1 / Math.max(1, state.shadowSize));
     gl.activeTexture(gl.TEXTURE7);
@@ -845,6 +1053,18 @@ function drawFrame(state: State3D, frame: Frame3D, picking: boolean, hasShadow =
         gl.uniformMatrix4fv(state.modelLoc, false, draw.model);
         gl.uniformMatrix3fv(state.normalMatrixLoc, false, normalMatrix(draw.model));
         gl.uniform1i(state.unlitLoc, draw.unlit ? 1 : 0);
+        if (!picking && !draw.unlit) {
+            // Per-draw light list: the strongest lights that can reach this draw's bounds.
+            const selection = selectDrawLights3D(frame.lights,
+                clustered ? null : drawBoundingSphere3D(draw.primitive.positions, draw.model, draw.skin), state.lightBudget,
+                frame.shadow?.lightIndex ?? -1, clustered);
+            const packed = state.packedLights = packDrawLights3D(frame.lights, selection.indices,
+                state.lightBudget, state.packedLights);
+            gl.uniform1i(state.lightCountLoc, packed.count);
+            gl.uniform4fv(state.lightPositionLoc, packed.positions);
+            gl.uniform4fv(state.lightColorRangeLoc, packed.colors);
+            gl.uniform1i(state.shadowLightIndexLoc, selection.shadowSlot);
+        }
         gl.uniform1f(state.metallicLoc, draw.metallic);
         gl.uniform1f(state.roughnessLoc, draw.roughness);
         gl.uniform3fv(state.emissiveLoc, draw.emissive);
@@ -903,6 +1123,115 @@ function drawFrame(state: State3D, frame: Frame3D, picking: boolean, hasShadow =
     gl.disable(gl.BLEND); gl.depthMask(true);
 }
 
+const CLEAR_COLOR_3D = [0.055, 0.063, 0.09, 1] as const;
+
+function setFogUniforms(gl: WebGLRenderingContext, locs: readonly (WebGLUniformLocation | null)[], fog: Frame3D["fog"]): void {
+    gl.uniform1f(locs[0], fog ? FOG_MODE_CODE_3D[fog.mode] : 0);
+    gl.uniform3f(locs[1], fog?.color.x ?? 0, fog?.color.y ?? 0, fog?.color.z ?? 0);
+    gl.uniform3f(locs[2], fog?.density ?? 0, fog?.start ?? 0, fog?.end ?? 1);
+    gl.uniform3f(locs[3], fog?.heightDensity ?? 0, fog?.heightBase ?? 0, fog?.heightFalloff ?? 1);
+}
+
+function particleGL(state: State3D): ParticleGL3D | null {
+    if (state.particles !== undefined) return state.particles;
+    const { gl } = state;
+    const saved = failure;
+    const vs = shader(gl, gl.VERTEX_SHADER, PARTICLE_VERTEX), fs = shader(gl, gl.FRAGMENT_SHADER, PARTICLE_FRAGMENT);
+    const program = vs && fs ? gl.createProgram() : null;
+    const vertices = gl.createBuffer(), indices = gl.createBuffer();
+    if (program && vs && fs) { gl.attachShader(program, vs); gl.attachShader(program, fs); gl.linkProgram(program); }
+    if (vs) gl.deleteShader(vs);
+    if (fs) gl.deleteShader(fs);
+    if (!program || !vertices || !indices || !gl.getProgramParameter(program, gl.LINK_STATUS)) {
+        state.particleNote = `particles disabled: ${failure ?? (program ? gl.getProgramInfoLog(program) : null) ?? "the particle program was rejected"}`;
+        failure = saved;
+        if (program) gl.deleteProgram(program);
+        if (vertices) gl.deleteBuffer(vertices);
+        if (indices) gl.deleteBuffer(indices);
+        state.particles = null;
+        return null;
+    }
+    const quads = new Uint16Array(PARTICLE_BATCH_MAX_3D / 4 * 6);
+    for (let q = 0; q < PARTICLE_BATCH_MAX_3D / 4; q++) quads.set([q * 4, q * 4 + 1, q * 4 + 2, q * 4, q * 4 + 2, q * 4 + 3], q * 6);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indices);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, quads, gl.STATIC_DRAW);
+    state.particles = { program, vertices, indices,
+        centerLoc: gl.getAttribLocation(program, "a_center"), cornerLoc: gl.getAttribLocation(program, "a_corner"),
+        sizeLoc: gl.getAttribLocation(program, "a_size"), colorLoc: gl.getAttribLocation(program, "a_color"),
+        viewProjectionLoc: gl.getUniformLocation(program, "u_viewProjection"),
+        rightLoc: gl.getUniformLocation(program, "u_cameraRight"), upLoc: gl.getUniformLocation(program, "u_cameraUp"),
+        cameraPositionLoc: gl.getUniformLocation(program, "u_cameraPosition"),
+        additiveLoc: gl.getUniformLocation(program, "u_additive"), sparkleLoc: gl.getUniformLocation(program, "u_sparkle"),
+        fogLocs: ["u_fogMode", "u_fogColor", "u_fogParams", "u_fogHeight"].map(name => gl.getUniformLocation(program, name)) };
+    return state.particles;
+}
+
+const CORNERS_3D = [-1, -1, 1, -1, 1, 1, -1, 1];
+const PARTICLE_FLOATS_3D = 10;
+
+/**
+ * Billboard pass after the lit scene: depth-tested against it without writing depth, alpha
+ * batches sorted back to front, additive batches unsorted. Fake fog glow rides the same path.
+ * There is no soft-particle depth fade (WebGL 1 cannot read the depth buffer it is testing).
+ */
+function drawParticles(state: State3D, frame: Frame3D): void {
+    const glow = fogGlowBatch3D(frame.lights, frame.fog);
+    const batches = [...(frame.particles ?? []), ...(glow ? [glow] : [])].filter(b => b.count > 0);
+    if (batches.length === 0) return;
+    const gl2 = particleGL(state);
+    if (!gl2) return;
+    const { gl } = state;
+    const view = frame.view;
+    const right = [view[0], view[4], view[8]], up = [view[1], view[5], view[9]];
+    const forward = [-view[2], -view[6], -view[10]], eye = frame.cameraPosition;
+    gl.useProgram(gl2.program);
+    gl.uniformMatrix4fv(gl2.viewProjectionLoc, false, multiplyMat4(frame.projection, frame.view));
+    gl.uniform3fv(gl2.rightLoc, right); gl.uniform3fv(gl2.upLoc, up);
+    gl.uniform3fv(gl2.cameraPositionLoc, eye);
+    setFogUniforms(gl, gl2.fogLocs, frame.fog);
+    gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(false);
+    gl.disable(gl.CULL_FACE); gl.enable(gl.BLEND);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl2.vertices);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl2.indices);
+    // The main program's extra attribute arrays must not leak into this program's slots.
+    for (let index = 0; index < 8; index++) gl.disableVertexAttribArray(index);
+    const stride = PARTICLE_FLOATS_3D * 4;
+    for (const [loc, size, offset] of [[gl2.centerLoc, 3, 0], [gl2.cornerLoc, 2, 3], [gl2.sizeLoc, 1, 5], [gl2.colorLoc, 4, 6]] as const) {
+        if (loc < 0) continue;
+        gl.enableVertexAttribArray(loc);
+        gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride, offset * 4);
+    }
+    const ordered = [...batches.filter(b => b.blend === "alpha"), ...batches.filter(b => b.blend === "additive")];
+    for (const batch of ordered) {
+        const count = Math.min(batch.count, PARTICLE_BATCH_MAX_3D / 4);
+        let order = Array.from({ length: count }, (_, i) => i);
+        if (batch.blend === "alpha") {
+            const depth = order.map(i => (batch.centers[i * 3] - eye[0]) * forward[0] + (batch.centers[i * 3 + 1] - eye[1]) * forward[1]
+                + (batch.centers[i * 3 + 2] - eye[2]) * forward[2]);
+            order = order.sort((a, b) => depth[b] - depth[a]);
+        }
+        const data = new Float32Array(count * 4 * PARTICLE_FLOATS_3D);
+        let o = 0;
+        for (const i of order) for (let c = 0; c < 4; c++) {
+            data[o++] = batch.centers[i * 3]; data[o++] = batch.centers[i * 3 + 1]; data[o++] = batch.centers[i * 3 + 2];
+            data[o++] = CORNERS_3D[c * 2]; data[o++] = CORNERS_3D[c * 2 + 1]; data[o++] = batch.sizes[i];
+            data[o++] = batch.colors[i * 4]; data[o++] = batch.colors[i * 4 + 1]; data[o++] = batch.colors[i * 4 + 2]; data[o++] = batch.colors[i * 4 + 3];
+        }
+        gl.bufferData(gl.ARRAY_BUFFER, data, gl.STREAM_DRAW);
+        if (batch.blend === "additive") gl.blendFunc(gl.ONE, gl.ONE); else gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.uniform1i(gl2.additiveLoc, batch.blend === "additive" ? 1 : 0);
+        gl.uniform1i(gl2.sparkleLoc, batch.shape === "sparkle" ? 1 : 0);
+        gl.drawElements(gl.TRIANGLES, count * 6, gl.UNSIGNED_SHORT, 0);
+    }
+    for (const loc of [gl2.centerLoc, gl2.cornerLoc, gl2.sizeLoc, gl2.colorLoc]) if (loc >= 0) gl.disableVertexAttribArray(loc);
+    gl.disable(gl.BLEND); gl.depthMask(true);
+    gl.useProgram(state.program);
+}
+
+/** Why particles are not drawn on this canvas, or null when they are (or have not been needed yet). */
+export function webGL3DParticleNote(canvas: HTMLCanvasElement): string | null {
+    return (canvas as Canvas3D).__vde3D?.particleNote ?? null;
+}
 /** Draws both the visible frame and a retained offscreen id frame for synchronous picking. */
 export function emitWebGL3D(canvas: HTMLCanvasElement, frame: Frame3D, dpr = 1): boolean {
     const cached = canvas as Canvas3D;
@@ -919,9 +1248,11 @@ export function emitWebGL3D(canvas: HTMLCanvasElement, frame: Frame3D, dpr = 1):
     const hasShadow = renderDirectionalShadow(state, frame);
     gl.viewport(0, 0, width, height);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.clearColor(0.055, 0.063, 0.09, 1); gl.clearDepth(1);
+    const clear = fogBackground3D(CLEAR_COLOR_3D, frame.fog);
+    gl.clearColor(clear[0], clear[1], clear[2], clear[3]); gl.clearDepth(1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     drawFrame(state, frame, false, hasShadow);
+    drawParticles(state, frame);
     gl.bindFramebuffer(gl.FRAMEBUFFER, state.pickFramebuffer);
     gl.clearColor(0, 0, 0, 0); gl.clearDepth(1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -941,6 +1272,7 @@ export function disposeWebGL3D(canvas: HTMLCanvasElement): void {
     for (const entry of state.environmentTextures.values()) gl.deleteTexture(entry.texture);
     gl.deleteTexture(state.pickTexture); gl.deleteRenderbuffer(state.pickDepth);
     gl.deleteFramebuffer(state.pickFramebuffer);
+    if (state.clusterTexture) gl.deleteTexture(state.clusterTexture);
     gl.deleteTexture(state.shadowTexture); gl.deleteRenderbuffer(state.shadowDepth);
     gl.deleteFramebuffer(state.shadowFramebuffer);
     // Enabled arrays outlive their buffers on this context. Clear them before the next
@@ -951,6 +1283,9 @@ export function disposeWebGL3D(canvas: HTMLCanvasElement): void {
     }
     for (const buffer of [state.position, state.normal, state.uv, state.uv1, state.indices, state.joints, state.weights]) gl.deleteBuffer(buffer);
     gl.deleteProgram(state.program); gl.deleteProgram(state.shadowProgram);
+    if (state.particles) {
+        gl.deleteProgram(state.particles.program); gl.deleteBuffer(state.particles.vertices); gl.deleteBuffer(state.particles.indices);
+    }
 }
 
 /** Invalidates source-backed textures so hot reload has the same result as a clean renderer. */
@@ -982,6 +1317,22 @@ export function webGL3DCapabilities(canvas: HTMLCanvasElement): {
     return { available: true, floatTextures: !!gl.getExtension("OES_texture_float"),
         floatLinear: !!gl.getExtension("OES_texture_float_linear"),
         uintIndices: !!gl.getExtension("OES_element_index_uint"), maxTextureSize: gl.getParameter(gl.MAX_TEXTURE_SIZE) as number };
+}
+
+/** Live lighting path and, for the fallback, why per-pixel shading was not used. */
+export function webGL3DLighting(canvas: HTMLCanvasElement): { mode: LightingMode3D; note: string | null;
+    pointLightsPerPixel: number; cells: number; overflowCells: number; maxCellLights: number } | null {
+    const state = (canvas as Canvas3D).__vde3D;
+    if (!state) return null;
+    const clusters = state.clusters;
+    return { mode: state.lightingMode, note: state.lightingNote,
+        pointLightsPerPixel: state.lightingMode === "clustered" ? MAX_CLUSTER_LIGHTS_3D : state.lightBudget,
+        cells: clusters?.height ?? 0, overflowCells: clusters?.overflowCells ?? 0, maxCellLights: clusters?.maxCellLights ?? 0 };
+}
+
+/** Lights per draw the live program was compiled with, or null before the first successful init. */
+export function webGL3DLightBudget(canvas: HTMLCanvasElement): number | null {
+    return (canvas as Canvas3D).__vde3D?.lightBudget ?? null;
 }
 
 export function pickWebGL3D(canvas: HTMLCanvasElement, cssX: number, cssY: number, dpr = 1): string | null {

@@ -1,6 +1,6 @@
 /** @module InputSettings.test @description Named-input validation, persistence and player mappings. */
 import { InputActions, PLAYER_ACTIONS } from "./InputActions";
-import { NAMED_INPUTS, addInputCode, defaultInputBindings, eventCode, inputSettingsError, inputSettingsSummary, parseInputSettings, platformerInput, readInputSettings, removeInputCode, serializeInputSettings, sharedInputWarnings, spatialInput, writeInputSettings, INPUT_SETTINGS_STORAGE_KEY } from "./InputSettings";
+import { NAMED_INPUTS, addInputCode, defaultInputBindings, eventCode, inputSettingsError, inputSettingsSummary, parseInputSettings, platformerInput, stepPlatformerInput, readInputSettings, removeInputCode, serializeInputSettings, sharedInputWarnings, spatialInput, writeInputSettings, INPUT_SETTINGS_STORAGE_KEY } from "./InputSettings";
 
 test("defaults cover every player action and round-trip through version 1", () => {
     const bindings = defaultInputBindings();
@@ -75,4 +75,21 @@ test("bound OS repeats stay consumed without recreating keys after a clear or re
     actions.setKey("ArrowRight", false);
     actions.setKey("ArrowRight", true);
     expect(actions.pressed("interact")).toBe(true);
+});
+
+test("player help describes the current profile and a brief touch jump lasts one simulation step", () => {
+    const bindings = defaultInputBindings();
+    expect(inputSettingsSummary(bindings, "2d")).toContain("Down: S/Down");
+    expect(inputSettingsSummary(bindings, "2d")).not.toContain("Move forward");
+    expect(inputSettingsSummary(bindings, "3d")).not.toContain("Jump");
+    const actions = new InputActions(bindings);
+    actions.setSource("touch", ["jump"]);
+    actions.setSource("touch", []);
+    const held = platformerInput(actions);
+    expect(stepPlatformerInput(actions, held).jump).toBe(true);
+    expect(stepPlatformerInput(actions, held).jump).toBe(false);
+    actions.setKey("Space", true);
+    expect(stepPlatformerInput(actions, platformerInput(actions)).jump).toBe(true);
+    actions.setKey("Space", false);
+    expect(stepPlatformerInput(actions, platformerInput(actions)).jump).toBe(false);
 });

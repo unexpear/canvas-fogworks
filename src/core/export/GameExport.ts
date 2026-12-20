@@ -2,6 +2,7 @@
  * @module GameExport
  * @description Validates portable 2D game documents and embeds their bounded level graph alongside the standalone player.
  */
+import { playerStyles } from "./PlayerStyles";
 import { deserializeDocument } from "../document/Serializer";
 import { playerEntityId } from "../document/Entity";
 import { worldFrom, runtimeExclusions } from "../runtime/World";
@@ -46,7 +47,7 @@ export function gameHtml(game: GamePackage, playerBundleBase64: string): string 
     if (!/^[A-Za-z0-9+/]+=*$/.test(playerBundleBase64)) throw new Error("Invalid player bundle.");
     return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src data:; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data:; connect-src 'none'">
-<title>Canvas Fogworks Game</title><style>body{margin:0;background:#161821;color:white;font:16px sans-serif}header{padding:8px}canvas{display:block;width:100vw;height:calc(100vh - 48px)}button{margin-right:12px;padding:6px}</style>
-<header><button id="start">Start / Restart</button><button id="respawn">Respawn</button><button id="checkpoint">Set checkpoint</button><button id="save-progress">Save progress</button><button id="load-progress">Load progress</button><button id="input-settings" type="button" aria-expanded="false" aria-controls="input-settings-panel">Controls</button><span id="progress-note" role="status"></span><span id="status">Ready</span></header><div id="input-settings-panel" hidden></div><p id="input-summary">Arrow keys / A,D to move; Space to jump; Shift to run; F to interact.</p><canvas id="game"></canvas>
+<title>Canvas Fogworks Game</title><style>${playerStyles}</style>
+<header><button id="start">Start / Restart</button><button id="respawn">Respawn</button><button id="checkpoint">Set checkpoint</button><button id="save-progress">Save progress</button><button id="load-progress">Load progress</button><button id="input-settings" type="button" aria-expanded="false" aria-controls="input-settings-panel">Controls</button><span id="progress-note" role="status"></span><span id="status">Ready</span></header><div id="input-settings-panel" hidden></div><p id="input-summary">Arrow keys / A,D to move; Space to jump; Shift to run; F to interact.</p><div id="viewport" class="cf-play-area"><canvas id="game" aria-label="2D game viewport"></canvas><div id="touch-layer"></div></div>
 <script type="application/json" id="project">${json}</script><script src="data:text/javascript;base64,${playerBundleBase64}"></script></html>`;
 }

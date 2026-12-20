@@ -1,5 +1,33 @@
 # Production workflow programme
 
+## Saving and sharing a project
+
+The desktop editor tracks the bytes it read on Open, before embedding relative images.
+If another writer edits, replaces, moves or deletes the file, Save keeps your edits
+open. Use **Save a Copy** to preserve both versions, or **Reload from Disk** to take
+the other version. Replacing or recreating the original requires an explicit choice.
+A change during staging can also stop a save. Retry after the other writer finishes.
+Local Fogworks writers coordinate within a destination folder. A separate program can
+still write between the final disk check and the filesystem rename.
+
+Save, Save As, Open and recovery use the same maximum of 67,108,864 JavaScript
+string units per serialized project. The desktop file check includes expanded relative
+images. An oversized edit stays in memory and leaves the last readable save and prior
+recovery intact. Reduce the image data before closing. This limit is separate from
+the game packaging and linked-level budgets.
+
+**Project format 91** stores optional 3D effects. Opening an older project does not
+rewrite it. The first in-place desktop upgrade offers a copy or **Back Up and Upgrade**.
+Upgrading `level.vde` saves the exact old file as `level.vde.pre-v91.bak` beside it,
+adding a number if needed. To reopen that version with an older editor, copy the backup
+to a fresh `.vde` name in the same folder. Keep its assets with it. A backup of the
+project file does not include external dependencies.
+
+Export into an empty folder. Both offline game exports preserve existing HTML files.
+A linked level can use a local relative PNG. Unused 3D assets stay in the authoring
+project and are omitted from game packages. Both command-line export modes inherit the
+entry document's save migrations.
+
 Requested scope: all five priorities from the September 5 project review. Both visual/pixel authoring and game authoring remain first-class tracks. Local ignored example assets are not distribution fixtures.
 
 Gameplay follow-up (2026-09-12, schema 79): named input actions, interact rules, bounded

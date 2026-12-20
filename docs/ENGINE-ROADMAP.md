@@ -3,6 +3,7 @@
 <!-- describes: src/core/document, src/core/runtime, src/core/export, src/core/script, src/runtime, src/renderer, src/app/RuntimeAudio.ts, package.json -->
 <!-- Reviewed 2026-12-19. Shared source decoding and faster shadow fitting leave the large-scene acceptance criteria in place. -->
 <!-- Reviewed 2026-12-19. Tag builds package the editor for Windows and Linux. Signing, clean-machine game acceptance and hardware verification remain separate. -->
+<!-- re-read 2026-10-20: the 3D renderer now has many point lights (clustered per pixel with a per-object fallback), fog, particles and light strings, authored in schema 91 and drawn by the player through buildFrame3D. No GPU timer query, soft particles or volumetric scattering exist. F1 stays open. -->
 <!-- re-read 2026-10-04: the inspector authors the save-migration list. Package signature verification fail-closes without a certificate, publisher and matching trust anchor. World-partition cells can stream declared buffer/image/HDR payloads around a caller focus. The packaged player does not drive that focus. No clean-machine EXE, release certificate or publisher is recorded. Full prefabs remain open. F1 stays open. -->
 <!-- re-read 2026-10-02: player progress can adopt an explicitly listed previous content hash.
      package.json records test:progress-crash. Prefabs and the editor migration control remain open.
@@ -44,9 +45,11 @@ Q06 follow-up 2026-09-12: schema 79 adds reusable named input actions, nearest-t
 bounded leaf-template spawning/despawning, checkpoints/respawn and versioned current-level progress
 for 2D/3D players. The native progress bridge is slot-only; it grants no editor authority. See
 [Gameplay foundations](GAMEPLAY-FOUNDATIONS.md) for acceptance evidence and limits. Q06 remains
-partial: the named-input Controls panel is in the editor and both players. Explicit cross-build
-save adoption and `test:progress-crash` are in; that crash test is not a power-loss proof or a GUI
-renderer crash. The inspector authors the migration list. Full prefabs remain open. Visited-level
+partial. Editor Play and both players share
+[keyboard, gamepad and touch controls](GAMEPLAY-FOUNDATIONS.md#named-input-actions).
+Explicit cross-build save adoption and `test:progress-crash` cover listed content hashes
+and a killed progress writer. Power loss and GUI renderer crashes require separate tests.
+The inspector authors the migration list. Full prefabs remain open. Visited-level
 campaign progress is player-progress v6. F1/F2 are not complete.
 
 ## 1. Purpose and definition of success
@@ -56,7 +59,8 @@ graph per entity, validated acyclic connections, shared 2D/3D execution and undo
 Follow-up 2026-09-19: schema 81 adds simulation-time delays, bounded repeats, reusable project graph
 assets, saved continuations and editor breakpoint/step/trace/counter debugging. See
 [Behavior graphs](BEHAVIOR-GRAPHS.md). The Logic editor now exposes lifecycle events,
-typed variables, reusable function calls, direct wiring and isolated tests. ENG-04/Q06
+typed variables, reusable function calls, direct wiring and isolated tests. Groups of nodes
+can move together or be copied between objects in one Logic session. ENG-04/Q06
 still track scripting equivalence and cross-project assets.
 
 Build one product for **visual/pixel design and 2D/3D game authoring**, with Unreal-level
@@ -306,13 +310,17 @@ Full comparison includes much more than collision detection; see [Epic physics](
 
 ### ENG-06 — Input, cameras, runtime UI and accessibility
 
-**State:** basic controls/cameras and design tools exist; a general player-facing system remains.
+**Current scope.** The Controls panel supports keyboard rebinding, standard gamepad
+button mapping and a touch overlay for one player. The Gamepad tab shows live input.
+Editor Play and both exports merge devices by action, so releasing one source keeps
+an action held by another. Physical controller and touchscreen coverage remains open.
+
 **Phases:** F2/F3; platform expansion F6. **Role:** interaction/UI engineering.
 
-- **First slice:** named input actions, contexts, rebinding, gamepad and keyboard/mouse paths,
-  focus/pause handling and device disconnect behavior. Runtime UI binds to read-only game state
-  and dispatches commands; reuse authored 2D layouts for menus, HUD and settings.
-- **Expansion:** touch, controller navigation, safe areas, DPI scaling, camera collision and
+- **Next steps** include input contexts, mouse bindings and controller menu navigation.
+  Runtime UI should read game state and dispatch commands. Reuse authored 2D layouts for
+  menus, HUD and settings.
+- **Expansion** covers adjustable touch layouts, safe areas, DPI scaling, camera collision and
   transitions, split-screen, localization/fonts, subtitles, reduced-motion options, scalable
   text and alternatives to color-only/audio-only cues. Keep editor accessibility in scope too.
 - **Depends:** ENG-03 commands, ENG-07 preferences, ENG-20 shared visual authoring.
@@ -790,7 +798,6 @@ Do not mark a historical milestone incomplete merely because its successor is am
 |---|---|
 | RELEASE-001 | ENG-01, ENG-19, ENG-21 |
 | SHELL-001 | ENG-15, ENG-20 |
-| ANIMATION-002 | ENG-08 |
 | GAMEPLAY-001 | ENG-03, ENG-04, ENG-06 |
 | EXPORT-001 | ENG-01, ENG-02, ENG-21 |
 | PHYSICS-001 | ENG-05 |
@@ -798,6 +805,8 @@ Do not mark a historical milestone incomplete merely because its successor is am
 | PROJECT-001 | ENG-07, ENG-17 |
 | SCALE-001 | ENG-09, ENG-16, ENG-20 |
 | RENDER-002 | ENG-10, ENG-20 |
+| RENDER-003 | ENG-09, ENG-10, ENG-21 |
+| RENDER-004 | ENG-10, ENG-13, ENG-15 |
 | LAYOUT-001 | ENG-06, ENG-20 |
 | COMPONENT-001 | ENG-16, ENG-20 |
 | FUTURE-001 | ENG-17 live collaboration and ENG-22; not ordinary NPC navigation |

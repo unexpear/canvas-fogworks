@@ -1,6 +1,7 @@
 # Animation workflow
 
 <!-- describes: src/core/document/AnimationController.ts, src/core/runtime/AnimationPlayback.ts, src/core/runtime/AnimationWorld.ts, src/core/import/Aseprite.ts, src/core/actions/asepriteImport.ts, src/app/ImportPlacement.ts, src/app/AnimationPanel.tsx, src/app/TimelineTransport.tsx, src/app/App.tsx -->
+<!-- re-read 2026-10-20: inspector extraction and the 3D effects panel do not change animation authoring. -->
 <!-- re-read 2026-10-04: the inspector shows the document save-migration editor. Animation authoring is unchanged. -->
 <!-- re-read 2026-10-02: Play, scrub, key, hold and onion skin are TimelineTransport.tsx.
      App.tsx still owns the preview clock, keyframe actions, one-shot restart and clip selection.
@@ -29,6 +30,10 @@ snapshot with no file path. The first desktop **Save** opens **Save As**.
 6. Add From/To/Condition transitions. Move higher-priority rules up. Choose another node
    as Driver when the art is separate from the physics body. Runtime Play shows active states
    and frames in the status bar.
+
+To test a moving/idle transition, start runtime Play and move the controlled body
+with the [keyboard, gamepad or touch controls](GAMEPLAY-FOUNDATIONS.md#named-input-actions).
+Watch its velocity. Pushing against a wall can leave the driver idle even while you hold a direction.
 
 Controller and clip edits are undoable and saved. Preview selection and running clocks are not.
 Timeline removal is disabled while named clips still depend on it; remove those clips first.

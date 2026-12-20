@@ -1,4 +1,5 @@
 /** @module LogicPreview @description Local visual-script trials using the game's behavior scheduler and a virtual clock. */
+import { playerEventIssue } from "./LogicModel";
 import { resolveBehavior } from "../core/document/BehaviorAssets";
 import type { BehaviorNode } from "../core/document/BehaviorGraph";
 import type { ReadonlyDocument } from "../core/document/Document";
@@ -31,7 +32,7 @@ export function runLogicPreview(doc: ReadonlyDocument, owner: string, event: Ent
     previous?: LogicPreviewResult, profile: "2d" | "3d" = doc.nodes.get(owner)?.spatial3d ? "3d" : "2d"): LogicPreviewResult {
     const subject = doc.nodes.get(owner);
     const graph = resolveBehavior(doc, subject?.entity);
-    const source = JSON.stringify([owner, profile, graph, doc.gameplayVariables, doc.behaviorFunctions]);
+    const source = JSON.stringify([owner, subject?.entity?.player, profile, graph, doc.gameplayVariables, doc.behaviorFunctions]);
     const prior = previous?.source === source && !previous.error ? previous : undefined;
     const tallies = new Map(prior?.tallies);
     const trace: BehaviorTrace[] = [];
@@ -48,6 +49,9 @@ export function runLogicPreview(doc: ReadonlyDocument, owner: string, event: Ent
     if (!graph.enabled) return fail("Enable the graph to test it.");
     const entry = graph.nodes.find(n => n.id === event.id);
     if (entry?.kind !== "event") return fail("Choose an event on this graph.");
+
+    const issue = subject.entity?.player && playerEventIssue(entry);
+    if (issue) return fail(issue);
 
     const player = owner + "#preview";
     const actor = { ...subject, parent: null, children: [], hidden: false };

@@ -17,6 +17,13 @@ import { HdrEnvironmentImage } from "./HdrEnvironment";
 import { EnvironmentIbl3D, preparedEnvironment3D } from "./EnvironmentIbl3D";
 import {generateBlockout,BlockoutShape} from "../core/geometry/Blockout3D";
 import {solidTreeGeometry3D} from "../core/geometry/SolidTree3D";
+import { MAX_DRAW_LIGHTS_3D, MAX_SCENE_LIGHTS_3D, selectDrawLights3D } from "./LightSelection3D";
+import { buildLightClusters3D, clusterLightsAt3D } from "./LightClusters3D";
+import type { Fog3D } from "../core/document/Effects3D";
+import { LIGHT_STRING_BULBS_MAX, SCENE_PARTICLES_MAX } from "../core/document/Effects3D";
+import { applyFog3D, fogAmount3D } from "./Fog3D";
+import { sampleParticles3D, type ParticleBatch3D } from "./Particles3D";
+import { buildLightString3D } from "./LightStrings3D";
 
 export type Mat4 = number[];
 
@@ -102,8 +109,13 @@ export type FrameLight3D =
     | { kind: "point"; color: readonly [number, number, number]; intensity: number; range: number;
         position: readonly [number, number, number] };
 
-export const MAX_FRAME_LIGHTS_3D = 4;
+/**
+ * Lights one draw is shaded with (the largest shader tier). A frame itself keeps up to
+ * MAX_SCENE_LIGHTS_3D; LightSelection3D picks each draw's strongest reachable subset.
+ */
+export const MAX_FRAME_LIGHTS_3D = MAX_DRAW_LIGHTS_3D;
 export const AMBIENT_LIGHT_3D = 0.12;
+const DARK_LIGHT_3D: FrameLight3D = { kind: "directional", color: [0, 0, 0], intensity: 0, direction: [0, 0, -1] };
 export const ENVIRONMENT_COLOR_3D = [0.18, 0.22, 0.3] as const;
 export const ENVIRONMENT_INTENSITY_3D = 0.35;
 
@@ -126,6 +138,10 @@ export interface Frame3D {
         intensity: number; rotationRadians: number } | null;
     /** First directional light's fitted world-to-clip transform, or null when nothing can cast. */
     shadow: { lightViewProjection: Mat4; direction: readonly [number, number, number]; lightIndex: number } | null;
+    /** Scene fog (first node carrying spatial3d.fog); absent or null renders unfogged. */
+    fog?: Fog3D | null;
+    /** Camera-facing particle batches evaluated at this frame's time, drawn after opaque geometry. */
+    particles?: ParticleBatch3D[];
 }
 
 export const MAT4_IDENTITY: readonly number[] =
@@ -139,7 +155,10 @@ function normalized3(x: number, y: number, z: number): [number, number, number] 
     return [clean(x / length), clean(y / length), clean(z / length)];
 }
 
-/** Shared CPU reference for the WebGL diffuse-light equation. */
+/**
+ * Shared CPU reference for the WebGL diffuse-light equation. Every light passed is applied; callers
+ * with many lights pass the per-pixel cluster list (or a per-draw selection) for the sample.
+ */
 export function litColor3D(
     base: readonly [number, number, number, number], lights: readonly FrameLight3D[],
     sample: LitSample3D, unlit = false
@@ -147,7 +166,7 @@ export function litColor3D(
     if (unlit || lights.length === 0) return [...base];
     const n = normalized3(sample.normal[0], sample.normal[1], sample.normal[2]);
     const amount = [AMBIENT_LIGHT_3D, AMBIENT_LIGHT_3D, AMBIENT_LIGHT_3D];
-    for (const light of lights.slice(0, MAX_FRAME_LIGHTS_3D)) {
+    for (const light of lights) {
         let direction: [number, number, number], attenuation = 1;
         if (light.kind === "directional") {
             direction = [-light.direction[0], -light.direction[1], -light.direction[2]];
@@ -302,10 +321,12 @@ export function buildFrame3D(doc: ReadonlyDocument, meshes: MeshLibrary3D, width
     };
 
     const lights: FrameLight3D[] = [];
+    let droppedLights = 0;
     for (const [id, node] of doc.nodes) {
         const light = node.spatial3d?.light;
         const world = worlds.get(id);
-        if (!light || !world || lights.length >= MAX_FRAME_LIGHTS_3D) continue;
+        if (!light || !world) continue;
+        if (lights.length >= MAX_SCENE_LIGHTS_3D) { droppedLights++; continue; }
         const color = [light.color.x, light.color.y, light.color.z] as const;
         if (light.kind === "directional") {
             lights.push({ kind: "directional", color, intensity: light.intensity,
@@ -315,11 +336,27 @@ export function buildFrame3D(doc: ReadonlyDocument, meshes: MeshLibrary3D, width
                 position: [world[12], world[13], world[14]] });
         }
     }
+    const stringDraws: Draw3D[] = [];
+    for (const [id, node] of doc.nodes) {
+        const strand = node.spatial3d?.lightString;
+        const world = worlds.get(id);
+        if (!strand || !world) continue;
+        const built = buildLightString3D(strand, world, id);
+        if (built.truncated) diagnostics.push(`${id}: light string truncated to ${LIGHT_STRING_BULBS_MAX} bulbs.`);
+        stringDraws.push(...built.draws);
+        for (const light of built.lights) {
+            if (lights.length >= MAX_SCENE_LIGHTS_3D) droppedLights++;
+            else lights.push(light);
+        }
+    }
+    if (droppedLights > 0) {
+        diagnostics.push(`${droppedLights} light(s) beyond the ${MAX_SCENE_LIGHTS_3D}-light scene limit were ignored.`);
+    }
 
     // Sampling depends on the asset, playback settings and this frame's clock.
     // Model transforms, material overrides and picking ids still belong to each placement.
     const poses = new Map<MeshAsset3D, Map<string, readonly MeshInstance[]>>();
-    const draws: Draw3D[] = [];
+    const draws: Draw3D[] = [...stringDraws];
     // Planes and billboards differ in model, crop and material only.
     let compositionQuad: MeshPrimitive | undefined;
     for (const [id, node] of doc.nodes) {
@@ -412,7 +449,22 @@ export function buildFrame3D(doc: ReadonlyDocument, meshes: MeshLibrary3D, width
                 ...(instance.skin ? { skin: instance.skin } : {}) });
         }
     }
+    let fog: Fog3D | null = null;
+    const particles: ParticleBatch3D[] = [];
+    let particleBudget = SCENE_PARTICLES_MAX;
+    for (const [id, node] of doc.nodes) {
+        if (!fog && node.spatial3d?.fog) fog = node.spatial3d.fog;
+        const emitter = node.spatial3d?.particles;
+        const world = worlds.get(id);
+        if (!emitter || !world) continue;
+        if (particleBudget <= 0) { diagnostics.push(`${id}: particles skipped because the scene has reached its ${SCENE_PARTICLES_MAX}-particle limit.`); continue; }
+        const batch = sampleParticles3D(emitter, world, animationSeconds, id, particleBudget);
+        particleBudget -= batch.count;
+        if (batch.count > 0) particles.push(batch);
+    }
     return {
+        fog,
+        particles,
         view: invertMat4(cameraWorld) ?? [...MAT4_IDENTITY],
         diagnostics,
         projection: projectionMatrix3D(camera, Math.max(1, width) / Math.max(1, height)),
@@ -426,7 +478,8 @@ export function buildFrame3D(doc: ReadonlyDocument, meshes: MeshLibrary3D, width
     };
 }
 
-function directionalShadowFrame3D(draws: readonly Draw3D[], lights: readonly FrameLight3D[]): Frame3D["shadow"] {
+/** Fits the first directional light's shadow camera around the given draws. */
+export function directionalShadowFrame3D(draws: readonly Draw3D[], lights: readonly FrameLight3D[]): Frame3D["shadow"] {
     const lightIndex = lights.findIndex(item => item.kind === "directional");
     const light = lights[lightIndex] as Extract<FrameLight3D, { kind: "directional" }> | undefined;
     if (!light || draws.length === 0) return null;
@@ -543,6 +596,10 @@ export function captureFrame3D(frame: Frame3D, width: number, height: number): C
     const pv = multiplyMat4(frame.projection, frame.view);
     const edge = (ax: number, ay: number, bx: number, by: number, px: number, py: number) =>
         (bx - ax) * (py - ay) - (by - ay) * (px - ax);
+    // Mirrors the default GPU path: directionals through uniforms, point lights per pixel from the grid.
+    const clusters = buildLightClusters3D(frame.lights);
+    const directional = selectDrawLights3D(frame.lights, null, MAX_DRAW_LIGHTS_3D, frame.shadow?.lightIndex ?? -1, true)
+        .indices.map(index => frame.lights[index]);
     for (const draw of frame.draws) {
         const mvp = multiplyMat4(pv, draw.model), p = capturePositions(draw), ix = draw.primitive.indices;
         for (let i = 0; i + 2 < ix.length; i += 3) {
@@ -565,14 +622,21 @@ export function captureFrame3D(frame: Frame3D, width: number, height: number): C
                 transformPoint4(draw.model, p[n * 3], p[n * 3 + 1], p[n * 3 + 2]));
             const ab = [world[1][0] - world[0][0], world[1][1] - world[0][1], world[1][2] - world[0][2]];
             const ac = [world[2][0] - world[0][0], world[2][1] - world[0][1], world[2][2] - world[0][2]];
-            const color = litColor3D(draw.color, frame.lights, {
-                position: [(world[0][0] + world[1][0] + world[2][0]) / 3,
-                    (world[0][1] + world[1][1] + world[2][1]) / 3,
-                    (world[0][2] + world[1][2] + world[2][2]) / 3],
+            const centroid: [number, number, number] = [(world[0][0] + world[1][0] + world[2][0]) / 3,
+                (world[0][1] + world[1][1] + world[2][1]) / 3, (world[0][2] + world[1][2] + world[2][2]) / 3];
+            const sampleLights = [...directional, ...clusterLightsAt3D(clusters, centroid).map(index => frame.lights[index])];
+            // A lit frame with nothing reaching this sample is ambient-only, never the unlit base color.
+            if (sampleLights.length === 0 && frame.lights.length > 0) sampleLights.push(DARK_LIGHT_3D);
+            const color = litColor3D(draw.color, sampleLights, {
+                position: centroid,
                 normal: [(ab[1] * ac[2] - ab[2] * ac[1]) * (backFacing ? -1 : 1),
                     (ab[2] * ac[0] - ab[0] * ac[2]) * (backFacing ? -1 : 1),
                     (ab[0] * ac[1] - ab[1] * ac[0]) * (backFacing ? -1 : 1)]
             }, draw.unlit);
+            if (frame.fog) {
+                const fogged = applyFog3D([color[0], color[1], color[2]], frame.fog, fogAmount3D(frame.fog, frame.cameraPosition, centroid));
+                color[0] = fogged[0]; color[1] = fogged[1]; color[2] = fogged[2];
+            }
             for (let y = minY; y <= maxY; y++) for (let x = minX; x <= maxX; x++) {
                 const px = x + 0.5, py = y + 0.5;
                 const w0 = edge(s[1].x, s[1].y, s[2].x, s[2].y, px, py) / area;

@@ -25,7 +25,10 @@ async function packageGame(project, destination, desktopOrOptions = false) {
     const { collectGamePackage, externalizePackageStreams, attachWorldPartition, game3DHtml, gameProvenance } = require(collector);
     const file = fs.realpathSync.native(project);
     if (fs.statSync(file).size > 20_000_000) throw new Error("Entry project exceeds 20MB.");
-    let serialized = await collectGamePackage(file, fs.readFileSync(file, "utf8"), { fontsDirectory: options.fontsDirectory });
+    let serialized = await collectGamePackage(file, fs.readFileSync(file, "utf8"), {
+        fontsDirectory: options.fontsDirectory,
+        onUnusedAssets: (level, ids) => console.log(`${level} skipped ${ids.length} unused 3D asset${ids.length === 1 ? "" : "s"}.`)
+    });
     if (options.stream) {
         const split = externalizePackageStreams(serialized);
         serialized = split.serialized;

@@ -130,3 +130,17 @@ test("a function trial shows the call on the canvas, preserves the nested trace 
     expect(result.nodeIds).toEqual(["play", "call", "win", "wait"]);
     expect(result.tallies.size).toBe(0);
 });
+
+test.each(["2d", "3d"] as const)("%s cannot simulate a player interacting with itself, including shared graphs", profile => {
+    const graph = starterBehaviorGraph();
+    const { doc, event } = fixture(graph);
+    const entity = doc.nodes.get("player")!.entity!;
+    doc.behaviorAssets = [{ id: "shared", name: "Shared", graph }];
+    entity.behaviorAssetId = "shared";
+    let preview = runLogicPreview(doc, "player", event, undefined, profile);
+    for (let i=0; i<2; i++) preview = runLogicPreview(doc, "player", event, preview, profile);
+    expect(preview.error).toContain("nearby object");
+    expect(preview.tallies.size).toBe(0);
+    expect(preview.nodeIds).toEqual([]);
+    expect(preview.message).not.toContain("Win");
+});

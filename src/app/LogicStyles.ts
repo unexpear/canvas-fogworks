@@ -65,6 +65,7 @@ export const logicStyles = `
 .lg-stage { flex:1; min-height:0; overflow:hidden; position:relative; background:radial-gradient(ellipse at center,#171b2a,#0f121d) }
 .lg-canvas { position:absolute; inset:0; overflow:hidden; background-image:radial-gradient(#454e696e 1px,transparent 1.3px); cursor:grab; user-select:none; outline:none!important; touch-action:none }
 .lg-canvas:active { cursor:grabbing }
+.lg-marquee { position:absolute; pointer-events:none; background:#a98bfe24; border:1px solid var(--accent); border-radius:3px; z-index:3 }
 .lg-world,.lg-wires { position:absolute; top:0; left:0; transform-origin:0 0; overflow:visible; fill:none; pointer-events:none }
 .lg-wire-hit { pointer-events:stroke; cursor:pointer }
 .lg-wire-hit:hover { stroke:#b7abff44 }
@@ -113,7 +114,8 @@ export const logicStyles = `
 .lg-scroll :is(select,input) { margin-top:5px; font-size:13px; color:#e7ecf7; display:block }
 .lg-scroll h3 { margin-top:24px }
 .lg-node-title { display:flex; align-items:center; gap:8px; font-size:15px; font-weight:650 }
-.lg-actions { padding-top:14px; border-top:1px solid var(--line) }
+.lg-actions { display:grid; grid-template-columns:1fr 1fr; gap:6px; padding-top:14px; border-top:1px solid var(--line) }
+.lg-actions button { padding:6px 3px; gap:5px }
 .lg-actions button,.lg-scroll>button:not(.lg-primary),.lg-data button { font-size:12px; background:#252b3c; border:1px solid #363d51; white-space:normal }
 .lg-actions button:last-child { color:#fd9b9f }
 .lg-scroll>button { margin-top:10px }

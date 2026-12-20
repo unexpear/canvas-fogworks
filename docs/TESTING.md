@@ -1,5 +1,22 @@
 # Testing Strategy
 
+## Studio regression checks
+
+`npm run ci` includes the two rendering checks below. `npm run test:package` covers
+the packaging and release tools separately.
+
+- `projectFiles`, `ProjectSession` and `RecoveryRestore` exercise external writes,
+  conflicting Save As destinations, interrupted replacements, oversize rejection,
+  recovery and schema upgrade backups.
+- `Play3D`, `Gameplay3D`, `LogicModel`, `LogicEditor` and the player suites check one
+  authoritative world per run, parent transforms, trigger approach, contact edges,
+  owner guidance and shared frame preparation.
+- `GameHtmlExport` and `GamePackageExport` cover linked images, non-overwriting HTML,
+  used assets, player save adoption and effects after recovery, upgrade and export.
+- `npm run smoke:many-lights` checks 400 tiled lights with both lighting paths and a
+  single large surface on the clustered path. `npm run smoke:fog-particles` checks
+  the rendered pixels of fog, particles and string bulbs.
+
 Project recovery (2026-10-02): browser restore, a newer-explicit-save refusal, and dependency-copy
 rollback are covered in Jest. `smoke:crash-relaunch` kills the built Electron editor after a real
 recovery checkpoint and relaunches it twice, once to restore and once to discard, without rewriting
@@ -49,7 +66,8 @@ history JSON retention. `npm run test:benchmark-budgets` locks the budget formul
 samples under `scripts/benchmark-host-samples/` do not move it. Software GL stays labeled and is
 not a hardware budget. Workloads, limits and measured budgets are in [PRODUCTION-WORK.md](PRODUCTION-WORK.md).
 
-<!-- describes: src/core/tests, src/app/LogicCanvas.test.tsx, src/app/LogicPreview.test.ts, src/app/LogicModel.test.ts, src/app/LogicLayout.test.ts, scripts/smoke-logic.js, src/core/actions/HistoryAccounting.test.ts, src/core/runtime/GameplaySession.test.ts, src/core/runtime/Rules.test.ts, src/core/runtime/World.test.ts, src/core/runtime/World3D.test.ts, src/core/paint/PixelCodec.test.ts, src/app/ProjectSwitch.test.tsx, src/renderer/ImageCache.test.ts, src/renderer/BitmapTextures.test.ts, scripts/smoke-authoring.js, scripts/benchmark-authoring.js, src/app/ProjectFileWorkflow.ts, src/app/ProjectFileWorkflow.test.ts, src/app/AssetImportWorkflow.ts, src/app/AssetImportWorkflow.test.ts, src/app/Asset3DImportWorkflow.ts, src/app/Asset3DImportWorkflow.test.ts, src/app/AppShellControls.tsx, src/app/AppShellControls.test.tsx, src/app/ThreeDInspector.tsx, src/app/ThreeDInspector.test.tsx, src/app/FoldersDrawer.tsx, src/app/FoldersDrawer.test.tsx, src/electron, src/renderer/RenderModel.test.ts, src/renderer/emitCanvas.test.ts, src/renderer/Scene3D.test.ts, src/renderer/EnvironmentIbl3D.test.ts, jest.config.js, scripts/check-module-headers.js, scripts/crash-recovery.test.js, scripts/crash-writer-io.js, scripts/progress-crash.test.js, scripts/mutate-dimensions.js, scripts/smoke-startup.js, scripts/smoke-3d.js -->
+<!-- describes: src/core/tests, src/app/LogicEditor.test.tsx, src/app/PlayInput.test.tsx, src/core/runtime/InputSettings.test.ts, src/core/runtime/InputGamepad.test.ts, src/core/runtime/InputTouch.test.ts, src/core/runtime/InputDevices.test.ts, src/player/index.test.ts, src/player3d/PlayerHost3D.test.ts, scripts/smoke-player.js, src/app/LogicCanvas.test.tsx, src/app/LogicPreview.test.ts, src/app/LogicModel.test.ts, src/app/LogicLayout.test.ts, scripts/smoke-logic.js, src/core/actions/HistoryAccounting.test.ts, src/core/runtime/GameplaySession.test.ts, src/core/runtime/Rules.test.ts, src/core/runtime/World.test.ts, src/core/runtime/World3D.test.ts, src/core/paint/PixelCodec.test.ts, src/app/ProjectSwitch.test.tsx, src/renderer/ImageCache.test.ts, src/renderer/BitmapTextures.test.ts, scripts/smoke-authoring.js, scripts/benchmark-authoring.js, src/app/ProjectFileWorkflow.ts, src/app/ProjectFileWorkflow.test.ts, src/app/AssetImportWorkflow.ts, src/app/AssetImportWorkflow.test.ts, src/app/Asset3DImportWorkflow.ts, src/app/Asset3DImportWorkflow.test.ts, src/app/AppShellControls.tsx, src/app/AppShellControls.test.tsx, src/app/ThreeDInspector.tsx, src/app/ThreeDInspector.test.tsx, src/app/FoldersDrawer.tsx, src/app/FoldersDrawer.test.tsx, src/electron, src/renderer/RenderModel.test.ts, src/renderer/emitCanvas.test.ts, src/renderer/Scene3D.test.ts, src/renderer/EnvironmentIbl3D.test.ts, jest.config.js, scripts/check-module-headers.js, scripts/crash-recovery.test.js, scripts/crash-writer-io.js, scripts/progress-crash.test.js, scripts/mutate-dimensions.js, scripts/smoke-startup.js, scripts/smoke-3d.js -->
+<!-- re-read 2026-10-20: ci adds smoke:many-lights and smoke:fog-particles. demo:christmas-house is a manual render, not a gate; its frame time is wall-clock, not a GPU timer. -->
 <!-- re-read 2026-10-04: export copies the entry document's saveMigrations list. Loading a listed save still does not write the new slot. 3D export now refuses a publisher or signature and can attach a streamed world-partition table. check:package-signature and check:world-partition are not ci gates; exit 2 is not a pass. Recovery, progress-crash and benchmark checks are unchanged. -->
 <!-- re-read 2026-10-02: dependency copies now write a filesSynced journal after payload file
      flushes, and test:recovery kills at those checkpoints. A filesSynced journal keeps the copies.
@@ -65,7 +83,7 @@ not a hardware budget. Workloads, limits and measured budgets are in [PRODUCTION
 <!-- re-read 2026-09-03 for the Canvas Fogworks rename: test behavior, compatibility identifiers,
      suite count and verification contract remain unchanged. -->
 
-> 🔒 Frozen contract · schema v90 (app v0.0.5) · current through file savepoints/recovery, dependency relocation, multi-animation imports, authored gameplay, offline 2D export, native mesh motion and oriented 3D collision tests. Jest reports the exact current count.
+> 🔒 Frozen contract · schema v91 (app v0.0.5) · current through file savepoints/recovery, dependency relocation, multi-animation imports, authored gameplay, offline 2D export, native mesh motion and oriented 3D collision tests. Jest reports the exact current count.
 
 `npm run smoke:authoring` checks exported PNG pixels and offline-game victory in real Electron Chromium. `npm run benchmark:authoring` reports owned 250/1000-node CPU/load measurements, exact history retention, a longer mixed soak, noisy 2048 raster work and larger textured scenes. `benchmark:gpu` adds those textured scenes when a display is available and labels the renderer hardware, software, unavailable, or unknown. `node scripts/record-benchmark-sample.js` stores that JSON beside the frozen budgets. `node scripts/preview-hardware-admission.js` prints a physical-GPU admission for a stored sample and leaves the frozen budgets unchanged. Software GL stays ineligible. These are informational, not hardware-dependent CI thresholds. See [Production workflows](PRODUCTION-WORK.md).
 
@@ -82,8 +100,9 @@ The GPU smoke switches between two cells of an owned atlas and checks actual red
   selection, menu routing, search, pin gestures, graph layout, local card positions
   and isolated execution. All four templates run through both gameplay profiles.
   `npm run smoke:logic` uses real Electron pointer input to connect a delay,
-  undo, redo, save, reopen and test the updated victory path. Set
-  `FOGWORKS_SMOKE_ARTIFACTS` to a directory to capture `logic.png`.
+  undo, redo, save, reopen and test the updated victory path. It then copies and
+  deletes a wired group, undoes both edits and compares the serialized project.
+  Set `FOGWORKS_SMOKE_ARTIFACTS` to a directory to capture `logic.png`.
 
 - `ProjectSwitch.test.tsx` mounts the editor to verify discard and save guards, exercise
   recovery and Save As. Switching projects during a gesture, import, path lookup
@@ -114,8 +133,15 @@ The GPU smoke switches between two cells of an owned atlas and checks actual red
 
 - `HistoryAccounting.test.ts` checks failed commits after undo, coalescing under memory
   pressure, independent restores and exact payload bytes after branching.
-- `PlayInput.test.tsx`, `player/index.test.ts` and `PlayerHost3D.test.ts` exercise keyboard
-  resets through the editor and both hosts. `RuntimeAudio.test.ts` controls decode timing
+- `InputGamepad.test.ts`, `InputTouch.test.ts` and `InputDevices.test.ts` exercise mixed
+  input edges, stick thresholds, multiple pointers, rebinding and focus recovery.
+  The 2D tests also replay a Jump press and release between simulation steps.
+  `PlayInput.test.tsx`, `player/index.test.ts` and `PlayerHost3D.test.ts` cover the hosts.
+  The authoring smoke wins an offline game with keyboard input, a simulated remapped
+  controller and the on-screen stick. Set `FOGWORKS_SMOKE_ARTIFACTS` for `gamepad.png`
+  and `touch.png`. The 3D player smoke verifies that touch and keyboard together trigger
+  one interaction. Physical controllers and touchscreens still require hardware checks.
+- `RuntimeAudio.test.ts` controls decode timing
   to test voice reservations, eviction and cancellation.
 - `World3D.test.ts` compares filtered contact queries with exact pair tests and checks
   high-speed movement against thin walls and along floors. `WorldPartition.test.ts`

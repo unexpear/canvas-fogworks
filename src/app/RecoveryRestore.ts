@@ -3,6 +3,7 @@
  * @description Decides whether a recovery snapshot may replace the editor, for the browser and the desktop host.
  */
 import { deserializeDocument, serializeDocument } from "../core/document/Serializer";
+import { MAX_PROJECT_CHARS } from "../core/document/projectSize";
 import type { RecoverySnapshot } from "./ProjectSession";
 
 export type { RecoverySnapshot };
@@ -11,7 +12,6 @@ export type { RecoverySnapshot };
 export const BROWSER_DOCUMENT_KEY = "vde-document";
 export const BROWSER_RECOVERY_KEY = "vde-recovery";
 export const RECOVERY_PROMPT = "An unsaved recovery snapshot is available. Restore it?";
-const MAX_RECOVERY_CHARS = 64 * 1024 * 1024;
 
 export interface PreservedRecovery { preserved: true; }
 export interface DeclinedRecovery { declined: true; }
@@ -56,7 +56,7 @@ export function parseRecoverySnapshot(raw: string): RecoverySnapshot | null {
     const snapshot = JSON.parse(raw);
     if (snapshot === null) return null;
     if (!snapshot || typeof snapshot.content !== "string" || typeof snapshot.savedContent !== "string"
-        || snapshot.content.length > MAX_RECOVERY_CHARS || snapshot.savedContent.length > MAX_RECOVERY_CHARS
+        || snapshot.content.length > MAX_PROJECT_CHARS || snapshot.savedContent.length > MAX_PROJECT_CHARS
         || !(snapshot.filePath === null || typeof snapshot.filePath === "string")) {
         throw new Error("Invalid or oversized recovery snapshot.");
     }

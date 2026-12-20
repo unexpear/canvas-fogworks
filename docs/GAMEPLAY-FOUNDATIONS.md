@@ -5,7 +5,7 @@ action paths through the same 2D/3D commands. Schema 81 adds delays/repeats, reu
 and debugging; general behavior lifecycle remains open. Player-progress v2 retains pending graph
 continuations and accepts v1 saves without them.
 
-<!-- describes: src/core/document/Gameplay.ts, src/core/runtime/InputActions.ts, src/core/runtime/InputKeyboard.ts, src/core/runtime/InputSettingsView.ts, src/core/runtime/Interaction.ts, src/core/runtime/GameplaySession.ts, src/core/runtime/Gameplay3D.ts, src/core/runtime/World3D.ts, src/runtime/PlayerProgress.ts, src/runtime/CampaignProgress.ts, src/runtime/PlayerSession3D.ts, src/player3d, src/player, src/app/GameplayPanel.tsx -->
+<!-- describes: src/core/document/Gameplay.ts, src/core/runtime/InputActions.ts, src/core/runtime/InputKeyboard.ts, src/core/runtime/InputSettings.ts, src/core/runtime/InputSettingsView.ts, src/core/runtime/InputDevices.ts, src/core/runtime/InputGamepad.ts, src/core/runtime/InputTouch.ts, src/core/runtime/InputDeviceView.ts, src/app/InputSettingsHost.tsx, src/core/export/PlayerStyles.ts, src/core/runtime/Interaction.ts, src/core/runtime/GameplaySession.ts, src/core/runtime/Gameplay3D.ts, src/core/runtime/World3D.ts, src/runtime/PlayerProgress.ts, src/runtime/CampaignProgress.ts, src/runtime/PlayerSession3D.ts, src/player3d, src/player, src/app/GameplayPanel.tsx -->
 <!-- re-read 2026-10-04: schema 90 stores the migration list on the document. Player-progress formats are unchanged. Full prefabs remain open. -->
 <!-- re-read 2026-10-02: explicit save-build maps and progress-writer kill checks are described above. Schema 89 and progress v1–v6 records are unchanged. -->
 
@@ -45,10 +45,26 @@ triangle to spawn a collectible and set a checkpoint, then move into the collect
 it and increment its counter. Export it to use the dedicated progress controls. The hidden template
 remains editable in the project. This is a technical example, not a completed game.
 
-3D now executes the existing start/contact/enter/leave/separate rules, with win/lose, counters,
-despawn and X/Y velocity commands alongside the new actions. Contacts mean collider overlap,
-not a complete rigid-body collision-event API. Interaction does not require a collider or line
-of sight. Both runtimes play embedded sound cues through [shared audio](PLAYER-RUNTIME.md).
+3D executes start, contact, enter, leave and separate rules, including win/lose, counters,
+despawn and X/Y velocity commands. Interaction needs neither a collider nor line of sight.
+Range checks and root spawns use the current world position, including translation,
+rotation and scale inherited from a moving parent. Both runtimes play embedded sound cues
+through [shared audio](PLAYER-RUNTIME.md).
+
+### Make a 3D pickup or checkpoint
+
+1. Add a collider to the object and choose **Collectible** or **Checkpoint** in Logic.
+2. In **Metadata**, leave **Body** blank. An enabled **On enter** or **On leave** event
+   gives this collider a nonblocking sensor. This also works with shared graphs and
+   gameplay rules. Choose **static** to keep an ordinary wall solid.
+3. Start outside the sensor and walk into it with a dynamic player that has a collider.
+   Collectible adds one point and removes the object. Checkpoint stores the player's
+   position for Respawn.
+
+3D Logic detects overlaps in world space. **On contact** and **On enter** each run once
+when the two colliders first overlap. **On separate** and **On leave** run once when
+the overlap ends. Walking back in starts a new pair of events. For compatibility, a
+3D `contact` rule in the older gameplay panel still runs on every overlapping step.
 See [behavior graphs](BEHAVIOR-GRAPHS.md) for spawn and update events.
 
 Fast 3D boxes and spheres use smaller steps near static obstacles, even without gravity.
@@ -75,9 +91,46 @@ the player must press the key again. Keyboard auto-repeat cannot resume an actio
 The 3D standalone player additionally pauses on focus loss and requires Resume.
 ArrowUp remains on both Move forward and Jump; the panel names that overlap
 instead of silently splitting it. Editor Play uses these same named actions, so W is Move forward
-in 3D and is not an extra 2D jump key. Gamepads, touch and per-game action assets remain later work.
+in 3D and is not an extra 2D jump key. Per-game input assets remain future work.
 Physical `KeyboardEvent.code` bindings follow key position, not the printed character on every
 keyboard layout; see [browser key-code behavior](https://developer.mozilla.org/en-US/docs/Web/API/KeyboardEvent/code).
+
+### Play with a controller or touchscreen
+
+Open **Controls** in the editor, an exported HTML game or the 3D player. Keyboard,
+gamepad and touch input work together for one player. Holding Interact on two devices
+activates a lever once. Release both before the next interaction. In 2D, a quick Jump
+tap between simulation steps still reaches the next step. Holding the button keeps
+the existing variable jump height.
+
+| Action | Standard gamepad | Touch |
+| --- | --- | --- |
+| Move | Left stick or D-pad | Drag the stick, including diagonals |
+| Jump in 2D | South (A) | Jump or push up |
+| Down in 2D | Pull back or press D-pad down | Pull down |
+| Change height in 3D | Right bumper up, left bumper down | Up and Down |
+| Run | Right trigger | Hold Run while moving |
+| Interact | West (X) | Tap Interact |
+
+In **Gamepad**, press a button to connect. The live display shows standard controllers
+while gameplay ignores their input. Choose a button for each action, select **Unbound**
+to remove a button or use **Reset gamepad**. The left stick still works with unbound
+direction buttons. It acts as digital directions, engaging at 50% travel and releasing
+below 35%. After a pause, focus loss or remap, center the stick and release the buttons
+before continuing. Only controllers that the browser reports with a standard mapping
+participate. All connected gamepads control the same character.
+
+In **Touch**, choose **Automatic** for devices that report touch points,
+**Always show** to try a mouse or pen, or **Hide**. Start Play to see the controls.
+Keep one finger on movement while using another for actions. When space permits,
+controls sit below or beside the play area. On compact screens they overlap the scene.
+A canceled pointer releases its own action. Stopping Play removes the controls.
+
+Button preferences and touch display mode use local browser storage under
+`canvas-fogworks.gamepad.v1` and `canvas-fogworks.touch-mode.v1`. They stay separate
+from the project, keyboard bindings and saved progress. With blocked storage, these two
+settings apply for the current session. The isolated 3D desktop window has in-memory
+browser storage, so a new window starts with defaults.
 
 ## Checkpoint progress, not editor saves
 

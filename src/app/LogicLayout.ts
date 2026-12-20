@@ -137,21 +137,37 @@ export function logicWire(start: LogicPoint, end: LogicPoint): string {
 }
 
 /** The nearest free point lies at the request or on one or two clearance boundaries. */
-export function freeLogicPosition(positions: ReadonlyMap<string, LogicPoint>, desired: LogicPoint): LogicPoint {
+export function freeLogicPosition(positions: ReadonlyMap<string, LogicPoint>, desired: LogicPoint,
+    width = NODE_WIDTH, height = NODE_HEIGHT): LogicPoint {
     const points = [...positions.values()];
     const xs = [desired.x], ys = [desired.y];
-    const gapX = NODE_WIDTH + 16, gapY = NODE_HEIGHT + 16;
+    const left = width + 16, right = NODE_WIDTH + 16, above = height + 16, below = NODE_HEIGHT + 16;
     for (const p of points) {
-        xs.push(p.x - gapX, p.x + gapX);
-        ys.push(p.y + gapY, p.y - gapY);
+        xs.push(p.x - left, p.x + right);
+        ys.push(p.y + below, p.y - above);
     }
     let best = desired, distance = Infinity;
     for (const x of xs) for (const y of ys) {
         const d = (x - desired.x) ** 2 + (y - desired.y) ** 2;
-        if (d >= distance || points.some(p => x > p.x - gapX && x < p.x + gapX && y > p.y - gapY && y < p.y + gapY)) continue;
+        if (d >= distance || points.some(p => x > p.x - left && x < p.x + right && y > p.y - above && y < p.y + below)) continue;
         if (!d) return desired;
         best = { x, y };
         distance = d;
     }
     return best;
+}
+
+/** Move the full selection as one rectangle so manual spacing and wire routes survive a paste. */
+export function placeLogicGroup(positions: ReadonlyMap<string, LogicPoint>, group: ReadonlyMap<string, LogicPoint>) {
+    const next = new Map(positions);
+    if (!group.size) return next;
+    const xs = Array.from(group.values(), p => p.x), ys = Array.from(group.values(), p => p.y);
+    const x = Math.min(...xs), y = Math.min(...ys);
+    const desired = positions.size ? {
+        x: Math.min(...Array.from(positions.values(), p => p.x)),
+        y: Math.min(...Array.from(positions.values(), p => p.y))
+    } : {x:0,y:0};
+    const at = freeLogicPosition(positions, desired, Math.max(...xs) - x + NODE_WIDTH, Math.max(...ys) - y + NODE_HEIGHT);
+    for (const [id, point] of group) next.set(id, {x: at.x + (point.x - x), y: at.y + (point.y - y)});
+    return next;
 }

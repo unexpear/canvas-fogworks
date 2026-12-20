@@ -6,7 +6,6 @@ import { emptyGameplayData } from "../core/runtime/GameplayDataState";
 import { emptyBehaviorState, type BehaviorState } from "../core/runtime/BehaviorRuntime";
 import { worldFrom, type WorldState } from "../core/runtime/World";
 import { world3DFrom, type World3DState } from "../core/runtime/World3D";
-import { restartRun } from "../core/runtime/RunFlow";
 import {
     PlayerProgress, captureProgress2D, captureProgress3D, restoreProgress2D, restoreProgress3D
 } from "./PlayerProgress";
@@ -63,9 +62,19 @@ export function installSharedGame<T extends { behaviorState?: BehaviorState }>(
     return { ...world, behaviorState: { ...(prior ?? emptyBehaviorState()), data: { ...data, game } } };
 }
 
+type Opened2D = { campaign: CampaignState; world2d: WorldState; world3d: null };
+type Opened3D = { campaign: CampaignState; world2d: null; world3d: World3DState };
+
+/** Instantiate only the profile that owns the level, including on a return visit. */
+export function openCampaignLevel(doc: ReadonlyDocument, campaign: CampaignState, levelKey: string,
+    profile: "2d", gameId: string): Opened2D;
+export function openCampaignLevel(doc: ReadonlyDocument, campaign: CampaignState, levelKey: string,
+    profile: "3d", gameId: string): Opened3D;
+export function openCampaignLevel(doc: ReadonlyDocument, campaign: CampaignState, levelKey: string,
+    profile: "2d" | "3d", gameId: string): Opened2D | Opened3D;
 export function openCampaignLevel(
     doc: ReadonlyDocument, campaign: CampaignState, levelKey: string, profile: "2d" | "3d", gameId: string
-): { campaign: CampaignState; world2d: WorldState; world3d: World3DState | null } {
+): Opened2D | Opened3D {
     const levels = new Map(campaign.levels);
     const stored = levels.get(levelKey);
     levels.delete(levelKey);
@@ -77,12 +86,12 @@ export function openCampaignLevel(
             return { campaign: next, world2d: installSharedGame(doc, restoreProgress2D(doc, progress), next.shared), world3d: null };
         }
         return {
-            campaign: next, world2d: restartRun(doc),
+            campaign: next, world2d: null,
             world3d: installSharedGame(doc, restoreProgress3D(doc, world3DFrom(doc), progress), next.shared)
         };
     }
     if (profile === "2d") return { campaign: next, world2d: installSharedGame(doc, worldFrom(doc), next.shared), world3d: null };
-    return { campaign: next, world2d: restartRun(doc), world3d: installSharedGame(doc, world3DFrom(doc), next.shared) };
+    return { campaign: next, world2d: null, world3d: installSharedGame(doc, world3DFrom(doc), next.shared) };
 }
 
 export function rememberLeavingLevel(

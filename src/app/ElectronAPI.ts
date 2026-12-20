@@ -7,7 +7,8 @@ export interface ElectronAPI {
     onMenuCommand: (cb: (command: string) => void) => () => void;
     onFileOpened: (cb: (payload: { filePath: string; content: string }) => void) => () => void;
     onRequestSave: (cb: (filePath: string) => void) => () => void;
-    saveFile: (filePath: string, content: string, sourceProjectPath?: string | null) => Promise<boolean>;
+    saveFile: (filePath: string, content: string, sourceProjectPath?: string | null) => Promise<import("./ProjectSession").WriteResult>;
+    reloadProject: (filePath: string) => Promise<void>;
     confirmDiscard: () => boolean;
     readRecovery: () => Promise<import("./RecoveryRestore").DesktopRecoveryRead>;
     writeRecovery: (snapshot: import("./ProjectSession").RecoverySnapshot | null) => Promise<void>;

@@ -7,6 +7,7 @@ import { computeGeometry, contentBounds } from "../geometry/GeometryEngine";
 import { readFileSync } from "fs";
 import { resolve } from "path";
 import { marioRules } from "./Rules";
+import { gameplayFrame2D } from "./GameplayFrame";
 
 const prop = (v: string) => ({ type: "string", value: v });
 
@@ -489,8 +490,18 @@ describe("A WALK CYCLE, driven by DISTANCE — the runtime half of the animation
         expect(w.bodies.get("hero")!.travelled).toBe(air);
     });
 
-    it("and the APP poses — a derivation nothing calls is not a feature", () => {
-        const app = readFileSync(resolve(__dirname, "../../app/App.tsx"), "utf8") + "\n" + readFileSync(resolve(__dirname, "../../app/FoldersDrawer.tsx"), "utf8");
-        expect(app).toMatch(/applyPose\(applyFacing\(applyWorld\(applySpawns\(timed, world\), world\), world\), world\)/);
+    it("the editor and offline player share position, facing and walk pose in a single frame", () => {
+        const app = readFileSync(resolve(__dirname, "../../app/App.tsx"), "utf8");
+        const player = readFileSync(resolve(__dirname, "../../player/index.ts"), "utf8");
+        expect(app).toContain("gameplayFrame2D(timed, es.world, es.viewport)");
+        expect(player).toContain("gameplayFrame2D(doc, world, viewport)");
+        const doc = sheet();
+        const world = at(doc, 25);
+        const bodies = new Map(world.bodies);
+        bodies.set("hero", { ...bodies.get("hero")!, x: 75, facing: -1 });
+        const frame = gameplayFrame2D(doc, { ...world, bodies }, { x: 0, y: 0, zoom: 1 });
+        expect(frame.nodes.get("hero")).toMatchObject({
+            geometry: { x: 75 }, transform: { scaleX: -1 }, sourceRect: { x: 120 }
+        });
     });
 });

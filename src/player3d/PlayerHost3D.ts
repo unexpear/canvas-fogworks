@@ -8,6 +8,7 @@ import { disposeWebGL3D, emitWebGL3D, lastWebGL3DFailure } from "../renderer/emi
 import { ActionBindings, InputActions, PLAYER_ACTIONS } from "../core/runtime/InputActions";
 import { browserInputStorage, inputSettingsSummary, readInputSettings, spatialInput, writeInputSettings } from "../core/runtime/InputSettings";
 import { handleGameKey, onInputFocusLoss } from "../core/runtime/InputKeyboard";
+import { InputDevices } from "../core/runtime/InputDevices";
 import { mountInputSettings } from "../core/runtime/InputSettingsView";
 import type { ProgressStore } from "../runtime/ProgressStore";
 import { RuntimeAudio } from "../runtime/RuntimeAudio";
@@ -26,12 +27,16 @@ export function mountPlayer3D(session: PlayerSession3D, store?: ProgressStore): 
     const retry = document.getElementById("retry") as HTMLButtonElement;
     let bindings = readInputSettings(browserInputStorage());
     const keys = new InputActions(bindings); let disposed = false, scheduled = 0, renderError: string | null = null, epoch = 0, saving = false, flushing = false;
+    const devices = new InputDevices(keys);
+    function syncInput() {
+        if (session.status === "running" && keys.pressed("interact")) session.interact();
+    }
     const publishInputSummary = () => {
         const summary = document.getElementById("input-summary");
-        if (summary) summary.textContent = `${inputSettingsSummary(bindings)} Focus loss pauses; use Resume to continue.`;
+        if (summary) summary.textContent = `${inputSettingsSummary(bindings, "3d")} Focus loss pauses; use Resume to continue.`;
     };
     publishInputSummary();
-    const listeners: (() => void)[] = [];
+    const listeners = [devices.attach(document.getElementById("touch-layer"), true, syncInput)];
     const queued: { source: string; volume: number }[] = [];
     const audioNote = document.getElementById("audio");
     const audio = new RuntimeAudio(message => {
@@ -77,34 +82,34 @@ export function mountPlayer3D(session: PlayerSession3D, store?: ProgressStore): 
         retry.hidden = !session.error || !session.world?.transitionTo;
         start.textContent = session.status === "stopped" ? "Start" : "Restart";
     }
-    function loseFocus() { keys.clear(); session.pause(); update(); }
+    function loseFocus() { devices.reset(); session.pause(); update(); }
     async function load(action: () => Promise<boolean>) {
-        keys.clear();
+        devices.reset();
         try { const pending = action(); update(); await pending; }
         catch { /* Session retains its load error and last good frame; only explicit retry tries again. */ }
         update();
     }
     on(start, "click", () => { epoch++; silence(); renderError = null; disposeWebGL3D(canvas); void audio.unlock(); void load(() => session.restart()); });
-    on(pause, "click", () => { void flushAudio(); keys.clear(); if (session.status === "running") session.pause(); else session.resume(); update(); });
+    on(pause, "click", () => { void flushAudio(); devices.reset(); if (session.status === "running") session.pause(); else session.resume(); update(); });
     on(stop, "click", () => {
-        epoch++; keys.clear(); silence(); session.stop(); renderError = null; disposeWebGL3D(canvas); canvas.width = canvas.width; update();
+        epoch++; devices.reset(); silence(); session.stop(); renderError = null; disposeWebGL3D(canvas); canvas.width = canvas.width; update();
     });
     on(retry, "click", () => { void flushAudio(); void load(() => { session.resume(); return session.followTransition(); }); });
     const inputButton = document.getElementById("input-settings");
     const inputPanel = document.getElementById("input-settings-panel");
     if (inputButton && inputPanel) {
-        const settings = mountInputSettings(inputPanel, { bindings, toggle: inputButton, onCaptureStart: () => keys.clear(), onChange(next) {
+        const settings = mountInputSettings(inputPanel, { bindings, devices, toggle: inputButton, onCaptureStart: () => devices.reset(), onChange(next) {
             const storage = browserInputStorage();
             if (!storage) throw new Error("This browser cannot store control settings.");
             writeInputSettings(storage, next);
-            bindings = next; keys.rebind(next); publishInputSummary();
+            bindings = next; keys.rebind(next); devices.reset(); publishInputSummary();
         } });
         listeners.push(() => settings.dispose());
     }
     on(window, "keydown", (event: KeyboardEvent) => {
         if (session.status !== "running" || !handleGameKey(keys, event, true)) return;
         if (!event.repeat) void flushAudio();
-        if (keys.pressed("interact")) session.interact();
+        syncInput();
     });
     on(window, "keyup", (event: KeyboardEvent) => { handleGameKey(keys, event, false); });
     for (const id of ["checkpoint","respawn","save-progress","load-progress"]) {
@@ -113,7 +118,7 @@ export function mountPlayer3D(session: PlayerSession3D, store?: ProgressStore): 
             if (saving) return;
             const generation = epoch, note = document.getElementById("progress-note");
             const say = (text: string) => { if (note && !disposed && generation === epoch) note.textContent = text; };
-            keys.clear();
+            devices.reset();
             try {
                 if (id === "checkpoint") { session.checkpoint(); say("Checkpoint set."); }
                 else if (id === "respawn") { session.respawn(); say("Respawned."); }
@@ -136,6 +141,7 @@ export function mountPlayer3D(session: PlayerSession3D, store?: ProgressStore): 
     function frame(timestamp: number) {
         if (disposed) return;
         try {
+            devices.update(!renderError && !session.error && session.status === "running");
             if (!renderError) {
                 session.advance(timestamp, spatialInput(keys));
                 hear(session.takeSounds());
@@ -162,7 +168,7 @@ export function mountPlayer3D(session: PlayerSession3D, store?: ProgressStore): 
     function dispose() {
         if (disposed) return;
         disposed = true; epoch++; cancelAnimationFrame(scheduled); listeners.forEach(remove => remove());
-        keys.clear(); silence(); session.stop(); audio.dispose(); disposeWebGL3D(canvas);
+        devices.reset(); silence(); session.stop(); audio.dispose(); disposeWebGL3D(canvas);
     }
     on(window, "pagehide", dispose);
     void audio.unlock();

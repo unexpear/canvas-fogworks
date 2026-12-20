@@ -2,6 +2,8 @@
  * @module GamePackageExport
  * @description Collects only a saved 3D project's referenced graph into a bounded inline package; never writes or scans folders.
  */
+import { playerStyles } from "../core/export/PlayerStyles";
+import { gameAssetOwners } from "../core/export/GameAssets3D";
 import { promises as fs, realpathSync } from "fs";
 import * as path from "path";
 import { createHash } from "crypto";
@@ -18,31 +20,16 @@ const { validateSaveMigrationTable } = require("../runtime/saveMigrationTable") 
     validateSaveMigrationTable: (migrations: unknown, toGameId?: string) => { fromGameId: string; versions: number[] }[];
 };
 
-/** Read at most max+1 bytes, even if a file grows after stat. Reject changes during this read. */
-async function readBounded(file: string, max: number): Promise<Buffer> {
-    const handle = await fs.open(file, "r");
-    try {
-        const before = await handle.stat();
-        if (!before.isFile() || before.size > max) throw new Error("Package source exceeds its file limit.");
-        const bytes = Buffer.alloc(Math.min(max, before.size) + 1); let used = 0;
-        while (used < bytes.length) {
-            const next = await handle.read(bytes, used, bytes.length - used, used);
-            if (!next.bytesRead) break;
-            used += next.bytesRead;
-        }
-        const after = await handle.stat();
-        if (used !== before.size || after.size !== before.size || after.mtimeMs !== before.mtimeMs) {
-            throw new Error("Package source changed while being read. Retry export.");
-        }
-        return bytes.subarray(0, used);
-    } finally { await handle.close(); }
-}
+const { readBounded } = require("./readBounded") as {
+    readBounded(file: string, max: number): Promise<Buffer>;
+};
 const decode = (data: Uint8Array) => new TextDecoder("utf-8", { fatal: true }).decode(data);
 
 export interface GamePackageSources {
     fontsDirectory?: string;
     fontPayloads?: Uint8Array[];
-    /** Stamped onto the manifest when non-empty. Older readers that refuse unknown fields reject that package. */
+    onUnusedAssets?: (level: string, ids: string[]) => void;
+    /** An explicit override for programmatic callers. The editor and CLI inherit the entry's list. */
     saveMigrations?: readonly { fromGameId: string; versions: readonly number[] }[];
 }
 export interface ProvenanceIdentity { appVersion: string; sourceRevision: string | null }
@@ -120,7 +107,17 @@ export async function collectGamePackage(project: string, liveContent: string, s
         content ??= decode(await readBounded(file, LIMIT.levelBytes));
         if (typeof content !== "string" || Buffer.byteLength(content) > LIMIT.levelBytes) throw new Error("Package level exceeds its text limit.");
         const doc = deserializeDocument(content);
+        if (id === manifest.entry) {
+            const table = validateSaveMigrationTable(sources.saveMigrations === undefined ? doc.saveMigrations : sources.saveMigrations);
+            if (table.length) manifest.saveMigrations = table;
+        }
         const raw = JSON.parse(content), pending: unknown[] = [raw.document.nodes, raw.document.tilesets];
+        const owners = gameAssetOwners(doc);
+        const assets = (doc.assets3d ?? []).filter(asset => owners.has(asset.id));
+        if (doc.assets3d && doc.assets3d.length !== assets.length) {
+            raw.document.assets3d = assets;
+            sources.onUnusedAssets?.(id, doc.assets3d.filter(asset => !owners.has(asset.id)).map(asset => asset.id));
+        }
         const images = new Map<string, string>(); let visited = 0;
         while (pending.length) {
             const value = pending.pop(); if (!value || typeof value !== "object") continue;
@@ -152,14 +149,16 @@ export async function collectGamePackage(project: string, liveContent: string, s
         if (Buffer.byteLength(content) > LIMIT.levelBytes || textBytes > LIMIT.jsonBytes) throw new Error("Package exceeds its text limit.");
         const level: PackageLevel = { id, content, links: [], resources: [] }; manifest.levels.push(level);
         const aliases = new Map<string, PackageFile>();
-        async function resource(relative: string, kind: PackageFileKind): Promise<PackageFile> {
+        async function resource(relative: string, kind: PackageFileKind, owner: string): Promise<PackageFile> {
             const key = packageLocalPath(relative);
-            const real = resolveConfined(root, root, relative, "a package resource");
+            const real = resolveConfined(root, root, relative, `a resource for node "${owner}"`);
             let payload = seenFiles.get(real);
             if (payload && payload.kind !== kind) throw new Error("A package file has conflicting resource kinds.");
             if (!payload) {
                 if (seenFiles.size >= LIMIT.files) throw new Error("Too many package files.");
-                const bytes = await readBounded(real, Math.min(LIMIT.fileBytes, LIMIT.assetBytes - assetBytes));
+                const bytes = await readBounded(real, Math.min(LIMIT.fileBytes, LIMIT.assetBytes - assetBytes)).catch(error => {
+                    throw new Error(`Node "${owner}" requires "${relative}". ${error.message}`);
+                });
                 assetBytes += bytes.length;
                 payload = { id: `file${seenFiles.size}`, kind, bytes: bytes.length, data: bytes.toString("base64") };
                 seenFiles.set(real, payload); manifest.files.push(payload);
@@ -172,13 +171,14 @@ export async function collectGamePackage(project: string, liveContent: string, s
             return payload;
         }
         const models = new Set<string>();
-        for (const asset of doc.assets3d ?? []) {
+        for (const asset of assets) {
+            const owner = owners.get(asset.id)!;
             const source = asset.kind === "material" ? asset.source.replace(/#material-\d+$/, "") : asset.source;
             packageLocalPath(source);
             const kind = asset.kind === "texture" && /\.hdr$/i.test(source) ? "hdr"
                 : /\.gltf$/i.test(source) ? "gltf" : /\.glb$/i.test(source) ? "glb" : null;
             if (!kind) throw new Error("Unsupported package asset source.");
-            const payload = await resource(source, kind);
+            const payload = await resource(source, kind, owner);
             if (kind === "hdr" || models.has(packageLocalPath(source))) continue;
             models.add(packageLocalPath(source));
             const bytes = Buffer.from(payload.data, "base64");
@@ -192,7 +192,7 @@ export async function collectGamePackage(project: string, liveContent: string, s
                     if (typeof uri !== "string") throw new Error("Invalid model URI.");
                     if (uri.startsWith("data:")) continue;
                     packageLocalPath(uri, source.split("/").slice(0, -1), true);
-                    await resource(path.posix.join(path.posix.dirname(source), decodeURIComponent(uri)), sidecarKind);
+                    await resource(path.posix.join(path.posix.dirname(source), decodeURIComponent(uri)), sidecarKind, owner);
                 }
             }
         }
@@ -239,10 +239,6 @@ export async function collectGamePackage(project: string, liveContent: string, s
             }
         }
         manifest.fonts = records;
-    }
-    if (sources.saveMigrations !== undefined) {
-        const table = validateSaveMigrationTable(sources.saveMigrations);
-        if (table.length) manifest.saveMigrations = table;
     }
     const serialized = JSON.stringify(manifest);
     createPackageReader(serialized); // No output is published until the independent player accepts it.
@@ -324,7 +320,7 @@ export function game3DHtml(serialized: string, bundle: Buffer, provenance?: Game
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src data:; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <title>Canvas Fogworks — 3D Player</title>
-<style>body{margin:0;background:#17191f;color:#eee;font:15px system-ui}header{padding:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}button{padding:8px 16px}#viewport{position:relative}#viewport canvas{display:block;width:100%;height:calc(100vh - 140px);min-height:100px}#text{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}p{padding:0 12px}#status,#diagnostics{overflow-wrap:anywhere}#diagnostics{color:#f3d48a}</style></head><body>
+<style>${playerStyles}</style></head><body>
 <header><strong>Canvas Fogworks · 3D Player</strong><button id="start">Restart</button><button id="pause">Pause</button><button id="stop">Stop</button><button id="retry" hidden>Retry level</button></header>
 <p id="status" role="status" aria-live="polite">Checking package…</p>
 <p id="diagnostics" role="status" hidden></p>
@@ -332,7 +328,7 @@ export function game3DHtml(serialized: string, bundle: Buffer, provenance?: Game
 <p id="audio" hidden></p>
 <header><button id="checkpoint">Set checkpoint</button><button id="respawn">Respawn</button><button id="save-progress">Save progress</button><button id="load-progress">Load progress</button><button id="input-settings" type="button" aria-expanded="false" aria-controls="input-settings-panel">Controls</button><span id="progress-note" role="status"></span></header>
 <div id="input-settings-panel" hidden></div>
-<div id="viewport"><canvas id="scene" tabindex="0" aria-label="3D game viewport"></canvas><canvas id="text" aria-hidden="true"></canvas></div>
+<div id="viewport" class="cf-play-area"><canvas id="scene" tabindex="0" aria-label="3D game viewport"></canvas><canvas id="text" aria-hidden="true"></canvas><div id="touch-layer"></div></div>
 <p id="input-summary">WASD / arrows: move · Q/E: down/up · Shift: faster · F: interact. Focus loss pauses; use Resume to continue.</p>
 <script id="game-provenance" type="application/json">${report}</script>
 <script id="game-data" type="application/octet-stream" data-sha256="${digest}">${Buffer.from(serialized).toString("base64")}</script>

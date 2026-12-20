@@ -13,6 +13,10 @@ import { geometryActionFor } from "../core/actions/nodeEdit";
 import { UpdateNodeTransformAction } from "../core/actions/UpdateNodeTransformAction";
 import { createEmptyDocument } from "../core/document/Document";
 import { Node } from "../core/document/Node";
+import { deserializeDocument, serializeDocument } from "../core/document/Serializer";
+import { respawnRun3D, stepWorld3D, world3DFrom } from "../core/runtime/World3D";
+import { gameplayFixture } from "../core/tests/fixtures/GameplayFixture";
+import { logicPresets } from "./LogicModel";
 import { NodeInspectorSections } from "./NodeInspectorSections";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -83,6 +87,36 @@ describe("SHELL-001 extracted node inspector sections", () => {
         };
         await act(async () => render());
     }
+
+    it.each(["pickup", "checkpoint"])("an actor with the %s preset is an area unless its body is explicitly solid", async recipe => {
+        const doc = gameplayFixture(), actor = doc.nodes.get("lever")!;
+        actor.spatial3d!.transform.position.x = 3;
+        actor.spatial3d!.collider = { kind: "box", halfExtents: { x: 1, y: 1, z: 1 } };
+        actor.entity = { behavior: logicPresets.find(p => p.id === recipe)!.create(), body: "static" };
+        const dispatcher = new ActionDispatcher(doc);
+        await mount(dispatcher, actor.id);
+        const walk = () => {
+            const scene = deserializeDocument(serializeDocument(dispatcher.getDocument()));
+            const move = new Map([["player", { x: 1, y: 0, z: 0, speed: 4 }]]);
+            let world = world3DFrom(scene);
+            for (let i = 0; i < 60; i++) world = stepWorld3D(scene, world, move);
+            return world;
+        };
+        expect(walk().bodies.get("player")!.transform.position.x).toBeLessThanOrEqual(1.5);
+        expect(host.textContent).toContain("nonblocking sensor");
+        await act(async () => setValue(controlAfter(host, "Body") as HTMLSelectElement, ""));
+        const world = walk();
+        expect(world.bodies.get("player")!.transform.position.x).toBeCloseTo(4);
+        if (recipe === "pickup") {
+            expect(world.tallies?.get("points")).toBe(1);
+            expect(world.despawned?.has(actor.id)).toBe(true);
+        } else {
+            const respawned = respawnRun3D(dispatcher.getDocument(), world, "player");
+            const position = respawned.bodies.get("player")!.transform.position.x;
+            expect(position).toBeGreaterThan(1.5);
+            expect(position).toBeLessThan(1.6);
+        }
+    });
 
     it("captures, replaces and removes a named look, and refuses a reserved state name", async () => {
         const dispatcher = new ActionDispatcher(createEmptyDocument());

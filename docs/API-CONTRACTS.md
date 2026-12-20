@@ -2,6 +2,7 @@
 
 <!-- describes: src/core/actions, src/core/document, src/core/geometry, src/editor, src/renderer, src/electron/preload.js, scripts/build.js -->
 <!-- Reviewed 2026-12-19. CURRENT_VERSION reads the package version in every build. The public type and schema are unchanged. -->
+<!-- re-read 2026-10-20: schema 91 adds Effects3D contracts, Frame3D fog and particles, and the light-string, fog and particle renderer modules. Existing signatures are unchanged. -->
 <!-- re-read 2026-10-04: schema 90 adds optional document saveMigrations and SetSaveMigrationsAction. Existing signatures are unchanged. -->
 <!-- re-read 2026-08-14 after the runtime's first slice: accurate, and it gained a surface —
      `core/runtime/World`, below. Nothing existing changed shape; the runtime stamps a document the
@@ -17,7 +18,7 @@
      sentence about a grid inheriting an object layer's opacity lived in the code comment, the
      mutant note and ACTION-SYSTEM.md — not here; `TilePlacement` is not part of this surface. -->
 
-> 🔒 Frozen contract · schema v90 (app v0.0.5) · current through gameplay rules, native mesh playback and production workflow seams. The public surface each layer depends on.
+> 🔒 Frozen contract · schema v91 (app v0.0.5) · current through gameplay rules, native mesh playback and production workflow seams. The public surface each layer depends on.
 
 `ProjectSession` owns acknowledged saves and recovery; `stepGameplay` is shared by the editor and offline 2D player. `readGltfMotion`/`sampleGltfMotion` handle bounded imported TRS/skin playback, and `contact3D` supplies oriented collision contacts. Current scope and limits: [Production workflows](PRODUCTION-WORK.md).
 
@@ -3006,7 +3007,7 @@ asset cannot make a project unloadable.
 `buildFrame3D(document, meshLibrary, width, height)` resolves shared node hierarchy transforms
 against a transient `MeshLibrary3D`. The library is keyed by persisted asset id; decoded typed
 arrays and GPU resources never enter the document. The resulting `Frame3D` contains view and
-projection matrices plus indexed draw records and at most four authored frame lights. Material ids
+projection matrices, indexed draw records and up to 1,024 scene lights. Material ids
 may repeat across primitive slots. Imported material records use `<mesh source>#material-N`, letting
 slot assignments remain stable while base color and `KHR_materials_unlit` stay in the rehydrated
 transient mesh data.
@@ -3019,10 +3020,62 @@ object id; index zero is reserved for no object. `lastWebGL3DFailure` makes unsu
 framebuffers observable to the workspace fallback.
 
 Directional lights emit along transformed local `-Z`; point lights use world position and the
-`KHR_lights_punctual` recommended inverse-square/range attenuation. `Frame3D` intentionally caps
-this first WebGL 1 path at four lights. `captureFrame3D` remains a deterministic diffuse/depth/id
-reference rather than pretending to reproduce texture filtering or the full GPU BRDF; imported
-unlit materials bypass its light equation.
+`KHR_lights_punctual` recommended inverse-square/range attenuation. `Frame3D` keeps up to
+`MAX_SCENE_LIGHTS_3D` (1024) authored lights in document order and reports any extra as a frame
+diagnostic. By default point lights are shaded PER PIXEL: `LightClusters3D` bins them into a
+world-space grid (at most 32 cells per axis and 4096 cells, cubic cells over the lights' range
+bounds), keeps up to `MAX_CLUSTER_LIGHTS_3D` (32) per cell, strongest at the cell first, and packs
+each cell as one row of an RGBA float texture on unit 8. The fragment shader (a highp variant)
+finds its cell from its world position and loops that row, so one large mesh is lit by every bulb
+near each pixel; directional lights still go through uniforms with the shadow map. That path needs
+`OES_texture_float`, highp fragment floats, nine texture units and a 64-texel-wide texture; when
+any is missing, or the program is rejected, or a canvas carries `data-lighting="per-object"`, the
+renderer falls back to the per-draw path below and `webGL3DLighting` reports which path is live
+and why. In the per-draw fallback, `LightSelection3D` gives each draw its own list: point lights whose range cannot
+reach the draw's world bounding sphere are culled, the rest rank by estimated contribution at the
+nearest point of the bounds, and directional lights (shadow caster first) always lead. The shader's
+per-draw light arrays are sized at init from `MAX_FRAGMENT_UNIFORM_VECTORS` to 16, 8 or 4
+(`drawLightBudget3D`), stepping down a tier if a driver still rejects the program; each light costs
+two vec4 uniforms. That fallback is per-draw: one very large mesh sees at most the budget.
+`captureFrame3D` shades each triangle centroid from the same light grid and remains a deterministic diffuse/depth/id reference
+rather than pretending to reproduce texture filtering or the full GPU BRDF; imported unlit materials
+bypass its light equation. `smoke:many-lights` renders 400 point lights through the production
+renderer over 400 tile draws and over ONE large quad (per-pixel path), and over the tiles with the
+forced per-object fallback, and requires every cell to show its own bulb. `demo:christmas-house`
+renders `ChristmasHouse3D` (492 string bulbs on 9 strands, fog, snow, chimney smoke and tree
+sparkles) and saves front, corner and eave PNGs with `--out <dir>`.
+
+Schema 91 effects (`src/core/document/Effects3D.ts`) are optional `Spatial3D` fields, each with a
+validator and hard caps. `fog` is a scene setting (the first node carrying it wins): `linear`,
+`exp` or `exp2` distance fog combined with exponential height fog as 1 - (1 - a)(1 - b), mixed
+toward the fog color in linear light before sRGB encoding, in both the lit and unlit shader paths
+and in `captureFrame3D`. `Fog3D` (`fogAmount3D`, `heightFog3D`, `fogBackground3D`, `FOG_GLSL_3D`)
+holds the CPU math and the GLSL the shaders share; the clear color is pulled toward the fog color by
+`skyBlend`. "Light scatter" is FAKE: `fogGlowBatch3D` adds one additive soft sprite per point light,
+scaled by `lightGlow`; nothing is ray-marched. Fog adds four fragment vec4s
+(`FRAGMENT_UNIFORM_RESERVE_3D` is 68).
+
+`particles` is a stateless emitter (`Particles3D`): slot i spawns at i x interval and respawns with
+hashed randomness every slots x interval seconds, so `sampleParticles3D(emitter, world, t)` is
+deterministic, prewarmed and scrub-safe. Motion is p0 + (v + wind)t + gt^2/2 plus bounded sway;
+size, color and alpha interpolate over life. `PARTICLES_PER_EMITTER_MAX` (4096) and
+`SCENE_PARTICLES_MAX` (16384) cap them; a capped emitter's effective rate drops. `buildFrame3D`
+samples emitters at its animation time into `Frame3D.particles`; `emitWebGL3D` draws each batch
+as camera-facing quads after the opaque pass (depth test on, depth write off, alpha batches
+sorted back to front, additive unsorted) with fog applied. There is no soft-particle depth fade.
+If the particle program is rejected, particles are skipped and `webGL3DParticleNote` says why.
+Presets: `snowfall`, `chimney-smoke`, `sparkles`.
+
+`lightString` (`LightStrings3D.buildLightString3D(strand, world, nodeId)`) takes local clip points,
+`bulbSpacing`, `sag`, a color pattern, `bulbStyle` (`c9`, `c7`, `mini`; lathed teardrops),
+`bulbAim` (`down`, `up`, `out`, `radial` from the node's Y axis) and alternating `tilt`, and returns
+merged draws (wire tube, sockets and a clip at every point in one draw; one emissive draw per
+color), one point light per bulb, and the bulb and clip positions. The wire sags parabolically
+only between clips, by sag x span x horizontal fraction, so vertical spans hang straight. Snapping
+to surfaces is the author's job: the points are where the clips go. `buildFrame3D` adds strand
+draws and lights under the same 1024-light scene cap. `Effects3DInspector` (inside
+`ThreeDInspector`) edits all three through `SetSpatial3DAction`. `smoke:fog-particles` (in `ci`)
+builds documents through `buildFrame3D` and `emitWebGL3D`, the path the player uses.
 
 `CameraOrbit3D` supplies pure authored-camera navigation. Alt+left or middle drag orbits around the
 selected object's world position, adding Shift pans camera and target together, and wheel dollies

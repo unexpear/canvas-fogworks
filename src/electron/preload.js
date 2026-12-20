@@ -25,7 +25,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
     // document came from and let Ctrl+S write back to that same file.
     onFileOpened: (callback) => subscribe("file-opened", callback, (payload) => payload),
     onRequestSave: (callback) => subscribe("request-save", callback, (filePath) => filePath),
-    // Fixed-shape acknowledgement used only when main explicitly runs the project-open smoke.
+    // Accept the pending disk revision only after the renderer installs the document.
     reportProjectOpened: (filePath, ok, error) =>
         ipcRenderer.send("project-open-result", { filePath, ok, error }),
     saveFile: (filePath, content, sourceProjectPath) => ipcRenderer.invoke("save-file", filePath, content, sourceProjectPath),
@@ -37,6 +37,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
     readLevelFile: (currentFilePath, target) => ipcRenderer.invoke("read-level-file", currentFilePath, target),
     writePngIntoFolder: (folder, filename, dataUrl) =>
         ipcRenderer.invoke("write-png-into-folder", folder, filename, dataUrl),
+    reloadProject: filePath => ipcRenderer.invoke("reload-project", filePath),
     requestSaveAs: () => ipcRenderer.invoke("request-save-as"),
     // Folder workflows. Every one starts from a folder the USER picked in a native dialog;
     // the renderer never names a path of its own, and all of these are read-only.

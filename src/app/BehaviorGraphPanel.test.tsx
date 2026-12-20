@@ -54,3 +54,13 @@ test("visual graph edits use Actions, refuse cycles, reconnect safely, save/reop
         expect(lifecycle.nodes.find(n=>n.id==="emit1")).toMatchObject({kind:"emit",name:"signal"});
     }finally{await act(async()=>root.unmount());}
 });
+
+test("the inspector starts a player graph on level start", async () => {
+    const host = document.createElement("div"), root = createRoot(host);
+    const change = jest.fn();
+    try {
+        await act(async () => root.render(<GameplayPanel entity={{player:true,body:"dynamic"}} onChange={change}/>));
+        await act(async () => { [...host.querySelectorAll("button")].find(b=>b.textContent==="Add behavior graph")!.click(); });
+        expect(change.mock.calls[0][0].behavior.nodes).toEqual([{kind:"event",id:"start",event:"start",other:"any",next:null}]);
+    } finally { await act(async () => root.unmount()); }
+});

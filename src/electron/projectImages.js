@@ -2,15 +2,17 @@
  * @module projectImages
  * @description Embeds bounded project-relative image references at the native open boundary; never fetches remote URLs or follows paths outside the project.
  */
+const { assertProjectSize, MAX_PROJECT_CHARS } = require("../core/document/projectSize");
 const fs = require("fs");
 const path = require("path");
 const { resolveConfined } = require("./confine");
 const imageTypes = { ".png": "png", ".jpg": "jpeg", ".jpeg": "jpeg", ".gif": "gif", ".webp": "webp", ".svg": "svg+xml", ".bmp": "bmp" };
 
 async function embedProjectImages(project, content) {
+    assertProjectSize(content);
     const parsed = JSON.parse(content), root = path.dirname(project);
     const pending = [parsed?.document?.nodes, parsed?.document?.tilesets];
-    const cache = new Map(); let total = 0, changed = false;
+    const cache = new Map(); let total = 0, expanded = 0, changed = false;
     while (pending.length) {
         const value = pending.pop();
         if (!value || typeof value !== "object") continue;
@@ -34,11 +36,15 @@ async function embedProjectImages(project, content) {
                 cache.set(file, `data:image/${type};base64,${(await fs.promises.readFile(file)).toString("base64")}`);
                 if (cache.get(file).length > 4_000_000) throw new Error("Project image exceeds the embedded image limit.");
             }
+            // A single cached image can occur many times. Reject oversized expansion
+            // before JSON.stringify allocates every duplicate in one giant string.
+            expanded += cache.get(file).length;
+            if (expanded > MAX_PROJECT_CHARS) throw new Error("Embedded project exceeds 64MB. Reduce repeated images.");
             value[key] = cache.get(file); changed = true;
         }
     }
     const result = changed ? JSON.stringify(parsed) : content;
-    if (result.length > 64 * 1024 * 1024) throw new Error("Embedded project exceeds 64MB.");
+    assertProjectSize(result);
     return result;
 }
 module.exports = { embedProjectImages };

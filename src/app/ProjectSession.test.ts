@@ -61,3 +61,31 @@ test("recovery is deduplicated and errors are visible and retryable", async () =
     t.edit("original"); await t.session.checkpoint();
     expect(t.recover).toHaveBeenLastCalledWith(null);
 });
+
+test("oversized edits preserve both the last good file and the last recoverable snapshot", async () => {
+    const t = setup();
+    t.edit("smaller");
+    await t.session.checkpoint();
+    t.edit("a".repeat(64 * 1024 * 1024 + 1));
+    expect(await t.session.save("old.vde")).toBe(false);
+    expect(t.session.dirty).toBe(true);
+    expect(t.write).not.toHaveBeenCalled();
+    expect(t.recover).toHaveBeenCalledTimes(1);
+    expect(t.recover).toHaveBeenLastCalledWith({ content: "smaller", filePath: "old.vde", savedContent: "original" });
+    expect(t.status).toHaveBeenLastCalledWith(expect.stringContaining("64MB"));
+});
+
+test.each(["copy", "reload"] as const)("save conflict keeps recovery and releases Save before %s", async choice => {
+    let value = "old";
+    const recover = jest.fn();
+    const callback = jest.fn(async () => { expect(session.busy).toBe(false); });
+    const session = new ProjectSession({
+        path: { current: "a.vde" }, serialize: () => value, recover, status: jest.fn(),
+        write: async () => choice, onConflict: callback
+    });
+    value = "new";
+    expect(await session.save("a.vde")).toBe(false);
+    expect(callback).toHaveBeenCalledWith(choice, "a.vde");
+    expect(session.dirty).toBe(true);
+    expect(recover).toHaveBeenCalledWith({ content: "new", savedContent: "old", filePath: "a.vde" });
+});

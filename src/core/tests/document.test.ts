@@ -12560,7 +12560,8 @@ describe("Prototype navigation", () => {
         // state change would render one frame and stop halfway.
         // …and a RUNNING WORLD re-arms it too (M18), which is what makes it a LOOP rather than a
         // transition that happens to tick: a transition ends and stops asking, a world never does.
-        expect(src).toMatch(/es\.playing && \(es\.transition \|\| es\.viewportTransition \|\| es\.world\)/);
+        expect(src).toContain("const current = world3dRef.current ?? es.world;");
+        expect(src).toContain("es.playing && (es.transition || es.viewportTransition || current)");
         expect(src).toMatch(/es\.viewportTransition = null;/);
         // Starting REMEMBERS the viewport and stopping restores it: a prototype run navigates,
         // and "playing is not editing" has to cover where you are looking, not just the document.

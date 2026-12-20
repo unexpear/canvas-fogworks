@@ -43,3 +43,39 @@ test("restarting Play and cancelling a rebind clear movement without sending arr
         host.remove();
     }
 });
+
+test("Play merges a controller and the on-screen buttons, then releases both on restart", async () => {
+    const state = editor.createEditorState();
+    jest.spyOn(editor, "createEditorState").mockReturnValue(state);
+    let frame!: FrameRequestCallback;
+    jest.spyOn(window, "requestAnimationFrame").mockImplementation(cb => { frame = cb; return 1; });
+    const axes = [0, 0];
+    Object.defineProperty(navigator, "getGamepads", { configurable:true,
+        value: () => [{ connected:true, mapping:"standard", axes, buttons: [] }] });
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    const click = (selector: string) => act(async () => { host.querySelector<HTMLElement>(selector)!.click(); });
+    try {
+        await act(async () => { root.render(<App />); });
+        await click('[aria-controls="editor-input-settings"]');
+        await click('[data-device="Touch"]');
+        await click('input[name="touch-mode"][value="on"]');
+        await click('[aria-label="Close controls"]');
+        expect(host.querySelector(".cf-touch")).toBeNull();
+        await click('button[title^="Play the prototype"]');
+        axes[0] = 1;
+        await act(async () => { frame(16); });
+        const jump = host.querySelector<HTMLElement>('[data-touch-control="jump"]')!;
+        jump.dispatchEvent(new MouseEvent("pointerdown", { button: 0, bubbles: true }));
+        expect(state.input).toMatchObject({ right:true, jump:true });
+        await click('button[title^="Restart the level"]');
+        expect(state.input).toMatchObject({ right:false, jump:false });
+        expect(jump.getAttribute("aria-pressed")).toBe("false");
+    } finally {
+        await act(async () => { root.unmount(); });
+        jest.restoreAllMocks();
+        Reflect.deleteProperty(navigator, "getGamepads");
+        localStorage.clear();
+        host.remove();
+    }
+});

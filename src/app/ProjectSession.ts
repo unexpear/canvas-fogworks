@@ -3,11 +3,15 @@
  * @description Project savepoints, write acknowledgement and bounded recovery snapshots, separate from editor history.
  */
 
+import { assertProjectSize } from "../core/document/projectSize";
+
+export type WriteResult = boolean | "copy" | "reload";
 export interface RecoverySnapshot { content: string; filePath: string | null; savedContent: string; }
 export interface ProjectSessionOptions {
     serialize: () => string;
     path: { current: string | null };
-    write: (path: string, content: string, source: string | null) => Promise<boolean>;
+    write: (path: string, content: string, source: string | null) => Promise<WriteResult>;
+    onConflict?: (action: "copy" | "reload", path: string) => Promise<void>;
     recover: (snapshot: RecoverySnapshot | null) => Promise<void>;
     status: (message: string) => void;
 }
@@ -37,10 +41,25 @@ export class ProjectSession {
         if (this.saving) { this.options.status("A save is already in progress."); return false; }
         this.saving = true;
         const epoch = this.epoch;
+        let attempted = false;
         try {
             const content = this.options.serialize();
+            assertProjectSize(content);
             this.options.status("Saving…");
-            if (!await this.options.write(path, content, this.options.path.current)) throw new Error("The file was not written.");
+            attempted = true;
+            const result = await this.options.write(path, content, this.options.path.current);
+            if (!result) throw new Error("The file was not written.");
+            if (result !== true) {
+                if (this.epoch !== epoch) return false;
+                await this.checkpoint();
+                this.options.status("Save cancelled. Your edits remain open.");
+                // Release the busy flag before a new Save As or Open can reach the renderer.
+                this.saving = false;
+                if (this.options.onConflict) {
+                    void this.options.onConflict(result, path).catch(error => this.options.status(String(error)));
+                }
+                return false;
+            }
             // An asynchronous write must not adopt its path into another document.
             if (this.epoch !== epoch) return true;
             this.options.path.current = path;
@@ -49,6 +68,7 @@ export class ProjectSession {
             await this.checkpoint();
             return true;
         } catch (cause) {
+            if (attempted && this.epoch === epoch) await this.checkpoint();
             this.options.status(`Save failed: ${cause instanceof Error ? cause.message : String(cause)}`);
             return false;
         } finally { this.saving = false; }
@@ -58,6 +78,7 @@ export class ProjectSession {
     checkpoint(): Promise<void> {
         try {
             const content = this.options.serialize();
+            assertProjectSize(content);
             const snapshot = content === this.savedContent ? null : {
                 content, filePath: this.options.path.current, savedContent: this.savedContent
             };

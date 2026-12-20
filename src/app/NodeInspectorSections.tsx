@@ -16,6 +16,7 @@ import { UpdateNodeContentAction } from "../core/actions/UpdateNodeContentAction
 import { SetInstanceVariantAction, SetVariantAction } from "../core/actions/VariantActions";
 import { masterSubtreeIds, resolveVariantMaster, variantProperties } from "../core/document/Components";
 import { Entity } from "../core/document/Entity";
+import { hasAreaEvents3D } from "../core/runtime/Gameplay3D";
 import { Node, StateDefinition, UserData, VariantKey, slotError, variantError, variantNameError } from "../core/document/Node";
 import { ActorPlacementPanel } from "./ActorPlacementPanel";
 import { GameplayPanel } from "./GameplayPanel";
@@ -329,6 +330,10 @@ function MetadataSection({ node, dispatcher, refresh }: { node: Node; dispatcher
             <label style={INSPECTOR_LABEL}>Body</label>
             <SelectInput value={node.entity?.body ?? ""} options={["", "static", "dynamic", "oneway"]}
                 onChange={v => setEntity("body", v === "" ? undefined : v as Entity["body"])} />
+            {(node.spatial3d?.collider || node.spatial3d?.blockoutCollision) && !node.entity?.goal && !node.entity?.deadly
+                && hasAreaEvents3D(dispatcher.getDocument(), node.entity) && <small>
+                Leave Body blank for a nonblocking sensor. Static blocks movement and can prevent entry.
+            </small>}
             <label style={{ ...INSPECTOR_LABEL, display: "flex", gap: 6 }}>
                 <input type="checkbox" checked={node.entity?.player === true}
                     onChange={e => setEntity("player", e.target.checked || undefined)} /> Player

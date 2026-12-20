@@ -130,6 +130,32 @@ describe("SHELL-001 extracted folders drawer", () => {
         expect(host.textContent).toContain("Choose an asset folder");
     });
 
+    it("announces successful exports, clears a cancelled attempt and reports failures without success text", async () => {
+        const doc = createEmptyDocument();
+        doc.assets3d = [{ id: "unused", kind: "mesh", source: "removed.glb" }];
+        const pickFolder = jest.fn().mockResolvedValueOnce("out").mockResolvedValueOnce(null).mockResolvedValue("out");
+        const exportGame = jest.fn().mockResolvedValueOnce("out/game.html").mockRejectedValue(new Error("game.html already exists"));
+        const exportGame3D = jest.fn().mockRejectedValueOnce(new Error("missing model")).mockResolvedValue("out/game-3d.html");
+        await render({ getDocument: () => doc }, { pickFolder, exportGame, exportGame3D });
+        await click(buttonNamed(host, "Export"));
+        const twoD = host.querySelector<HTMLButtonElement>("[data-export-game]")!;
+        const threeD = host.querySelector<HTMLButtonElement>("[data-export-game-3d]")!;
+        await click(twoD);
+        expect(host.querySelector('[role="status"]')?.textContent).toBe("Wrote out/game.html");
+        await click(twoD);
+        expect(exportGame).toHaveBeenCalledTimes(1);
+        expect(host.querySelector('[role="status"],[role="alert"]')).toBeNull();
+        await click(twoD);
+        expect(host.querySelector('[role="alert"]')?.textContent).toContain("game.html already exists");
+        expect(host.textContent).not.toContain("Wrote");
+        await click(threeD);
+        expect(host.querySelector('[role="alert"]')?.textContent).toContain("missing model");
+        expect(host.textContent).not.toContain("Wrote");
+        await click(threeD);
+        expect(host.querySelector('[role="alert"]')).toBeNull();
+        expect(host.querySelector('[role="status"]')?.textContent).toContain("Wrote out/game-3d.html · Skipped 1 unused");
+    });
+
     it("slices a decoded sheet, refuses a grid that does not divide, and applies an atlas region", async () => {
         await render({ selectedImage: { id: "hero", src: "sheet:hero" } });
         await click(buttonNamed(host, "Import"));

@@ -8,8 +8,8 @@ import { ReadonlyDocument } from "../document/Document";
 import { dropHidden } from "../document/Components";
 import { Collider3D, Transform3D, Vec3 } from "../document/Spatial3D";
 import { animateWorld3D } from "./AnimationWorld";
-import { bodyContact3D,bodyGeometry3D,localDisplacement3D,worldDisplacement3D,parentMinimumScale3D } from "./BodyContact3D";
-import { materializeGameplay3D, stepRules3D, respawnCheckpoint3D, MAX_RULE_SOUNDS } from "./Gameplay3D";
+import { bodiesOverlap3D, bodyContact3D,bodyGeometry3D,localDisplacement3D,worldDisplacement3D,parentMinimumScale3D } from "./BodyContact3D";
+import { hasAreaEvents3D, materializeGameplay3D, stepRules3D, respawnCheckpoint3D, MAX_RULE_SOUNDS } from "./Gameplay3D";
 
 export const FIXED_STEP_3D = 1 / 60;
 export const MAX_STEPS_PER_FRAME_3D = 5;
@@ -140,6 +140,11 @@ function contact(bodies: ReadonlyMap<string, Body3D>, a: Body3D, b: Body3D) {
     return mayContact(a, b) ? bodyContact3D(bodies, a, b) : null;
 }
 
+/** Local broad-phase bounds can only reject an overlap when both actors are roots. */
+function overlaps(bodies: ReadonlyMap<string, Body3D>, a: Body3D, b: Body3D): boolean {
+    return a.parentBodyId || b.parentBodyId ? bodiesOverlap3D(bodies, a, b) : !!contact(bodies, a, b);
+}
+
 /** A pass without corrections leaves every tested position unchanged. Only a
  * correction on the final pass needs an extra check for unresolved contacts. */
 function resolveContacts(bodies: ReadonlyMap<string, Body3D>, body: Body3D, statics: Body3D[], restitution: number): boolean {
@@ -177,7 +182,7 @@ export function queryCollisions3D(world: World3DState, nodeId: string): string[]
     if (!body) return [];
     const hits: string[] = [];
     for (const other of world.bodies.values()) {
-        if (other.nodeId !== nodeId && contact(world.bodies, body, other)) hits.push(other.nodeId);
+        if (other.nodeId !== nodeId && overlaps(world.bodies, body, other)) hits.push(other.nodeId);
     }
     return hits.sort();
 }
@@ -200,7 +205,8 @@ export function stepWorld3D(doc: ReadonlyDocument, world: World3DState,
         if (!body.collider && !body.solidParts?.length) continue;
         const entity = doc.nodes.get(body.nodeId)?.entity;
         if (entity?.goal || entity?.deadly) triggers.push(body);
-        else if (!body.dynamic) statics.push(body);
+        // Area events need penetration to fire. Keep explicit static bodies solid.
+        else if (!body.dynamic && (entity?.body || !hasAreaEvents3D(doc, entity))) statics.push(body);
     }
     const staticSolids = statics.some(other => !!other.solidParts);
     // Movement can translate a parent, but cannot change its scale in this step.
@@ -276,7 +282,7 @@ export function stepWorld3D(doc: ReadonlyDocument, world: World3DState,
     for (const body of bodies.values()) {
         if (!body.dynamic || (!body.collider&&!body.solidParts?.length)) continue;
         for (const other of triggers) {
-            if (body === other || !contact(bodies, body, other)) continue;
+            if (body === other || !overlaps(bodies, body, other)) continue;
             const entity = doc.nodes.get(other.nodeId)?.entity;
             if (entity?.deadly) outcome = "lost";
             if (entity?.goal) {

@@ -1,21 +1,27 @@
 # Canvas Fogworks — Core Documentation
 
 <!-- describes: src/core/document/Document.ts, src/core/tests -->
+<!-- re-read 2026-10-20: schema 91 adds optional 3D fog, particle emitters and light strings. The frozen-contract summary is otherwise unchanged. -->
 <!-- re-read 2026-10-04: schema 90 adds the document save-migration list. The frozen-contract summary is otherwise unchanged. -->
 <!-- re-read 2026-09-28: shell source pins in the test suite now also read FoldersDrawer.tsx.
      The frozen contracts summarised here are unchanged.
      api surface pins exact history retention. Schema and milestone claims are unchanged. -->
 
-> **Frozen contracts · schema v90 (app v0.0.5) · current through project recovery, gameplay rules, offline 2D export and native mesh playback.**
+> **Frozen contracts · schema v91 (app v0.0.5) · current through project recovery, gameplay rules, offline 2D export and native mesh playback.**
 
 Current workflow scope, limits, commands and measured budgets: [Production workflows](PRODUCTION-WORK.md).
 [Build a no-code game behavior](BEHAVIOR-GRAPHS.md#build-your-first-graph) with
-Logic, test its branches and reuse it across objects.
+Logic, test its branches and copy selected nodes between objects.
 For playback limits and controls, see [shared audio](PLAYER-RUNTIME.md#shared-audio)
-and [named input actions](GAMEPLAY-FOUNDATIONS.md#named-input-actions). The
+and [keyboard, gamepad and touch input](GAMEPLAY-FOUNDATIONS.md#named-input-actions). The
 [testing guide](TESTING.md) covers gesture undo, project switches, simulation stops, asset reuse and rendering checks.
 The [full engine development plan](ENGINE-ROADMAP.md) covers long-term goals, major gaps,
 dependencies and acceptance gates.
+See [saving older projects](PRODUCTION-WORK.md#saving-and-sharing-a-project) and
+[lighting and effects](3D-FOUNDATION.md#lighting-and-effects-in-the-editor) for the schema 91 workflow.
+The [studio readiness audit](STUDIO-READINESS.md) records the original failures, fixes,
+branch review and a proposed two-person production test.
+
 > The contract documents below describe the *current, verified* implementation and lock
 > the contracts the rest of the engine builds on. The engine development plan is prospective,
 > not a claim of delivered features. See [`../MILESTONES.md`](../MILESTONES.md) for historical

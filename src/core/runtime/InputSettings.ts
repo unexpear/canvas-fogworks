@@ -1,4 +1,5 @@
 /** @module InputSettings @description Versioned named-input bindings, validation and player/editor mappings. */
+import type { Input } from "./World";
 import { ActionBindings, InputActions, PLAYER_ACTIONS } from "./InputActions";
 
 /** The actions both players already read. Order is the settings record order. */
@@ -104,8 +105,19 @@ export function removeInputCode(bindings: ActionBindings, action: string, code: 
     return accept({ ...cloneBindings(bindings), [action]: current.filter(item => item !== code) }, bindings);
 }
 
-export function inputSettingsSummary(bindings: ActionBindings): string {
-    return NAMED_INPUTS.map(item => `${item.label}: ${(bindings[item.name] ?? []).map(inputCodeLabel).join("/")}`).join(" · ");
+export function inputSettingsSummary(bindings: ActionBindings, profile?: "2d" | "3d"): string {
+    return NAMED_INPUTS.filter(({ name }) => {
+        if (profile === "2d") return !["up", "down", "forward"].includes(name);
+        return profile !== "3d" || name !== "jump";
+    }).map(({ name, label }) => {
+        const action = profile === "2d" && name === "back" ? "Down" : label;
+        return action + ": " + (bindings[name] ?? []).map(inputCodeLabel).join("/");
+    }).join(" · ");
+}
+
+/** Consume a short tap on the next physics step, even if the button was already released. */
+export function stepPlatformerInput(actions: InputActions, held: Input): Input {
+    return actions.pressed("jump") && !held.jump ? { ...held, jump: true } : held;
 }
 
 export function platformerInput(actions: InputActions) {

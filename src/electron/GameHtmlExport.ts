@@ -1,0 +1,60 @@
+/**
+ * @module GameHtmlExport
+ * @description Builds portable 2D level graphs and publishes standalone HTML without replacing an existing build.
+ */
+import { constants, promises as fs, realpathSync } from "fs";
+import * as path from "path";
+import { gameDocumentTargets, GamePackage } from "../core/export/GameExport";
+const { linkedLevelPath, readLinkedLevel } = require("./linkedLevel");
+const { embedProjectImages } = require("./projectImages");
+const { saveMigrationsFromDocument } = require("../runtime/saveMigrationTable");
+
+export async function collectGameLevels(project: string | null, liveContent: string): Promise<GamePackage> {
+    const levels: GamePackage["levels"] = Object.create(null);
+    const seen = new Map<string, string>();
+    let total = 0;
+    async function visit(file: string, live?: string): Promise<string> {
+        const prior = seen.get(file);
+        if (prior) return prior;
+        if (seen.size >= 32) throw new Error("Game export exceeds 32 levels.");
+        const content: string = live === undefined ? await readLinkedLevel(file)
+            : project ? await embedProjectImages(file, live) : live;
+        total += content.length;
+        if (total > 64 * 1024 * 1024) throw new Error("Game export exceeds 64MB.");
+        const targets = gameDocumentTargets(content), id = `level${seen.size}`;
+        seen.set(file, id);
+        levels[id] = { content, links: Object.create(null) };
+        for (const target of targets) {
+            if (!project) throw new Error("Save the project before exporting linked levels.");
+            levels[id].links[target] = await visit(linkedLevelPath(file, target));
+        }
+        return id;
+    }
+    const entry = await visit(project ? realpathSync.native(project) : "entry", liveContent);
+    const migrations = saveMigrationsFromDocument(liveContent);
+    return migrations.length ? { entry, levels, saveMigrations: migrations } : { entry, levels };
+}
+
+/** Stage the complete HTML beside its destination. A competing writer always keeps its file. */
+export async function publishGameHtml(destination: string, html: string): Promise<string> {
+    const stage = await fs.mkdtemp(path.join(path.dirname(destination), ".fogworks-export-"));
+    const prepared = path.join(stage, "game.html");
+    try {
+        await fs.writeFile(prepared, html, { flag: "wx" });
+        try {
+            await fs.link(prepared, destination);
+        } catch (error) {
+            // FAT and some shared folders do not provide hard links.
+            if (!["ENOSYS", "ENOTSUP", "EOPNOTSUPP", "EPERM", "EXDEV"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+            await fs.copyFile(prepared, destination, constants.COPYFILE_EXCL);
+        }
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+            throw new Error(`${path.basename(destination)} already exists. Choose an empty export folder to preserve it.`);
+        }
+        throw error;
+    } finally {
+        await fs.rm(stage, { recursive: true, force: true });
+    }
+    return destination;
+}

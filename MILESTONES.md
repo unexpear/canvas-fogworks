@@ -3,7 +3,20 @@
 > The engine is built in **layers**, where each milestone proves **one new
 > architectural capability** before the next begins. This is the canonical roadmap.
 > Status reconciled **2026-09-05** against the shared animation-controller implementation and the 2026-08-21
-> mutation-battery close-out; engine **v0.0.5**, schema **90**.
+> mutation-battery close-out; engine **v0.0.5**, schema **91**.
+
+**2026-12-20 studio audit fixes and 3D lighting.** Save detects external changes
+and checks project size before writing. Play and export share frame preparation,
+3D interactions use world positions, and offline exports protect existing builds.
+The schema 90 lighting stage added clustered and per-draw lighting. Schema 91 adds
+[fog, particles and light strings](docs/3D-FOUNDATION.md#lighting-and-effects-in-the-editor).
+The first in-place desktop upgrade preserves a copy of the old project file.
+
+**2026-12-20 controls and graph editing.** [Controls](docs/GAMEPLAY-FOUNDATIONS.md#named-input-actions)
+combines keyboard, standard gamepad and on-screen input for one player in editor Play
+and both exported games. In [Logic](docs/BEHAVIOR-GRAPHS.md), select a group of nodes
+to move or duplicate together, or copy them to another object while Logic stays open.
+Device settings stay local. Project schema 90 and the game package format are unchanged.
 
 **2026-12-19 visual scripting.** The [Logic editor](docs/BEHAVIOR-GRAPHS.md)
 adds drag-and-drop wiring, a searchable node library, four examples and event tests
@@ -52,6 +65,7 @@ for limits and verification; this does not complete the broader engine milestone
      variants and metadata. ImportPlacement.ts places prepared 2D imports. The pipe test follows
      the named "back" binding through platformerInput to input.down. SHELL-001 remains open.
      Milestone status and historical slice counts are unchanged. -->
+<!-- re-read 2026-10-20: schema 91 adds optional 3D fog, particle emitters and light strings on lighting/many-lights. Milestone status and historical slice counts are unchanged. -->
 <!-- re-read 2026-10-04: schema 90 stores the optional save-migration list. Milestone status and historical slice counts are unchanged. -->
 <!-- re-read 2026-10-02: the 2D game package can carry an optional saveMigrations list. Milestone
      status and historical slice counts are unchanged. -->

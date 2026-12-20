@@ -7,6 +7,7 @@ import {
 } from "./World";
 import { marioRules } from "./Rules";
 import { stepGameplay } from "./GameplaySession";
+import { gameplayFrame2D } from "./GameplayFrame";
 import { applyCells, cellKey, applySpawns, regionsOf, facedIds, playBounds, runReadout } from "./World";
 import { partOf } from "./Parts";
 import { readFileSync } from "fs";
@@ -448,9 +449,13 @@ describe("setCell — a bumped block BECOMES something, without editing the leve
         expect(moving.bodies.get("thing#0")!.vy).toBeLessThan(0);
     });
 
-    it("and the APP stamps them — a derivation nothing calls is not a feature", () => {
-        const app = readFileSync(resolve(__dirname, "../../app/App.tsx"), "utf8") + "\n" + readFileSync(resolve(__dirname, "../../app/FoldersDrawer.tsx"), "utf8");
-        expect(app).toMatch(/applyCells\(/);
+    it("the shared Play frame shows the tile that replaced a bumped block", () => {
+        const app = readFileSync(resolve(__dirname, "../../app/App.tsx"), "utf8");
+        expect(app).toContain("gameplayFrame2D(timed, es.world, es.viewport)");
+        const doc = room("2");
+        const frame = gameplayFrame2D(doc, bumpIt(doc), { x: 0, y: 0, zoom: 1 });
+        expect(frame.nodes.get("blocks")!.tilemap!.tiles[0]).toBe(2);
+        expect(doc.nodes.get("blocks")!.tilemap!.tiles[0]).toBe(1);
     });
 });
 
@@ -555,7 +560,7 @@ describe("pipes — DOWN inside a warp region moves you where the author pointed
         const app = readFileSync(resolve(__dirname, "../../app/App.tsx"), "utf8") + "\n" + readFileSync(resolve(__dirname, "../../app/FoldersDrawer.tsx"), "utf8");
         const input = readFileSync(resolve(__dirname, "InputSettings.ts"), "utf8") + "\n"
             + readFileSync(resolve(__dirname, "InputActions.ts"), "utf8");
-        expect(app).toMatch(/bounds: runBoundsRef\.current, input: es\.input/);
+        expect(app).toMatch(/bounds: runBoundsRef\.current,\s+input: stepPlatformerInput\(inputActionsRef\.current!, es\.input\)/);
         expect(app).toMatch(/c\.kind === "teleport" && c\.bodyId === es\.controlled/);
         // Down is a named binding now. S and ArrowDown still hold "back", and the shell feeds
         // that held state to the rules as input.down.
@@ -1275,6 +1280,9 @@ describe("spawn — the fifth verb, and the only one that ADDS", () => {
             kind: "enter", bodyId: "a", nodeId: "coin#0"
         }));
         // BOTH halves: it must feed the picture too, or a coin is collided with and never seen.
-        expect(app).toMatch(/applyWorld\(applySpawns\(timed, world\)/);
+        expect(app).toContain("gameplayFrame2D(timed, es.world, es.viewport)");
+        const frame = gameplayFrame2D(doc, spawned, { x: 0, y: 0, zoom: 1 });
+        expect(frame.nodes.get("coin#0")?.geometry).toMatchObject({ x: 0, y: 0 });
+        expect(frame.rootNodeUuids).toContain("coin#0");
     });
 });

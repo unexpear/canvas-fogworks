@@ -8,7 +8,7 @@
 
 Implemented 2026-09-12 as the bounded Q03 format/resolver slice of the
 [engine roadmap](ENGINE-ROADMAP.md). This is a new runtime package format, separate from
-the document schema (78 at introduction, now 80) and the existing offline 2D HTML package.
+the document schema (78 at introduction) and the existing offline 2D HTML package.
 The format itself does not change saved projects or existing exports. The follow-up adds a separate editor export endpoint, package writer, standalone
 player UI, embedded-payload checksum and unsigned Windows unpacked build. See
 [Standalone player](STANDALONE-PLAYER.md) for commands, verification and remaining release gates.
@@ -25,6 +25,25 @@ The writer must assemble serialized levels and explicit resources; the resolver 
 directories, copy asset packs, repair references, download URLs or infer redistribution rights.
 The original level smoke assembles only its original relocated fixtures. The follow-up standalone
 smoke exercises the real writer/export command with original fixtures instead.
+
+## Exporting from the editor and command line
+
+Both desktop HTML buttons preserve existing builds. Choose a fresh output directory for
+`game.html` (2D) or `game-3d.html` (3D). If another export creates the name while a build
+is running, the second writer reports the conflict. Canceling clears the previous status.
+
+The [2D writer](../src/electron/GameHtmlExport.ts) uses the [Play level loader](../src/electron/linkedLevel.js)
+for linked levels. Each link stays inside its current level's directory and targets a local
+`.vde` or `.json` file up to 20,000,000 bytes. Relative images are embedded before checking
+the 32 MiB per-level and 64 MiB total string-length limits. Cycles return to the live
+entry, including edits still in memory.
+
+The [3D collector](../src/electron/GamePackageExport.ts) copies the entry's save migrations
+to the manifest for editor, command-line and streamed builds. Linked levels cannot extend
+the list. Each packaged level retains its [referenced assets](../src/core/export/GameAssets3D.ts),
+including hidden or spawn-only nodes, material source models, glTF sidecars and environments.
+Unused catalog records stay in the authoring project. The editor reports the skipped count
+for the entry and the command line reports it for each affected level.
 
 ## Required manifest fields
 

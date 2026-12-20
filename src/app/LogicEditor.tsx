@@ -14,8 +14,9 @@ import { BehaviorNodeFields } from "./BehaviorGraphPanel";
 import { GameplayVariablesPanel } from "./GameplayVariablesPanel";
 import { BehaviorFunctionsPanel } from "./BehaviorFunctionsPanel";
 import { LogicCanvas, LogicCanvasHandle } from "./LogicCanvas";
+import type { LogicPoint } from "./LogicLayout";
 import { LogicLibrary, LogicIcon, logicColor, nodeIcon } from "./LogicLibrary";
-import { addLogicNode, connectLogic, LogicItem, LogicPort, logicCatalog, logicPorts, logicPresets, logicTitle, logicVersion, removeLogicNode } from "./LogicModel";
+import { addLogicNode, connectLogic, LogicItem, LogicPort, logicCatalog, logicPorts, logicPresets, logicTitle, logicVersion, pasteLogicNodes, playerEventIssue, removeLogicNodes } from "./LogicModel";
 import { LogicPreviewResult, runLogicPreview } from "./LogicPreview";
 import { logicStyles } from "./LogicStyles";
 
@@ -31,11 +32,14 @@ interface Props {
 const BLANK: BehaviorGraph = {version:1,enabled:true,nodes:[]};
 type ObjectOption = {id:string; label:string; scripted:boolean};
 type Entry = Extract<BehaviorNode,{kind:"event"}>;
+type LogicClip = {nodes:BehaviorNode[]; positions:Map<string,LogicPoint>};
+const FIELD = "input,textarea,select,[contenteditable]";
 
 export function LogicEditor(props:Props) {
     const {dispatcher,initialId} = props;
     const dialog = useRef<HTMLDialogElement>(null);
     const [id,setId] = useState(initialId);
+    const [clip,setClip] = useState<LogicClip>();
     const doc = dispatcher.getDocument();
     const objects = [...doc.nodes.values()].map(n=>({
         id:n.id, label:n.name || n.type.replace(/^core\./,"")+" · "+n.id.slice(0,8),
@@ -58,7 +62,7 @@ export function LogicEditor(props:Props) {
         onCancel={e=>{e.preventDefault();props.onClose();}} onMouseMove={e=>e.stopPropagation()}
         onMouseUp={e=>e.stopPropagation()} onKeyUp={e=>e.stopPropagation()}>
         <style>{logicStyles}</style>
-        {owner ? <LogicWorkspace key={owner} {...props} owner={owner} objects={objects} choose={setId}/> :
+        {owner ? <LogicWorkspace key={owner} {...props} owner={owner} objects={objects} choose={setId} clip={clip} setClip={setClip}/> :
             <div className="lg-no-object" onKeyDown={e=>{e.stopPropagation();if(e.key==="Escape")props.onClose();}}>
                 <LogicIcon name="logic" size={40}/><h2>Give an object some logic</h2>
                 <p>Start with a square, then choose an example or build your own event graph.</p>
@@ -69,8 +73,9 @@ export function LogicEditor(props:Props) {
     </dialog>;
 }
 
-function LogicWorkspace({dispatcher,owner,objects,choose,onClose,onSave,fileStatus,commandRef}: Props & {
+function LogicWorkspace({dispatcher,owner,objects,choose,onClose,onSave,fileStatus,commandRef,clip,setClip}: Props & {
     owner:string; objects:ObjectOption[]; choose:(id:string)=>void;
+    clip?:LogicClip; setClip:(value:LogicClip)=>void;
 }) {
     const doc = dispatcher.getDocument();
     const subject = doc.nodes.get(owner)!;
@@ -87,27 +92,35 @@ function LogicWorkspace({dispatcher,owner,objects,choose,onClose,onSave,fileStat
         const el = workspace.current!;
         if (!el.contains(document.activeElement)) el.focus({preventScroll:true});
     });
-    const [selection,select] = useState("");
+    const [selection,select] = useState<string[]>(()=>graph.nodes.slice(0,1).map(n=>n.id));
     const [tab,setTab] = useState<"Details"|"Data"|"Graph">("Details");
     const [error,setError] = useState("");
     const [entryId,setEntryId] = useState("");
     const [preview,test] = useState<LogicPreviewResult>();
     const [palette,setPalette] = useState(true);
     const [details,setDetails] = useState(true);
-    const node = graph.nodes.find(n=>n.id===selection) ?? graph.nodes[0];
+    const selected = graph.nodes.filter(n=>selection.includes(n.id));
+    const node = selected.length===1 ? selected[0] : undefined;
     const event = events.find(n=>n.id===entryId) ?? events[0];
+    const ownerIssue = entity.player ? events.map(playerEventIssue).find(Boolean) : undefined;
+    const entryIssue = entity.player && event ? playerEventIssue(event) : undefined;
     const layoutKey = JSON.stringify([doc.metadata.date,shared?"shared":"local",shared?.id ?? owner]);
     const catalog = logicCatalog(variables,functions);
     const items = catalog.map(item=> {
+        if (entity.player && item.id==="event-interact") return {...item,disabled:playerEventIssue(item.create("event"))};
         if (graph.nodes.length>=BEHAVIOR_NODE_LIMIT) return {...item,disabled:"The graph has reached 64 nodes."};
         if (item.kind==="event" && events.length>=BEHAVIOR_EVENT_LIMIT) return {...item,disabled:"The graph has reached 16 events."};
         return item;
     });
-    const pick = (id:string) => {
-        select(id); setTab("Details"); setError("");
-        if (events.some(n=>n.id===id)) setEntryId(id);
+    const pick = (ids:string[]) => {
+        select(ids); setTab("Details"); setError("");
+        const entry = events.find(n=>ids.includes(n.id));
+        if (entry) setEntryId(entry.id);
     };
-    useLayoutEffect(()=>{test(undefined);setError("");},[graph,doc.gameplayVariables,doc.behaviorFunctions]);
+    useLayoutEffect(()=>{
+        if (selected.length!==selection.length) select(selected.map(n=>n.id));
+    },[graph]);
+    useLayoutEffect(()=>{test(undefined);setError("");},[graph,entity.player,doc.gameplayVariables,doc.behaviorFunctions]);
     const bind = (next:Entity) => dispatcher.dispatchAction(new UpdateNodeContentAction(doc,owner,{entity:next})).success;
     const save = (candidate:BehaviorGraph) => {
         if (candidate === graph) return true;
@@ -124,21 +137,30 @@ function LogicWorkspace({dispatcher,owner,objects,choose,onClose,onSave,fileStat
         if (item.disabled) return null;
         const next = addLogicNode(graph,item,from);
         if (!save(next.graph)) return null;
-        pick(next.id); return next.id;
+        pick([next.id]); return next.id;
     };
     const remove = () => {
-        if (node && save(removeLogicNode(graph,node.id))) select("");
+        if (selected.length && save(removeLogicNodes(graph,new Set(selection)))) select([]);
     };
-    const duplicate = () => {
-        if (!node) return;
-        const duplicateItem:LogicItem = {kind:node.kind,title:logicTitle(node),group:"",description:"",id:node.id,
-            create:id=>{
-                let copy = {...node,id};
-                for (const p of logicPorts(node)) copy = {...copy,[p.key]:null};
-                return copy;
-            }};
-        canvas.current?.insert(duplicateItem);
+    const capture = ():LogicClip|undefined => selected.length && canvas.current
+        ? {nodes:selected,positions:canvas.current.capture()} : undefined;
+    const copy = () => {
+        const snapshot = capture();
+        if (snapshot) { setClip(snapshot); setError(""); }
     };
+    const paste = (snapshot:LogicClip|undefined) => {
+        if (!snapshot) return;
+        const next = pasteLogicNodes(graph,snapshot.nodes);
+        if (!save(next.graph)) return;
+        const positions = new Map<string,LogicPoint>();
+        for (const [source,point] of snapshot.positions) positions.set(next.ids.get(source)!,point);
+        canvas.current?.place(positions);
+        pick([...next.ids.values()]);
+        const entry = snapshot.nodes.find(n=>n.kind==="event");
+        if (entry) setEntryId(next.ids.get(entry.id)!);
+    };
+    const duplicate = () => paste(capture());
+    const selectAll = () => pick(graph.nodes.map(n=>n.id));
     const history = (redo:boolean) => {
         canvas.current?.cancel();
         if (redo) dispatcher.redo(); else dispatcher.undo();
@@ -156,31 +178,42 @@ function LogicWorkspace({dispatcher,owner,objects,choose,onClose,onSave,fileStat
     };
     useImperativeHandle(commandRef,()=>({
         run(command) {
+            if (command.startsWith("edit.") && document.activeElement?.closest(FIELD)) return;
             switch (command) {
                 case "edit.undo": history(false); break;
                 case "edit.redo": history(true); break;
                 case "edit.delete": remove(); break;
                 case "edit.duplicate": duplicate(); break;
-                case "edit.deselect": canvas.current?.cancel(); break;
+                case "edit.selectAll": selectAll(); break;
+                case "edit.deselect": canvas.current?.cancel(); pick([]); break;
                 case "view.zoomIn": canvas.current?.zoom(1.2); break;
                 case "view.zoomOut": canvas.current?.zoom(1/1.2); break;
-                case "view.zoomReset": case "view.zoomFit": case "view.zoomSelection": canvas.current?.fit(); break;
+                case "view.zoomReset": canvas.current?.resetZoom(); break;
+                case "view.zoomFit": canvas.current?.fit(); break;
+                case "view.zoomSelection": canvas.current?.fitSelection(); break;
             }
         }
     }));
     const onKey = (e:React.KeyboardEvent) => {
         e.stopPropagation();
+        if (e.defaultPrevented || e.nativeEvent.isComposing) return;
         const mod = e.ctrlKey || e.metaKey;
         const key = e.key.toLowerCase();
         if (key==="escape") {
             e.preventDefault();
             if (!canvas.current?.cancel()) onClose();
         } else if (mod && key==="s") { e.preventDefault();onSave(); }
-        else if (!(e.target as HTMLElement).closest("input,textarea,select,[contenteditable]")) {
+        else if (!(e.target as HTMLElement).closest(FIELD)) {
             if (mod && (key==="z" || key==="y")) history(e.shiftKey || key==="y");
+            else if (mod && key==="a") selectAll();
+            else if (mod && key==="c") copy();
+            else if (mod && key==="v") paste(clip);
+            else if (mod && key==="x") {copy();remove();}
             else if (mod && key==="d") duplicate();
             else if (key==="delete" || key==="backspace") remove();
-            else if (!mod && key==="f") canvas.current?.fit();
+            else if (!mod && key==="f") {
+                if (e.shiftKey) canvas.current?.fitSelection(); else canvas.current?.fit();
+            }
             else return;
             e.preventDefault();
         }
@@ -198,7 +231,19 @@ function LogicWorkspace({dispatcher,owner,objects,choose,onClose,onSave,fileStat
     };
     events.forEach(collect);
     const isolated = graph.nodes.length-active.size;
-    return <div className="lg-workspace" ref={workspace} tabIndex={-1} onKeyDown={onKey}>
+    // Native Edit menu roles may send a clipboard event without a keydown.
+    // Leave text fields alone and keep graph data within the current Logic session.
+    const clipboard = (e:React.ClipboardEvent) => {
+        if (e.defaultPrevented || (e.target as HTMLElement).closest(FIELD)) return;
+        e.preventDefault();
+        if (e.type === "paste") paste(clip);
+        else {
+            copy();
+            if (e.type === "cut") remove();
+        }
+    };
+    return <div className="lg-workspace" ref={workspace} tabIndex={-1} onKeyDown={onKey}
+        onCopy={clipboard} onCut={clipboard} onPaste={clipboard}>
         <header className="lg-top">
             <div className="lg-brand"><span><LogicIcon name="logic" size={20}/></span>Logic</div>
             <select aria-label="Logic object" className="lg-object" value={owner} onChange={e=>choose(e.target.value)}>
@@ -214,7 +259,7 @@ function LogicWorkspace({dispatcher,owner,objects,choose,onClose,onSave,fileStat
                 <select aria-label="Test entry" value={event.id} onChange={e=>setEntryId(e.target.value)}>
                     {events.map(n=><option key={n.id} value={n.id}>{logicTitle(n)}{events.length>1?" · "+(n.name??n.id):""}</option>)}
                 </select>
-                <button aria-label="Test event" disabled={!graph.enabled} title="Simulate an event with a nearby player" onClick={run}>
+                <button aria-label="Test event" disabled={!graph.enabled || !!entryIssue} title={entryIssue ?? "Simulate an event with a nearby player"} onClick={run}>
                     <LogicIcon name="play" size={14}/>Test event
                 </button>
             </div>}
@@ -236,24 +281,28 @@ function LogicWorkspace({dispatcher,owner,objects,choose,onClose,onSave,fileStat
                     {!details && <button title="Show inspector" onClick={()=>setDetails(true)}><LogicIcon name="panel"/>Details</button>}
                 </div>
                 <LogicCanvas key={layoutKey} ref={canvas} graph={graph} layoutKey={layoutKey}
-                    items={items} selected={node?.id??""} visited={path} onPick={pick} onAdd={add}
+                    items={items} selected={selected.map(n=>n.id)} visited={path} onPick={pick} onAdd={add}
                     onConnect={(from,id)=>save(connectLogic(graph,from.id,from.port,id))}
                     empty={graph.nodes.length===0 && <div className="lg-intro">
                         <div className="lg-start">
                             <h1>Build your first behavior</h1>
                             <p>Choose an example or drag an event from the library.</p>
                             <div className="lg-examples">
-                                {logicPresets.map(p=><button key={p.id} data-logic-preset={p.id}
-                                    onClick={()=>{const next=p.create();if(save({...next,enabled:graph.enabled}))pick(next.nodes[0].id);}}>
-                                    <span><LogicIcon name={p.id==="timer"?"delay":p.id==="checkpoint"?"checkpoint":p.id==="pickup"?"score":"event"}/>{p.title}</span>
-                                    <small>{p.description}</small>
-                                </button>)}
+                                {logicPresets.map(p=>{
+                                    const issue = entity.player ? playerEventIssue(p.create().nodes[0]) : undefined;
+                                    return <button key={p.id} data-logic-preset={p.id} disabled={!!issue} title={issue}
+                                        onClick={()=>{const next=p.create();if(save({...next,enabled:graph.enabled}))pick([next.nodes[0].id]);}}>
+                                        <span><LogicIcon name={p.id==="timer"?"delay":p.id==="checkpoint"?"checkpoint":p.id==="pickup"?"score":"event"}/>{p.title}</span>
+                                        <small>{issue ?? p.description}</small>
+                                    </button>;
+                                })}
                             </div>
                             <button className="lg-primary" onClick={()=>canvas.current?.insert(items.find(i=>i.id==="event-start")!)}>
                                 <LogicIcon name="plus"/>Start with On start
                             </button>
                         </div>
                     </div>}/>
+                {ownerIssue && <div className="lg-feedback error" role="status">{entryIssue ?? ownerIssue}</div>}
                 {error && <div className="lg-feedback error" role="alert">{error}<button onClick={()=>setError("")} title="Dismiss"><LogicIcon name="close"/></button></div>}
                 {preview && <div className={"lg-feedback"+(preview.error?" error":"")} data-logic-result="" aria-live="polite">
                     <span className="lg-run">Test {preview.runs}</span>
@@ -277,18 +326,36 @@ function LogicWorkspace({dispatcher,owner,objects,choose,onClose,onSave,fileStat
                             <BehaviorNodeFields node={node} graph={graph} variables={variables} functions={functions} objects={destinations}
                                 replace={next=>save({...graph,nodes:graph.nodes.map(n=>n.id===next.id?next:n)})}/>
                         </div>
-                        <div className="lg-actions">
-                            <button title="Duplicate selected node" onClick={duplicate}><LogicIcon name="duplicate"/>Duplicate</button>
-                            <button title="Delete selected node" onClick={remove}><LogicIcon name="trash"/>Delete</button>
+                    </> : selected.length ? <>
+                        <div className="lg-node-title"><LogicIcon name="nodes" size={19}/>{selected.length} nodes selected
+                            <button aria-label="Fit selection" title="Fit selection (Shift+F)" onClick={()=>canvas.current?.fitSelection()}><LogicIcon name="fit"/></button>
                         </div>
+                        <p>Drag a selected card to move the group. Copy keeps the wires between selected nodes. Paste here or switch objects first.</p>
+                    </> : graph.nodes.length ? <>
+                        <h2>Select a node</h2>
+                        <p>Click a card to edit it or Shift-drag on the grid to select a group.</p>
+                        <button onClick={selectAll}>Select all nodes</button>
                     </> : <><h2>Connect your logic</h2>
                         <p>Start with an event. Drag a wire from its output to another node, or release it on the grid to choose what happens next.</p>
                         <p>Use the Data tab for variables and functions. Share a behavior across objects from the Graph tab.</p></>}
+                    {(selected.length>0 || clip) && <div className="lg-actions">
+                        <button aria-label="Copy nodes" title="Copy selection (Ctrl+C)" disabled={!selected.length} onClick={copy}><LogicIcon name="copy"/>Copy</button>
+                        <button aria-label="Paste nodes" title="Paste here (Ctrl+V)" disabled={!clip} onClick={()=>paste(clip)}><LogicIcon name="paste"/>Paste{clip && " · "+clip.nodes.length}</button>
+                        <button aria-label="Duplicate nodes" title="Duplicate selection (Ctrl+D)" disabled={!selected.length} onClick={duplicate}><LogicIcon name="duplicate"/>Duplicate</button>
+                        <button aria-label="Delete nodes" title="Delete selection (Del)" disabled={!selected.length} onClick={remove}><LogicIcon name="trash"/>Delete</button>
+                    </div>}
+                    {selected.length>0 && <p>Shift-click cards or Shift-drag on the grid to select multiple nodes. Ctrl+A selects all.</p>}
+                    {selected.length>1 && <div className="lg-trace">
+                        <h3>Selected nodes</h3>
+                        {selected.map(n=><button key={n.id} onClick={()=>pick([n.id])}>
+                            <span style={{color:logicColor(n.kind)}}><LogicIcon name={nodeIcon(n)}/></span>{logicTitle(n)}
+                        </button>)}
+                    </div>}
                     {preview && <div className="lg-trace">
                         <h3>Execution path</h3>
                         {path.map((id,i)=>{
                             const ran = graph.nodes.find(n=>n.id===id);
-                            return ran && <button key={i} onClick={()=>pick(id)}><small>{i+1}</small>
+                            return ran && <button key={i} onClick={()=>pick([id])}><small>{i+1}</small>
                                 <span style={{color:logicColor(ran.kind)}}><LogicIcon name={nodeIcon(ran)}/></span>{logicTitle(ran)}</button>;
                         })}
                         <p>Tests use a nearby player and a virtual clock. Use Play to check movement and collisions.</p>
@@ -312,13 +379,14 @@ function LogicWorkspace({dispatcher,owner,objects,choose,onClose,onSave,fileStat
                     {graph!==BLANK && <button onClick={()=>bind(rest)}>Remove from object</button>}
                     <h3>Canvas</h3>
                     <p>Node positions stay on this device. Save the project to keep the logic and connections.</p>
-                    <p>Drag the background to pan. Scroll to zoom. Right-click a wire to disconnect it. Press F to fit the graph.</p>
+                    <p>Drag the background to pan. Scroll to zoom. Right-click a wire to disconnect it. Press F to fit the graph or Shift+F to fit the selection.</p>
                 </div>
             </aside>}
         </div>
         <footer>
             <span className={isolated?"lg-warn":""}><LogicIcon name={isolated?"branch":"nodes"} size={14}/>{graph.nodes.length} nodes{isolated?" · "+isolated+" unconnected":""}</span>
-            <span>{fileStatus || (shared?"Editing shared graph":"Drag to pan · Scroll to zoom · Right-click to add")}</span>
+            <span>{fileStatus || (shared?"Editing shared graph":"Drag to pan · Shift-drag to select · Scroll to zoom")}</span>
+            {clip && <span role="status">{clip.nodes.length} {clip.nodes.length===1?"node":"nodes"} copied</span>}
             <div className="lg-space"/>
             <span>{subject.spatial3d?"3D":"2D"} · {doc.metadata.project_name}</span>
         </footer>

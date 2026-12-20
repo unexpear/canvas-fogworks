@@ -35,7 +35,9 @@ const paths = {
     save: "M4 3h13l4 4v14H4ZM8 3v6h8V3M8 21v-7h9v7",
     nodes: "M3 3h7v7H3ZM14 3h7v7h-7zM3 14h7v7H3ZM14 14h7v7h-7z",
     panel: "M3 4h18v16H3ZM10 4v16",
-    duplicate: "M8 8h12v12H8zM15 5V3H3v12h2"
+    duplicate: "M8 8h12v12H8zM15 5V3H3v12h2M11 14h6m-3-3v6",
+    copy: "M9 8h11v13H9zM15 5V3H4v13h2",
+    paste: "M8 5H5v16h14V5h-3M8 3h8v4H8zM9 12h6m-6 4h4"
 };
 export function LogicIcon({ name, size = 16 }: {name: keyof typeof paths; size?: number}) {
     return <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" fill={name === "play" ? "currentColor" : "none"}

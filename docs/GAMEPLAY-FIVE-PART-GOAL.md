@@ -5,6 +5,7 @@
 <!-- Reviewed 2026-12-19. The shared 2D runtime ignores out-of-bounds cell overrides after a map resize. Progress and gameplay record formats are unchanged. -->
 <!-- Reviewed 2026-12-19. Version tags set the display version. Gameplay data and the document schema are unchanged. -->
 <!-- Reviewed 2026-12-19. The desktop host now loads the same URL it checks for progress and stream requests. Gameplay commands and the five delivery goals are unchanged. -->
+<!-- re-read 2026-10-20: schema 91 adds optional 3D fog, particle emitters and light strings. They are visual only and do not change gameplay command semantics, prefabs or the five-part goal. Prefabs remain open. -->
 <!-- re-read 2026-10-04: the inspector authors the migration list and loading still does not write the new slot. World-partition cell streaming lives beside the package reader. It does not change gameplay command semantics, prefabs or the five-part goal. Prefabs remain open. -->
 <!-- re-read 2026-10-02: explicit save-build maps and progress-writer kill/relaunch checks are in.
      They do not complete parts 3–5. Prefab instances remain open. The kill test is not a
@@ -23,8 +24,11 @@ for the detailed four-area implementation plan and current geometry-foundation e
 
 ## Runtime reliability
 
-Editor Play and both players now clear held input when rebinding, restarting, respawning
-or changing levels. The 3D runtime checks fast motion near obstacles in bounded steps.
+Editor Play and both players combine keyboard, gamepad and touch input for one player.
+Holding Interact on two devices produces one press. Release both to interact again.
+Rebinding, restarting, respawning or changing levels clears held input. After a reset,
+let the gamepad return to neutral before pressing again.
+The 3D runtime checks fast motion near obstacles in bounded steps.
 These changes keep the existing gameplay command order and save formats. See
 [gameplay foundations](GAMEPLAY-FOUNDATIONS.md) for the limits.
 

@@ -123,6 +123,21 @@ async function check(page) {
     await testRecipe();
     await wait(element('[data-logic-node="delay1"].visited'));
     await wait(element('[data-logic-result]') + '.textContent.includes("1 s")');
+    const beforeGroup = await run("logicSmoke.serialize()");
+    await click('[data-logic-node="check"] .lg-caption');
+    await run(element('[data-logic-node="delay1"] .lg-caption')
+        + ".dispatchEvent(new MouseEvent('click', { shiftKey: true, bubbles: true }))");
+    await wait('document.querySelectorAll("[data-logic-node].chosen").length === 2');
+    await click('[aria-label="Copy nodes"]');
+    await click('[aria-label="Paste nodes"]');
+    await wait('logicSmoke.node("branch1")?.onTrue === "delay2" && logicSmoke.node("branch1").onFalse === null && logicSmoke.node("delay2")?.next === null');
+    await click('[aria-label="Delete nodes"]');
+    await wait('!logicSmoke.node("branch1") && !logicSmoke.node("delay2")');
+    await click('[aria-label="Undo"]');
+    await wait('logicSmoke.node("branch1")?.onTrue === "delay2"');
+    await click('[aria-label="Undo"]');
+    await wait('!logicSmoke.node("branch1") && !logicSmoke.node("delay2")');
+    if (await run("logicSmoke.serialize()") !== beforeGroup) throw new Error("Group undo changed the original graph");
 }
 
 app.whenReady().then(async () => {
@@ -131,7 +146,7 @@ app.whenReady().then(async () => {
     win.setContentSize(1440, 850);
     try { await check(win.webContents); }
     finally { win.destroy(); }
-    console.log("Visual scripting smoke passed. Tested three interactions, two wire drags, undo, redo, save, reopen and delayed victory.");
+    console.log("Visual scripting smoke passed. Tested three interactions, two wire drags, group copy/paste and deletion, undo, redo, save, reopen and delayed victory.");
     clearTimeout(timeout);
     app.exit(0);
 }).catch(error => {

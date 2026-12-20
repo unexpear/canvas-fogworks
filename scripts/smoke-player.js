@@ -69,8 +69,25 @@ app.whenReady().then(async () => {
     if (!await win.webContents.executeJavaScript('typeof window.electronAPI === "undefined" && typeof require === "undefined"')) throw new Error("Editor or Node authority leaked into player");
     await win.webContents.executeJavaScript('if(document.getElementById("pause").textContent === "Resume") document.getElementById("pause").click(); window.dispatchEvent(new KeyboardEvent("keydown",{code:"KeyD"}));');
     await until(win, 'document.getElementById("status").textContent.includes("level1")');
-    await win.webContents.executeJavaScript('window.dispatchEvent(new KeyboardEvent("keyup",{code:"KeyD"})); window.dispatchEvent(new KeyboardEvent("keydown",{code:"KeyF"})); window.dispatchEvent(new KeyboardEvent("keydown",{code:"KeyF",repeat:true})); document.getElementById("save-progress").click();');
+    await win.webContents.executeJavaScript(`
+        window.dispatchEvent(new KeyboardEvent("keyup",{code:"KeyD"}));
+        document.getElementById("input-settings").click();
+        document.querySelector('[data-device="Touch"]').click();
+        document.querySelector('[name="touch-mode"][value="on"]').click();
+        document.querySelector('[aria-label="Close controls"]').click();
+    `);
+    await until(win, 'document.querySelector("[data-touch-control=up]") && document.querySelector("[data-touch-control=down]")');
+    // Two devices on the same named action must still spawn exactly one collectible.
+    await win.webContents.executeJavaScript(`
+        document.querySelector("[data-touch-control=interact]").dispatchEvent(
+            new PointerEvent("pointerdown", { pointerId: 2, bubbles: true, button: 0 }));
+        window.dispatchEvent(new KeyboardEvent("keydown",{code:"KeyF"}));
+        window.dispatchEvent(new KeyboardEvent("keydown",{code:"KeyF",repeat:true}));
+        window.dispatchEvent(new PointerEvent("pointerup", {pointerId: 2}));
+        document.getElementById("save-progress").click();
+    `);
     await until(win, 'document.getElementById("progress-note").textContent.includes("Progress saved")');
+    await until(win, '!document.querySelector("[data-touch-control]")');
     const progress = await win.webContents.executeJavaScript('window.playerProgress.read().then(JSON.parse)');
     if (progress.level !== "level1" || progress.spawns.length !== 1 || progress.tallies[0][1] !== 1) throw new Error("Interaction/save did not retain one instance and tally");
     if(progress.version!==6||progress.campaign?.levels?.map(level=>level.level).join()!=="level0"||progress.behaviors?.length!==1||progress.behaviors[0].stack[0].remaining!==2)throw new Error("Pending shared graph repeat or visited level was not saved");
@@ -114,5 +131,5 @@ app.whenReady().then(async () => {
     fs.writeFileSync(corrupt, fs.readFileSync(html, "utf8").replace(/data-sha256="[a-f0-9]{64}"/, `data-sha256="${"0".repeat(64)}"`));
     const bad = await createGameWindow(corrupt, { show: false }); bad.webContents.setBackgroundThrottling(false);
     await until(bad, 'document.getElementById("status").textContent.includes("integrity check failed")'); bad.destroy();
-    clearTimeout(timeout); console.log("STANDALONE_PLAYER_SMOKE_READY: export, WebGL, input, levels, behavior graph interaction/branch/spawning, shared timers/repeats, typed values and checkpoint save/new-window continuation restore, corruption refusal, no editor/network authority"); app.exit(0);
+    clearTimeout(timeout); console.log("STANDALONE_PLAYER_SMOKE_READY: export, WebGL, combined touch and keyboard input, levels, behavior graph interaction/branch/spawning, shared timers/repeats, typed values and checkpoint save/new-window continuation restore, corruption refusal, no editor/network authority"); app.exit(0);
 }).catch(error => { clearTimeout(timeout); console.error(error.message); app.exit(1); });

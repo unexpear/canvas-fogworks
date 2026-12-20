@@ -177,3 +177,32 @@ test.each(["stop", "start"])("%s cancels the remainder of a batch during audio d
     await Promise.resolve();
     expect(audio.play).toHaveBeenCalledTimes(1);
 });
+
+test("standard controller drives all three spatial axes, interacts once and waits for neutral after pause", () => {
+    const buttons = Array.from({length:16}, () => ({ pressed:false }));
+    const axes = [0,0];
+    session.interact = jest.fn();
+    Object.defineProperty(navigator, "getGamepads", { configurable:true,
+        value: () => [{ connected:true, mapping:"standard", axes, buttons }] });
+    try {
+        tick(1);
+        axes[0] = 1;
+        axes[1] = -1;
+        buttons[5].pressed = buttons[7].pressed = buttons[2].pressed = true;
+        tick(2);
+        tick(3);
+        expect(session.advance.mock.calls.at(-1)[1]).toEqual({ x:1, y:1, z:-1, speed:7 });
+        expect(session.interact).toHaveBeenCalledTimes(1);
+        click("pause");
+        click("pause");
+        tick(4);
+        expect(session.advance.mock.calls.at(-1)[1]).toEqual({ x:0, y:0, z:0, speed:4 });
+        expect(session.interact).toHaveBeenCalledTimes(1);
+        axes.fill(0);
+        buttons.forEach(button => { button.pressed = false; });
+        tick(5);
+        buttons[2].pressed = true;
+        tick(6);
+        expect(session.interact).toHaveBeenCalledTimes(2);
+    } finally { Reflect.deleteProperty(navigator, "getGamepads"); }
+});

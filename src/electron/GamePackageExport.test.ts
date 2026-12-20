@@ -6,6 +6,9 @@ import { createHash } from "crypto";
 import { attachWorldPartition, collectGamePackage, externalizePackageStreams, fontPayloadsFromJson, game3DHtml, gameProvenance } from "./GamePackageExport";
 const { ownedTestFont } = require("../../scripts/owned-test-font");
 import { createPackageReader, GAME_PACKAGE_LIMITS } from "../runtime/GamePackage";
+import { decideRecovery, parseRecoverySnapshot } from "../app/RecoveryRestore";
+import { deserializeDocument, serializeDocument } from "../core/document/Serializer";
+import { defaultFog3D, defaultLightString3D, particlePreset3D } from "../core/document/Effects3D";
 import { PlayerSession3D } from "../runtime/PlayerSession3D";
 let temp: string, project: string, raw: any;
 beforeEach(() => {
@@ -73,6 +76,31 @@ test("nested, URI-encoded sidecars and embedded ordinary images remain portable"
     const manifest = JSON.parse(await collect());
     expect(manifest.levels[0].resources.map((item: any) => item.path)).toEqual(["models/model.gltf", "shared buffer.bin"]);
     expect(JSON.parse(manifest.levels[0].content).document.nodes.badge.src).toBe("data:image/png;base64,AQID");
+});
+
+test("only runtime assets and material donors are included, including references in linked levels", async () => {
+    copyFileSync(join(temp, "triangle.gltf"), join(temp, "donor.gltf"));
+    raw.document.assets3d.push(
+        { id: "unused", kind: "mesh", source: "old-castle.glb" },
+        { id: "donor", kind: "mesh", source: "donor.gltf" },
+        { id: "material", kind: "material", source: "donor.gltf#material-0" }
+    );
+    const second = JSON.parse(JSON.stringify(raw));
+    second.document.nodes.triangle.spatial3d.renderable.materialAssetIds = ["material"];
+    writeFileSync(join(temp, "second.vde"), JSON.stringify(second));
+    raw.document.nodes.triangle.entity = { goal: true, transitionTo: "second.vde" };
+    const source = JSON.stringify(raw), onUnusedAssets = jest.fn();
+    const serialized = await collectGamePackage(project, source, { onUnusedAssets });
+    expect(onUnusedAssets).toHaveBeenCalledWith("level0", ["unused", "donor", "material"]);
+    expect(onUnusedAssets).toHaveBeenCalledWith("level1", ["unused"]);
+    expect(serialized).not.toContain("old-castle.glb");
+    const manifest = JSON.parse(serialized);
+    expect(JSON.parse(manifest.levels[0].content).document.assets3d).toEqual(raw.document.assets3d.slice(0, 1));
+    expect(JSON.parse(manifest.levels[1].content).document.assets3d.map((a: { id: string }) => a.id)).toContain("donor");
+    expect(manifest.files).toHaveLength(3);
+    expect(readFileSync(join(temp, "second.vde"), "utf8")).toBe(JSON.stringify(second));
+    raw.document.nodes.triangle.spatial3d.renderable.meshAssetId = "unused";
+    await expect(collect()).rejects.toThrow(/triangle.*old-castle\.glb/);
 });
 
 test.each(["../outside.gltf", "https://example.com/model.gltf", "models\\model.gltf", "con.gltf"])("unsafe source %s is refused", async source => {
@@ -164,6 +192,36 @@ test("export stamps a non-empty save migration table and the packaged HTML expos
     expect(JSON.parse(await collect()).saveMigrations).toBeUndefined();
     await expect(collectGamePackage(project, JSON.stringify(raw), { saveMigrations: [{ fromGameId: "nope", versions: [5] }] })).rejects.toThrow(/build id/);
 });
+
+test("editor, CLI and streamed CLI exports all adopt only the explicitly allowed previous save", async () => {
+    const { packageGame } = require("../../scripts/package-game");
+    const { saveMigrationsFromHtml } = require("../player3d/progressFile");
+    raw.version = "90";
+    raw.document.nodes.triangle.entity = { player: true, body: "dynamic" };
+    const previous = await collect(), oldId = createHash("sha256").update(previous).digest("hex");
+    const oldHost = createPackageReader(previous), oldSession = new PlayerSession3D(oldHost, oldHost.entryKey, oldId);
+    await oldSession.start();
+    const save = oldSession.saveProgress();
+    const table = [{ fromGameId: oldId, versions: [5, 6] }];
+    raw.document.saveMigrations = table;
+    writeFileSync(project, JSON.stringify(raw));
+    const editor = await collect();
+    for (const mode of ["editor", "inline", "stream"]) {
+        const output = join(temp, mode);
+        if (mode !== "editor") await packageGame(project, output, { stream: mode === "stream" });
+        const serialized = mode === "editor" ? editor : readFileSync(join(output, "game.cfgame.json"), "utf8");
+        const html = mode === "editor" ? game3DHtml(editor, Buffer.from("/* player */")) : readFileSync(join(output, "app", "game.html"), "utf8");
+        const digest = createHash("sha256").update(serialized).digest("hex");
+        expect(saveMigrationsFromHtml(html, digest)).toEqual(table);
+        const host = createPackageReader(serialized, mode === "stream" ? {
+            async read(id) { return readFileSync(join(output, "app", "streams", id + ".bin")); }
+        } : undefined);
+        const session = new PlayerSession3D(host, host.entryKey, digest, host.saveMigrations);
+        await expect(session.restoreProgress(save)).resolves.toBe(true);
+        expect(JSON.parse(session.saveProgress()).gameId).toBe(digest);
+        await expect(session.restoreProgress(save.replace(oldId, "c".repeat(64)))).rejects.toThrow(/different game build/);
+    }
+}, 60000);
 test("buffer image and hdr chunks leave the manifest while fonts and models stay inline", async () => {
     const fonts = join(temp, "fonts"); mkdirSync(fonts);
     writeFileSync(join(fonts, "owned.ttf"), ownedTestFont("Owned Face"));
@@ -278,4 +336,36 @@ test("HTML keeps untrusted document text out of markup and binds the UTF8 payloa
     const payload = html.match(/data-sha256="[a-f0-9]+">([^<]+)<\/script>/)![1];
     expect(Buffer.from(payload, "base64").toString("utf8")).toBe(serialized);
     expect(() => game3DHtml(serialized, Buffer.alloc(0))).toThrow("bundle");
+});
+
+test("recover effects authored over schema 90, upgrade once and render the same effects from an offline package", async () => {
+    const { ProjectFiles } = require("./projectFiles");
+    const files = new ProjectFiles();
+    raw.version = "90";
+    const old = JSON.stringify(raw);
+    writeFileSync(project, old);
+    const doc = deserializeDocument(await files.open(project));
+    files.acknowledge(project, true);
+    const savedContent = serializeDocument(doc);
+    const spatial = doc.nodes.get("triangle")!.spatial3d!;
+    spatial.fog = defaultFog3D();
+    spatial.particles = particlePreset3D("sparkles");
+    spatial.lightString = defaultLightString3D();
+    const content = serializeDocument(doc);
+    const snapshot = parseRecoverySnapshot(JSON.stringify({ savedContent, content, filePath: project }));
+    const recovery = decideRecovery(snapshot, old);
+    expect(recovery.action).toBe("restore");
+    if (recovery.action !== "restore") return;
+    await files.save(project, recovery.snapshot.content, project, undefined, () => "upgrade");
+    expect(readFileSync(project + ".pre-v91.bak", "utf8")).toBe(old);
+    const upgraded = readFileSync(project, "utf8");
+    expect(decideRecovery(snapshot, upgraded).action).toBe("clear");
+    const game = await collectGamePackage(project, upgraded);
+    const reader = createPackageReader(game);
+    const session = new PlayerSession3D(reader, reader.entryKey, createHash("sha256").update(game).digest("hex"));
+    await session.start();
+    const frame = session.frame(320, 240)!;
+    expect(frame.fog).toEqual(spatial.fog);
+    expect(frame.particles?.find(batch => batch.nodeId === "triangle")?.count).toBeGreaterThan(0);
+    expect(frame.lights.length).toBeGreaterThan(1);
 });

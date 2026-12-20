@@ -10,7 +10,7 @@ import {GameplaySourceEditor} from "./GameplaySourceEditor";
 import {behaviorDataBindingsError} from "../core/document/BehaviorDataBindings";
 import {BehaviorFunction} from "../core/document/BehaviorFunctions";
 import {FunctionCallEditor} from "./FunctionCallEditor";
-import { addLogicNode, logicCatalog, logicTitle, logicVersion, removeLogicNode } from "./LogicModel";
+import { addLogicNode, logicCatalog, logicTitle, logicVersion, playerEventIssue, removeLogicNode } from "./LogicModel";
 export interface BehaviorAssetProps { functions?:readonly BehaviorFunction[]; variables?:readonly GameplayVariable[]; assets?:readonly BehaviorAsset[]; onAssetsChange?:(assets:BehaviorAsset[],binding?:Entity)=>void; }
 function caption(node: BehaviorNode): string {
     if (node.kind === "event") return `On ${node.event} (${node.other})`;
@@ -36,9 +36,17 @@ export function BehaviorGraphPanel({entity,onChange,assets=[],onAssetsChange,var
     };
     if (!graph) return <fieldset style={{minWidth:0}}><legend>Behavior graph</legend>
         {assetPicker}
-        <p>Connect events, conditions and actions. The starter counts interactions and wins on the third.</p>
-        <button onClick={()=>{save(starterBehaviorGraph());setSelected("interact");}}>Add behavior graph</button>
+        <p>{entity.player ? "Start with On start. Choose a nearby object for the interaction example."
+            : "Connect events, conditions and actions. The starter counts interactions and wins on the third."}</p>
+        <button onClick={()=>{
+            const starter: BehaviorGraph = entity.player
+                ? {version:1,enabled:true,nodes:[{kind:"event",id:"start",event:"start",other:"any",next:null}]}
+                : starterBehaviorGraph();
+            save(starter);
+            setSelected(starter.nodes[0].id);
+        }}>Add behavior graph</button>
     </fieldset>;
+    const issue = entity.player && graph.nodes.map(playerEventIssue).find(Boolean);
     const node = graph.nodes.find(n=>n.id===selected) ?? graph.nodes[0];
     const replace = (next: BehaviorNode) => save({...graph,nodes:graph.nodes.map(n=>n.id===next.id?next:n)});
     const library = logicCatalog(variables,functions);
@@ -52,6 +60,7 @@ export function BehaviorGraphPanel({entity,onChange,assets=[],onAssetsChange,var
     return <fieldset className="fogworks-behavior-panel" style={{marginTop:8,padding:6,minWidth:0}}><legend>Behavior graph</legend>
         <style>{`.fogworks-behavior-panel label{display:block}.fogworks-behavior-panel select,.fogworks-behavior-panel input,.fogworks-behavior-panel button{max-width:100%;margin:3px 0}.fogworks-behavior-panel fieldset{min-width:0}`}</style>
         {assetPicker}
+        {issue && <p role="status">{issue}</p>}
         {onAssetsChange && (asset ? <><p>Shared: edits affect every entity using this asset.</p><label>Asset name <input aria-label="Behavior asset name" value={asset.name} onChange={e=>{if(e.target.value.trim())onAssetsChange(assets.map(a=>a.id===asset.id?{...a,name:e.target.value}:a));}}/></label><button onClick={()=>{const {behaviorAssetId,...rest}=entity;onChange({...rest,behavior:JSON.parse(JSON.stringify(graph))});}}>Detach local copy</button></> : <button disabled={assets.length>=128} onClick={()=>{let i=1;while(assets.some(a=>a.id===`graph${i}`))i++;const id=`graph${i}`,{behavior,...rest}=entity;onAssetsChange([...assets,{id,name:`Graph ${i}`,graph}],{...rest,behaviorAssetId:id});}}>Save as reusable graph</button>)}
         <label><input aria-label="Enable behavior graph" type="checkbox" checked={graph.enabled} onChange={e=>save({...graph,enabled:e.target.checked})}/> Enabled</label>
         <button onClick={()=>{const {behavior,behaviorAssetId,...rest}=entity;onChange(rest);setError("");setSelected("");}}>Remove behavior graph</button>

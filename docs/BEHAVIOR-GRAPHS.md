@@ -4,7 +4,7 @@ Use **Logic** to make an object respond to a game event without writing code.
 Connect an event to an action, then add a condition if the result should depend on
 a score, a variable or the other actor. The same graphs work in 2D and 3D.
 
-<!-- describes: src/core/document/BehaviorGraph.ts, src/core/document/Entity.ts, src/core/runtime/BehaviorRunner.ts, src/core/runtime/BehaviorRuntime.ts, src/core/runtime/BehaviorProgress.ts, src/core/document/BehaviorAssets.ts, src/core/actions/SetBehaviorAssetsAction.ts, src/app/BehaviorDebugPanel.tsx, src/runtime/PlayerProgress.ts, src/runtime/CampaignProgress.ts, src/core/runtime/GameplaySession.ts, src/core/runtime/Gameplay3D.ts, src/core/runtime/Interaction.ts, src/core/runtime/World.ts, src/app/BehaviorGraphPanel.tsx, src/app/GameplayPanel.tsx, src/app/LogicCanvas.tsx, src/app/LogicLibrary.tsx, src/app/LogicEditor.tsx, src/app/LogicStyles.ts, src/app/LogicModel.ts, src/app/LogicPreview.ts, src/app/LogicLayout.ts, scripts/smoke-logic.js, scripts/smoke-behavior.js -->
+<!-- describes: src/core/document/BehaviorGraph.ts, src/core/document/Entity.ts, src/core/runtime/BehaviorRunner.ts, src/core/runtime/BehaviorRuntime.ts, src/core/runtime/BehaviorProgress.ts, src/core/document/BehaviorAssets.ts, src/core/actions/SetBehaviorAssetsAction.ts, src/app/BehaviorDebugPanel.tsx, src/runtime/PlayerProgress.ts, src/runtime/CampaignProgress.ts, src/core/runtime/GameplaySession.ts, src/core/runtime/Gameplay3D.ts, src/core/runtime/Interaction.ts, src/core/runtime/World.ts, src/app/BehaviorGraphPanel.tsx, src/app/GameplayPanel.tsx, src/app/LogicCanvas.tsx, src/app/LogicLibrary.tsx, src/app/LogicEditor.tsx, src/app/LogicEditor.test.tsx, src/app/LogicStyles.ts, src/app/LogicModel.ts, src/app/LogicPreview.ts, src/app/LogicLayout.ts, scripts/smoke-logic.js, scripts/smoke-behavior.js -->
 <!-- Reviewed 2026-12-19. Batching tile overrides and resolving animation per tileset leave graph events, action order and saved continuations unchanged. -->
 <!-- re-read 2026-10-04: the inspector authors the save-migration list. Graph execution is unchanged. Full prefabs remain open. -->
 <!-- re-read 2026-10-02: cross-build adoption lives beside player progress and does not change
@@ -15,8 +15,8 @@ a score, a variable or the other actor. The same graphs work in 2D and 3D.
 
 ## Build your first graph
 
-1. Open **Logic** in the toolbar. Pick an object without a graph from the object
-   menu at the top. If the scene is empty, choose **Add a square**.
+1. Open **Logic** in the toolbar. Pick an object without a graph, such as a lever
+   near your player. If the scene is empty, choose **Add a square**.
 2. Choose **Three interactions**. Follow the wire from **On interact** to **Add score**.
    **Check counter** tests whether the new `uses` count has reached three.
 3. Select **On interact** and click **Test event** three times. The highlighted path
@@ -32,7 +32,13 @@ Try a different template on another object.
 - **Checkpoint** remembers the player's position when they enter.
 - **Timed win** waits three seconds after the level starts, then wins the game.
 
-**Test event** runs every matching entry on an isolated copy with a player in range.
+The player needs a separate target for **On interact**. Choose that target in
+the object menu before adding **Three interactions**. If a pasted or shared graph
+puts that entry on the player, the editor explains why it cannot run. Copy the
+nodes onto a nearby object. **Collectible** and **Checkpoint** also need a separate
+actor for the player to enter. The player can use **Timed win** or **On start**.
+
+**Test event** runs matching entries on an isolated copy with a player in range.
 It keeps trial counters and variables between triggers and advances a virtual clock
 through delays. It stops at 512 instructions. It reports requested actions without
 moving bodies, running other actors' graphs or writing progress. Use **Play** to
@@ -46,11 +52,24 @@ check real interactions, collisions and effects in the 2D or 3D level.
   Drop a wire on empty space to create and connect a node in one edit. Right-click
   the wire or its output to disconnect it. Event nodes start paths and cannot receive wires.
 - Drag a card to move it. Drag the grid to pan and use the wheel to zoom.
-  **Fit** (F) shows the whole graph. **Arrange** lays it out from left to right.
-  Escape cancels a drag or a pending wire.
+  **Fit** (F) shows the whole graph. Shift+F frames the selection.
+  **Arrange** lays it out from left to right. Escape cancels a drag or a pending wire.
 - In **Details**, edit the selected node, duplicate it or delete it. Use **Data** to
   declare variables or create reusable functions. **Graph** lets you share a graph
   with other objects or choose **Local copy** to edit just this object.
+
+### Reuse a group of nodes
+
+1. Shift-drag across the grid to draw a selection box. Shift-click cards to add or
+   remove them. Ctrl+A selects the whole graph. On macOS, use Command in place of Ctrl.
+2. Drag any selected card to move the group. Choose **Copy** (Ctrl+C), switch to another
+   object in Logic and **Paste** (Ctrl+V). Use Ctrl+X to cut or Ctrl+D to duplicate.
+3. The new cards keep their relative positions and the wires between them. Connect the
+   group to its new event or next action. Links to cards outside the selection are left
+   disconnected. Existing variable, function and asset references keep their original IDs.
+
+Each paste, duplicate or deletion takes one undo step. The Logic clipboard lasts until
+you close Logic. To keep edits synchronized between objects, use a shared graph instead.
 
 Graph edits use the project's undo and redo history. Changes to a shared graph
 affect every object that uses it. The editor remembers card positions locally.
@@ -186,7 +205,7 @@ from different exported content. Spawned actors do not gain a separate start lif
 
 ## Stored contract and limits
 
-The Logic editor uses the existing document schema v90, behavior graphs v1–v5
+The Logic editor uses document schema v91, behavior graphs v1–v5
 and player-progress v6. An inline `Entity.behavior` stores its version, enabled flag and
 nodes. The editor upgrades the graph when needed. Delays and repeats require v2,
 lifecycle events and signals v3,

@@ -5,17 +5,18 @@
 import { GamePackage } from "../core/export/GameExport";
 import { deserializeDocument } from "../core/document/Serializer";
 import { playerEntityId } from "../core/document/Entity";
-import { applyAnimations } from "../core/runtime/AnimationPlayback";
+import { gameplayFrame2D } from "../core/runtime/GameplayFrame";
 import { stepGameplay, interactGameplay2D } from "../core/runtime/GameplaySession";
 import { InputActions } from "../core/runtime/InputActions";
-import { browserInputStorage, inputSettingsSummary, platformerInput, readInputSettings, writeInputSettings } from "../core/runtime/InputSettings";
+import { browserInputStorage, inputSettingsSummary, platformerInput, readInputSettings, stepPlatformerInput, writeInputSettings } from "../core/runtime/InputSettings";
 import { handleGameKey, onInputFocusLoss } from "../core/runtime/InputKeyboard";
+import { InputDevices } from "../core/runtime/InputDevices";
 import { mountInputSettings } from "../core/runtime/InputSettingsView";
 import { captureProgress2D, restoreProgress2D, serializeProgress } from "../runtime/PlayerProgress";
 import { adoptProgress } from "../runtime/SaveMigration";
 import { CampaignState, EDITOR_CAMPAIGN_GAME_ID, campaignFromProgress, emptyCampaign, openCampaignLevel, rememberLeavingLevel, withCampaign } from "../runtime/CampaignProgress";
 import { browserProgressStore } from "../runtime/ProgressStore";
-import { worldFrom, stepsFor, NO_INPUT, applyWorld, applySpawns, applyCells, applyFacing, applyTileAnimations, playBounds, type WorldState } from "../core/runtime/World";
+import { worldFrom, stepsFor, NO_INPUT, playBounds, type WorldState } from "../core/runtime/World";
 import { respawnRun } from "../core/runtime/RunFlow";
 import { computeGeometry, contentBounds } from "../core/geometry/GeometryEngine";
 import { followCamera } from "../core/runtime/Camera";
@@ -33,20 +34,23 @@ let controlled = playerEntityId(doc.nodes.values());
 let input = { ...NO_INPUT }, running = false, last = performance.now(), accumulator = 0;
 let bindings = readInputSettings(browserInputStorage());
 const actions = new InputActions(bindings); let generation = 0;
-function releaseHeldInput() { actions.clear(); input = { ...NO_INPUT }; }
+const devices = new InputDevices(actions);
+const detachDevices = devices.attach(document.getElementById("touch-layer"), false, syncInput);
+function releaseHeldInput() { devices.reset(); input = { ...NO_INPUT }; }
 function publishInputSummary() {
     const summary = document.getElementById("input-summary");
-    if (summary) summary.textContent = inputSettingsSummary(bindings);
+    if (summary) summary.textContent = inputSettingsSummary(bindings, "2d");
 }
 publishInputSummary();
 const inputButton = document.getElementById("input-settings");
 const inputPanel = document.getElementById("input-settings-panel");
+let settings: ReturnType<typeof mountInputSettings> | undefined;
 if (inputButton && inputPanel) {
-    mountInputSettings(inputPanel, { bindings, toggle: inputButton, onCaptureStart: releaseHeldInput, onChange(next) {
+    settings = mountInputSettings(inputPanel, { bindings, devices, toggle: inputButton, onCaptureStart: releaseHeldInput, onChange(next) {
         const storage = browserInputStorage();
         if (!storage) throw new Error("This browser cannot store control settings.");
         writeInputSettings(storage, next);
-        bindings = next; actions.rebind(next); input = platformerInput(actions); publishInputSummary();
+        bindings = next; actions.rebind(next); releaseHeldInput(); publishInputSummary();
     } });
 }
 const gameId = (async () => crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(game))))()
@@ -70,6 +74,8 @@ function load(id: string, mode: "fresh" | "transition" | "restore" = "fresh", re
         const opened = openCampaignLevel(nextDoc, nextCampaign, id, "2d", EDITOR_CAMPAIGN_GAME_ID);
         adopted = opened.campaign; nextWorld = opened.world2d;
     }
+    const note = document.getElementById("progress-note");
+    if (note) note.textContent = "";
     generation++; releaseHeldInput(); audio.stop(); level = id; doc = nextDoc; world = nextWorld; campaign = adopted;
     controlled = playerEntityId(doc.nodes.values()); accumulator = 0;
     bounds = playBounds(contentBounds(computeGeometry(doc)), doc.screen);
@@ -85,8 +91,11 @@ document.getElementById("respawn")!.addEventListener("click", () => {
 });
 function key(event: KeyboardEvent, down: boolean) {
     if ((down && !running) || !handleGameKey(actions, event, down)) return;
+    syncInput();
+}
+function syncInput() {
     input = platformerInput(actions);
-    if (down && actions.pressed("interact")) {
+    if (running && actions.pressed("interact")) {
         const result = interactGameplay2D(doc,world,controlled); world = result.world;
         result.sounds.forEach(sound => { void audio.play(sound); });
     }
@@ -116,12 +125,16 @@ for (const id of ["checkpoint","save-progress","load-progress"]) document.getEle
         }
     } catch (error) { if (token === generation) note.textContent = `Progress error: ${String(error)}`; }
 });
-window.addEventListener("pagehide", () => audio.dispose());
+window.addEventListener("pagehide", event => {
+    releaseHeldInput();
+    if (!event.persisted) { settings?.dispose(); detachDevices(); audio.dispose(); }
+});
 function frame(now: number) {
     try {
+        devices.update(running && world.outcome === "running");
         const spend = stepsFor(accumulator, running ? (now - last) / 1000 : 0); last = now; accumulator = spend.accumulator;
         for (let i = 0; i < spend.steps && running && world.outcome === "running"; i++) {
-            const result = stepGameplay(doc, world, { controlled, input, bounds }); world = result.world;
+            const result = stepGameplay(doc, world, { controlled, input: stepPlatformerInput(actions, input), bounds }); world = result.world;
             for (const sound of result.sounds) void audio.play(sound);
             if (world.transitionTo) { load(game.levels[level].links[world.transitionTo], "transition"); break; }
         }
@@ -131,7 +144,7 @@ function frame(now: number) {
         const body = controlled ? world.bodies.get(controlled) : undefined, node = controlled ? doc.nodes.get(controlled) : undefined;
         if (body && node) viewport = followCamera(viewport, { width: canvas.width, height: canvas.height },
             { x: body.x, y: body.y, width: node.geometry.width, height: node.geometry.height }, bounds, spend.steps);
-        const visual = applyAnimations(applyFacing(applyTileAnimations(applyWorld(applyCells(applySpawns(doc, world), world), world), world.time), world), world.animations ?? new Map());
+        const visual = gameplayFrame2D(doc, world, viewport);
         const model = buildRenderModel({ width: canvas.width, height: canvas.height }, visual,
             { computed: computeGeometry(visual), selectedNodeIds: [], hoveredNodeId: null, viewport });
         emitCanvas(canvas.getContext("2d")!, { ...model, grid: { ...model.grid, lines: [] }, overlay: [] });

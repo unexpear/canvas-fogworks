@@ -36,6 +36,12 @@ export function bodyWorldMatrix3D(bodies:ReadonlyMap<string,Body3D>,body:Body3D)
     }
     return result;
 }
+/** The live origin of an actor, including moving, rotated and scaled ancestors. */
+export function bodyWorldPosition3D(bodies: ReadonlyMap<string, Body3D>, body: Body3D): Vec3 {
+    if (!body.parentBodyId) return { ...body.transform.position };
+    const m = bodyWorldMatrix3D(bodies, body);
+    return { x: m[12], y: m[13], z: m[14] };
+}
 function parentMatrix(bodies:ReadonlyMap<string,Body3D>,body:Body3D):number[]{
     if(!body.parentBodyId)return identity;
     const parent=bodies.get(body.parentBodyId);if(!parent)throw new Error("Missing runtime collision ancestor.");
@@ -81,4 +87,11 @@ function worldShape(bodies:ReadonlyMap<string,Body3D>,body:Body3D):CollisionShap
  * contacts; callers must convert corrections and velocities through the moving body's parent. */
 export function bodyContact3D(bodies:ReadonlyMap<string,Body3D>,a:Body3D,b:Body3D){
     return a.solidParts||b.solidParts?contact3D(worldShape(bodies,a),worldShape(bodies,b)):contact3D(a,b);
+}
+
+/** Gameplay areas test overlap in world space without applying any physical correction. */
+export function bodiesOverlap3D(bodies: ReadonlyMap<string, Body3D>, a: Body3D, b: Body3D): boolean {
+    if ((!a.collider && !a.solidParts?.length) || (!b.collider && !b.solidParts?.length)) return false;
+    if (a.parentBodyId || b.parentBodyId) return !!contact3D(worldShape(bodies, a), worldShape(bodies, b));
+    return !!bodyContact3D(bodies, a, b);
 }

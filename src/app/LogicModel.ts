@@ -28,6 +28,15 @@ export function logicPorts(node: BehaviorNode): { key: LogicPort; label: string;
     return [{ key: "next", label: "Next", target: node.next }];
 }
 
+/** Contact and interaction events involve two distinct actors during Play. */
+export function playerEventIssue(node: BehaviorNode): string | undefined {
+    if (node.kind !== "event") return;
+    if (node.event === "interact") return "The player cannot interact with itself. Choose a nearby object such as a lever for On interact.";
+    if (node.other === "player" && ["enter", "leave", "contact", "separate"].includes(node.event)) {
+        return "The player cannot touch itself. Choose a different object or set Other to Any.";
+    }
+}
+
 const events: Record<BehaviorEventKind, [string, string]> = {
     start: ["On start", "When the level starts."],
     interact: ["On interact", "When the player interacts nearby."],
@@ -190,20 +199,46 @@ export function connectLogic(graph: BehaviorGraph, sourceId: string, port: Logic
 }
 
 export function removeLogicNode(graph: BehaviorGraph, id: string): BehaviorGraph {
-    if (!graph.nodes.some(node => node.id === id)) return graph;
-    const nodes = graph.nodes.filter(node => node.id !== id).map(node => {
+    return removeLogicNodes(graph, new Set([id]));
+}
+
+export function removeLogicNodes(graph: BehaviorGraph, ids: ReadonlySet<string>): BehaviorGraph {
+    if (!graph.nodes.some(node => ids.has(node.id))) return graph;
+    const nodes = graph.nodes.filter(node => !ids.has(node.id)).map(node => {
         for (const port of logicPorts(node)) {
-            if (port.target === id) node = { ...node, [port.key]: null };
+            if (port.target && ids.has(port.target)) node = { ...node, [port.key]: null };
         }
         return node;
     });
     return { ...graph, nodes };
 }
 
-export function addLogicNode(graph: BehaviorGraph, item: LogicItem, from?: { id: string; port: LogicPort }): { graph: BehaviorGraph; id: string } {
+function newId(kind: BehaviorNode["kind"], used: Set<string>): string {
     let index = 1;
-    while (graph.nodes.some(n => n.id === item.kind + index)) index++;
-    const id = item.kind + index;
+    while (used.has(kind + index)) index++;
+    const id = kind + index;
+    used.add(id);
+    return id;
+}
+
+/** Only execution pins can reference copied nodes. Keep asset, function and variable IDs intact. */
+export function pasteLogicNodes(graph: BehaviorGraph, source: readonly BehaviorNode[]) {
+    const used = new Set(graph.nodes.map(n => n.id));
+    const ids = new Map(source.map(node => [node.id, newId(node.kind, used)]));
+    const detached = JSON.parse(JSON.stringify(source)) as BehaviorNode[];
+    const copies = detached.map(node => {
+        let copy = { ...node, id: ids.get(node.id)! };
+        for (const { key, target } of logicPorts(node)) {
+            copy = { ...copy, [key]: target ? ids.get(target) ?? null : null };
+        }
+        return copy;
+    });
+    const next = { ...graph, nodes: [...graph.nodes, ...copies] };
+    return { graph: { ...next, version: logicVersion(next) }, ids };
+}
+
+export function addLogicNode(graph: BehaviorGraph, item: LogicItem, from?: { id: string; port: LogicPort }): { graph: BehaviorGraph; id: string } {
+    const id = newId(item.kind, new Set(graph.nodes.map(n => n.id)));
     let node = item.create(id);
     let candidate = graph;
     if (from && node.kind !== "event") {

@@ -277,7 +277,15 @@ async function reconcileDurableReplacement(target, io = fs.promises) {
  * failure cleanup can be tested; production uses `fs.promises`. The returned `directorySynced`
  * flag is true only after the parent directory flush that follows the rename succeeded.
  */
-async function atomicWrite(target, data, io = fs.promises) {
+async function atomicWrite(target, data, io = fs.promises, expectedRevision = undefined) {
+    // undefined is an unguarded write. null means the approved destination did not exist.
+    function checkRevision(file) {
+        if (expectedRevision !== undefined && (file?.sha256 ?? null) !== expectedRevision) {
+            const conflict = new Error("The file changed on disk while saving. Reopen it or save a copy.");
+            conflict.code = "PROJECT_CHANGED";
+            throw conflict;
+        }
+    }
     if (!target || typeof target !== "string") throw new Error("Invalid write target.");
     const dir = path.dirname(target);
     const base = path.basename(target);
@@ -308,6 +316,7 @@ async function atomicWrite(target, data, io = fs.promises) {
         const tempNameDurable = await syncDirectory(dir, io);
         if (tempNameDurable) {
             const previous = await fileDigest(target, io);
+            checkRevision(previous);
             const hashed = await fileDigest(temp, io);
             if (!hashed) throw new Error(`Temporary file for ${base} disappeared before its commit marker.`);
             const record = Buffer.from(JSON.stringify({
@@ -324,6 +333,12 @@ async function atomicWrite(target, data, io = fs.promises) {
             handle = null;
             markerDurable = await syncDirectory(dir, io);
             if (!markerDurable) await unlinkQuiet(marker, io);
+        }
+        if (expectedRevision !== undefined) {
+            // Recheck after staging and syncing, including on systems without directory fsync.
+            // An aborted replacement must never leave a replayable commit marker.
+            try { checkRevision(await fileDigest(target, io)); }
+            catch (error) { markerDurable = false; throw error; }
         }
         await io.rename(temp, target);
         renamed = true;

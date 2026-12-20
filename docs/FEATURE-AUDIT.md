@@ -6,6 +6,9 @@ This includes composed 2D animation in 3D scenes and bounded native glTF TRS ani
 and two-clip pose blending. GPU skinning covers skins of at most 16 joints, with CPU skinning as the fallback and reference. Morph weights, automatic crossfades and component-instance playback are included. Blend trees, animation events and root motion remain open.
 See [Animation workflow](ANIMATION.md).
 
+For playable tilemaps, the exported 2D HTML includes [keyboard, gamepad and touch controls](GAMEPLAY-FOUNDATIONS.md#named-input-actions).
+These are player preferences. Exporting a map as TMX leaves them out.
+
 <!-- describes: src/editor/tools, src/core/paint, src/core/import, src/core/export -->
 <!-- Reviewed 2026-12-19. The pixel codec now encodes in bounded blocks. Existing tools and version 1 raster interchange stay compatible. -->
 <!-- re-read 2026-10-04: 2D game HTML stamps the entry document's saveMigrations list. Pixelorama and Tiled comparison rows are unchanged. -->

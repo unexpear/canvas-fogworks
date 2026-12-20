@@ -11,7 +11,8 @@ import { world3DFrom, stepWorld3D } from "../core/runtime/World3D";
 import { interactGameplay2D, stepGameplay } from "../core/runtime/GameplaySession";
 import { interact3D } from "../core/runtime/Gameplay3D";
 import {
-    addLogicNode, connectLogic, removeLogicNode, logicCatalog, logicPorts, logicPresets, logicTitle, logicSummary, logicVersion
+    addLogicNode, connectLogic, removeLogicNode, removeLogicNodes, pasteLogicNodes,
+    logicCatalog, logicPorts, logicPresets, logicTitle, logicSummary, logicVersion
 } from "./LogicModel";
 
 const variables: GameplayVariable[] = [{ id: "coins", type: "number", scope: "game", initial: 7 }];
@@ -102,6 +103,38 @@ test("removal clears all incoming repeat, branch and comparison wires and leaves
         expect(behaviorLinks(graph.nodes.find(n => n.kind === kind)!)).toEqual(["win", "win"]);
     }
     expect(cleaned.nodes.find(n => n.id === "check")).toMatchObject({ onTrue: null, onFalse: "checkpoint" });
+});
+
+test("paste maps forward and shared outputs, clears external targets even on ID collisions and preserves typed values", () => {
+    const source: BehaviorGraph = { version: 5, enabled: true, nodes: [
+        { id:"loop",kind:"repeat",count:2,body:"check",next:"delay1" },
+        { id:"check",kind:"branch",condition:{kind:"counter",key:"delay1",atLeast:3},onTrue:"delay1",onFalse:"outside" },
+        { id:"delay1",kind:"delay",seconds:2,next:"call" },
+        item("call").create("call"),
+        item("assign").create("coins")
+    ] };
+    const target: BehaviorGraph = { version: 2, enabled: false, nodes: [
+        {id:"delay1",kind:"delay",seconds:1,next:"outside"},
+        {id:"outside",kind:"delay",seconds:1,next:null}
+    ] };
+    const {graph, ids} = pasteLogicNodes(target, source.nodes);
+    expect(behaviorGraphError(graph)).toBeNull();
+    expect(behaviorDataBindingsError(graph,variables,[],functions)).toBeNull();
+    expect(behaviorDataBindingsError(graph,[],[],functions)).toBeTruthy();
+    expect(graph).toMatchObject({enabled:false,version:5});
+    expect(graph.nodes.slice(0,2)).toEqual(target.nodes);
+    expect(ids.get("delay1")).toBe("delay2");
+    expect(graph.nodes[2]).toMatchObject({id:"repeat1",body:"branch1",next:"delay2"});
+    expect(graph.nodes[3]).toMatchObject({onTrue:"delay2",onFalse:null,condition:{key:"delay1"}});
+    expect(graph.nodes[4]).toMatchObject({next:"call1"});
+    expect(graph.nodes[5]).toMatchObject({functionId:"first"});
+    expect(graph.nodes[6]).toMatchObject({variable:"coins"});
+    if (graph.nodes[3].kind==="branch" && source.nodes[1].kind==="branch")
+        expect(graph.nodes[3].condition).not.toBe(source.nodes[1].condition);
+    const cleaned = removeLogicNodes(graph,new Set(["delay2","branch1"]));
+    expect(cleaned.nodes[2]).toMatchObject({body:null,next:null});
+    expect(behaviorGraphError(cleaned)).toBeNull();
+    expect(source.nodes[1]).toMatchObject({onTrue:"delay1",onFalse:"outside"});
 });
 
 function scene(id: string) {

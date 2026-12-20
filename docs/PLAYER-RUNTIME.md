@@ -29,6 +29,18 @@ the complete loader dependency graph and refuses app, editor, Electron, Action a
 or unresolved external imports. It also checks that the graph actually includes the shared loader
 and document deserializer so the assertion cannot pass on an empty build.
 
+## Play and frame preparation
+
+Each run has one simulation. In the 3D workspace the 3D world supplies the HUD
+tallies, behavior debugger, sounds, level transitions and respawn state. Switching
+between 2D and 3D workspaces stops Play. Restart returns to the authored entry level.
+
+[GameplayFrame](../src/core/runtime/GameplayFrame.ts) prepares the scene for
+both editor Play and the offline players. The 2D projection applies spawns, body
+positions, facing, walk crops, tile changes and animation before parallax. Camera
+offsets affect the rendered layers only. The 3D projection places runtime objects
+before sampling animation tracks and motion fades.
+
 ## Shared audio
 
 Editor Play and the two standalone players use [RuntimeAudio](../src/runtime/RuntimeAudio.ts).
@@ -128,8 +140,9 @@ Non-finite timestamps/input are rejected; movement axes must be within -1..1 and
 within 0..1000. The existing solver caps long gaps to five fixed steps. Invalid viewport sizes
 are refused outside integer 1..16384; this bound is not a GPU hardware-support guarantee.
 
-The host owns requestAnimationFrame scheduling, keyboard/gamepad mapping, pressed-key clearing,
-blur/visibility handling and actual rendering. It must pause on focus/visibility loss and resume
+The host owns requestAnimationFrame scheduling, [keyboard, gamepad and touch input](GAMEPLAY-FOUNDATIONS.md#named-input-actions),
+blur/visibility handling and rendering. It passes movement axes and speed to the session.
+Device bindings and held input stay in the host. It must pause on focus/visibility loss and resume
 deliberately. This avoids treating background time as gameplay; see
 [browser animation-frame timing](https://developer.mozilla.org/en-US/docs/Web/API/Window/requestAnimationFrame).
 The class creates no event listeners, global timers or GPU context, and stores no pressed-key state.

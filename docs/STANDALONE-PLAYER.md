@@ -2,6 +2,7 @@
 
 <!-- describes: src/electron/GamePackageExport.ts, src/player3d, src/runtime/PackageProfile.ts, src/app/ElectronAPI.ts, scripts/package-game.js, scripts/playerExeEvidence.js, scripts/check-player-exe-evidence.js, scripts/packageSignature.js, scripts/check-package-signature.js, scripts/check-world-partition.js, scripts/smoke-player.js, scripts/smoke-player-blockout.js, scripts/smoke-player-acceptance.js, scripts/smoke-player-startup.js, package.json -->
 <!-- Reviewed 2026-12-19. Version tags now package the editor. Standalone game packaging and its Windows acceptance requirements are unchanged. -->
+<!-- re-read 2026-10-20: the 3D player draws schema 91 fog, particle emitters and light strings through the same buildFrame3D and emitWebGL3D path as the editor. Package version 1 and the EXE evidence gate are unchanged. F1 stays open. -->
 <!-- re-read 2026-10-04: the editor can author save migrations on the document. Provenance stamps null publisher, signature and certificate. check:package-signature fail-closes when any of those are missing. --world-partition attaches a caller-supplied cell table after --stream. The packaged player does not page those cells from the camera. Package version 1 and the EXE evidence gate are unchanged. F1 stays open. -->
 <!-- re-read 2026-10-02: package.json records test:progress-crash. The desktop slot may read package-declared predecessor hashes.
      --stream writes buffer/image/HDR chunks beside the player. Models, fonts, embedded cues and
@@ -28,7 +29,7 @@ No editor, local server or source asset folder is needed to play that artifact.
 
 The entry uses the current editor document, including unsaved edits. Linked levels use their
 saved files. Cyclic return links resolve to the current entry, not an older disk snapshot.
-The existing 2D HTML, SVG, PNG and Tiled exports are separate and unchanged.
+The 2D HTML player shares the Controls panel. SVG, PNG and Tiled exports are separate.
 
 Only declared 3D asset records, glTF/GLB buffer/image dependencies, HDR environments, ordinary
 scene images and reachable typed level links are collected. Unreferenced folders are not scanned.
@@ -93,15 +94,26 @@ service or publisher identity was added. Only original repository fixtures were 
 
 ## Controls and lifecycle
 
-- WASD/arrows move on X/Z; Q/E move down/up. Shift increases speed from 4 to 7.
-  Controls opens the named-input panel; changed keys are stored for this origin and cleared on
-  focus loss. These are the current bounded runtime controls, not a full character controller or jump system.
+Open **Controls** to change the [input settings](GAMEPLAY-FOUNDATIONS.md#named-input-actions).
+The three input methods control the same player. Defaults are shown below.
+
+| Action | Keyboard | Standard gamepad | Touch |
+|---|---|---|---|
+| Move on X/Z | WASD or arrows | Left stick or D-pad | Drag the stick |
+| Move up / down | E / Q | Right / left bumper | Up / Down |
+| Run (speed 7 instead of 4) | Shift | Right trigger | Run |
+| Interact with the nearest eligible target | F | West (X) | Interact |
+
+In **Gamepad**, press a button to check the live display and use the menus to remap buttons.
+In **Touch**, choose **Always show** to try the overlay with a pointer on a desktop.
+Preferences stay local to the browser storage available to the player.
+
 - Restart reloads the entry. Stop releases the session/GPU resources; Start creates a fresh run.
-- F interacts with the nearest eligible target. Set checkpoint/Respawn preserve current-level
-  runtime mutations; Save progress/Load progress use a versioned, package-bound slot. Restore
+- Set checkpoint and Respawn preserve runtime changes on the current level.
+  Save progress and Load progress use a versioned, package-bound slot. Restore
   leaves the 3D player paused for Resume. See [save limits](GAMEPLAY-FOUNDATIONS.md).
-- Blur or visibility loss clears held keys and pauses. Resume is deliberate; refocusing alone
-  does not resume simulation. Hidden-page startup also begins paused.
+- Blur or visibility loss clears held input and pauses. Choose **Resume**, release the
+  buttons and center the stick before moving again. Hidden-page startup also begins paused.
 - Typed level transitions load automatically. A load failure preserves the prior world and frame,
   pauses, and offers an explicit Retry level. It never retries on every animation frame.
 - Rendering failure is visible and paused; Restart is the recovery action. Page exit removes
@@ -169,7 +181,7 @@ projected as glyphs. Embedded sound rules use the shared Web Audio player. A cue
 the context is running is held until the next click or key. Stop and Restart discard the
 remaining cues in a batch even when a previous cue is still decoding. See the
 [shared playback limits](PLAYER-RUNTIME.md#shared-audio). Closing Controls cancels a
-pending key assignment. After focus loss, choose Resume and press movement keys again.
+pending key assignment.
 
 `npm run smoke:player-acceptance` packages an owned scene that uses a custom face and an embedded
 sound cue, deletes the source project and font directory, and launches the HTML under an isolated

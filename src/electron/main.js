@@ -12,13 +12,14 @@ const path = require("path");
 // it is an Electron entry point. See src/electron/confine.js and its junction test.
 const { resolveConfined } = require("./confine");
 const { atomicWrite } = require("./atomicWrite");
-const { copyProjectDependencies } = require("./projectDependencies");
+const { ProjectFiles } = require("./projectFiles");
+const projectFiles = new ProjectFiles();
 const {
     parseRecoverySnapshot, readDesktopRecovery, recoveryChoiceFromDialog, scriptedRecoveryChoice, RECOVERY_PROMPT
 } = require("../app/RecoveryRestore");
-const { embedProjectImages } = require("./projectImages");
-const { gameDocumentTargets, gameHtml } = require("../core/export/GameExport");
-const { saveMigrationsFromDocument } = require("../runtime/saveMigrationTable");
+const { gameHtml } = require("../core/export/GameExport");
+const { linkedLevelPath, readLinkedLevel } = require("./linkedLevel");
+const { collectGameLevels, publishGameHtml } = require("./GameHtmlExport");
 const { collectGamePackage, fontPayloadsFromJson, game3DHtml, gameProvenance } = require("./GamePackageExport");
 const fs = require("fs");
 const zlib = require("zlib");
@@ -105,7 +106,7 @@ function createWindow() {
             setTimeout(async () => {
                 try {
                     const filePath = path.resolve(CRASH_PROJECT);
-                    const content = await embedProjectImages(filePath, await fs.promises.readFile(filePath, "utf-8"));
+                    const content = await projectFiles.open(filePath);
                     approvedSavePaths.add(filePath);
                     mainWindow?.webContents.send("file-opened", { filePath, content });
                 } catch (err) {
@@ -127,7 +128,7 @@ function createWindow() {
             setTimeout(async () => {
                 try {
                     const filePath = path.resolve(PROJECT_OPEN_SMOKE);
-                    const content = await embedProjectImages(filePath, await fs.promises.readFile(filePath, "utf-8"));
+                    const content = await projectFiles.open(filePath);
                     approvedSavePaths.add(filePath);
                     mainWindow?.webContents.send("file-opened", { filePath, content });
                 } catch (err) {
@@ -142,7 +143,7 @@ function createWindow() {
             setTimeout(async () => {
                 try {
                     const filePath = path.resolve(HISTORICAL_MIGRATION_SMOKE);
-                    const content = await fs.promises.readFile(filePath, "utf-8");
+                    const content = await projectFiles.open(filePath);
                     approvedSavePaths.add(filePath);
                     mainWindow?.webContents.send("file-opened", { filePath, content });
                 } catch (err) {
@@ -298,10 +299,11 @@ function createWindow() {
     Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate));
 }
 
-// This acknowledgement has no authority during an ordinary run. In smoke mode it validates the
-// sender and exact path, proving the file crossed contextBridge and passed the real deserializer.
+// A rejected or cancelled Open must leave the editor's prior disk revision intact.
+// Only a matching pending read can be acknowledged. This grants no new path permission.
 ipcMain.on("project-open-result", (event, result) => {
     if (!mainWindow || event.sender !== mainWindow.webContents) return;
+    projectFiles.acknowledge(result?.filePath, result?.ok === true);
     if (HISTORICAL_MIGRATION_SMOKE) {
         const expected = path.resolve(HISTORICAL_MIGRATION_SMOKE);
         if (!result || result.filePath !== expected || result.ok !== true) {
@@ -488,7 +490,7 @@ async function openFileDialog() {
         if (!mainWindow) return;
         if (!result.canceled && result.filePaths.length > 0) {
             const filePath = result.filePaths[0];
-            const content = await embedProjectImages(filePath, await fs.promises.readFile(filePath, "utf-8"));
+            const content = await projectFiles.open(filePath);
             // The user chose this path, so Save (Ctrl+S) may write back to it
             // without forcing them through Save As.
             approvedSavePaths.add(filePath);
@@ -509,6 +511,7 @@ async function saveFileDialog() {
         });
         if (!mainWindow) return;
         if (!result.canceled && result.filePath) {
+            await projectFiles.chooseDestination(result.filePath);
             approvedSavePaths.add(result.filePath);
             mainWindow.webContents.send("request-save", result.filePath);
         }
@@ -890,6 +893,14 @@ ipcMain.handle("request-save-as", async () => {
     return true;
 });
 
+ipcMain.handle("reload-project", async (event, filePath) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents || !approvedSavePaths.has(filePath)) {
+        throw new Error("Unapproved project reload.");
+    }
+    const content = await projectFiles.open(filePath);
+    mainWindow?.webContents.send("file-opened", { filePath, content });
+});
+
 ipcMain.handle("save-file", async (event, filePath, content, sourceProjectPath) => {
     if (!filePath || typeof filePath !== "string") {
         throw new Error("Invalid file path.");
@@ -902,13 +913,29 @@ ipcMain.handle("save-file", async (event, filePath, content, sourceProjectPath) 
     if (!approvedSavePaths.has(filePath)) {
         throw new Error("Refusing to write to an unapproved path. Use Save As.");
     }
-    if (sourceProjectPath) {
-        if (!approvedSavePaths.has(sourceProjectPath)) throw new Error("Unapproved source project.");
-        await copyProjectDependencies(sourceProjectPath, filePath, content);
-    } else if ((JSON.parse(content)?.document?.assets3d ?? []).length) {
-        throw new Error("Reopen the original project before relocating its referenced 3D assets.");
-    }
-    await atomicWrite(filePath, content);
+    if (sourceProjectPath && !approvedSavePaths.has(sourceProjectPath)) throw new Error("Unapproved source project.");
+    const outcome = await projectFiles.save(filePath, content, sourceProjectPath, (file, missing) => {
+        const choices = missing ? ["cancel", "copy", "replace"] : ["cancel", "copy", "reload", "replace"];
+        const labels = { cancel: "Keep Editing", copy: "Save a Copy…", reload: "Reload from Disk…",
+            replace: missing ? "Recreate File" : "Replace on Disk" };
+        const answer = mainWindow && dialog.showMessageBoxSync?.(mainWindow, {
+            type: "warning", title: "Project changed on disk",
+            message: missing ? "This project was moved or deleted." : "The project changed outside Canvas Fogworks.",
+            detail: `${file}\nYour edits are still open. Save a copy to keep both versions.`,
+            buttons: choices.map(choice => labels[choice]), defaultId: 0, cancelId: 0, noLink: true
+        });
+        return choices[answer] ?? "cancel";
+    }, (file, version) => {
+        if (HISTORICAL_MIGRATION_SMOKE || PROJECT_OPEN_SMOKE) return "upgrade";
+        const answer = mainWindow && dialog.showMessageBoxSync?.(mainWindow, {
+            type: "warning", title: "Upgrade project format?",
+            message: `Older editors cannot open this project after saving it in format ${version}.`,
+            detail: `${file}\nSave a copy to keep the original path unchanged, or upgrade with a .pre-v${version}.bak backup beside the project.`,
+            buttons: ["Cancel", "Save a Copy…", "Back Up and Upgrade"], defaultId: 1, cancelId: 0, noLink: true
+        });
+        return ["cancel", "copy", "upgrade"][answer] ?? "cancel";
+    });
+    if (outcome !== true) return outcome;
     if (HISTORICAL_MIGRATION_SMOKE && path.resolve(filePath) === path.resolve(HISTORICAL_MIGRATION_SMOKE)) {
         try {
             const migrated = assertMigratedHistoricalProject(content, HISTORICAL_MIGRATION_SCHEMA);
@@ -966,48 +993,21 @@ ipcMain.handle("export-game", async (_event, folder, content, sourceProjectPath)
     if (!approvedExportFolders.has(folder)) throw new Error("Choose an export folder first.");
     const destination = resolveInsideFolder(folder, "game.html");
     if (sourceProjectPath && !approvedSavePaths.has(sourceProjectPath)) throw new Error("Unapproved game project path.");
-    const root = sourceProjectPath ? path.dirname(sourceProjectPath) : null;
-    const levels = Object.create(null), seen = new Map();
-    let total = 0;
-    async function visit(file, text) {
-        if (seen.has(file)) return seen.get(file);
-        total += text.length;
-        if (seen.size >= 32 || total > 64 * 1024 * 1024) throw new Error("Game export exceeds 32 levels or 64MB.");
-        const targets = gameDocumentTargets(text), id = `level${seen.size}`;
-        seen.set(file, id); levels[id] = { content: text, links: Object.create(null) };
-        for (const target of targets) {
-            if (!root) throw new Error("Save the project before exporting linked levels.");
-            const next = resolveConfined(root, path.dirname(file), target, "a linked game level");
-            if (!/\.(vde|json)$/i.test(next)) throw new Error("Linked levels must be .vde or .json projects.");
-            if ((await fs.promises.stat(next)).size > 32 * 1024 * 1024) throw new Error("Linked level exceeds 32MB.");
-            levels[id].links[target] = await visit(next, await fs.promises.readFile(next, "utf8"));
-        }
-        return id;
-    }
-    const entry = await visit(sourceProjectPath ? fs.realpathSync.native(sourceProjectPath) : "entry", content);
+    const game = await collectGameLevels(sourceProjectPath, content);
     const bundle = await fs.promises.readFile(path.join(__dirname, "..", "app", "player.js"));
-    const migrations = saveMigrationsFromDocument(content);
-    const game = { entry, levels };
-    if (migrations.length) game.saveMigrations = migrations;
-    await atomicWrite(destination, gameHtml(game, bundle.toString("base64")));
-    return destination;
+    return publishGameHtml(destination, gameHtml(game, bundle.toString("base64")));
 });
 
 ipcMain.handle("export-game-3d", async (event, folder, content, sourceProjectPath, fonts) => {
     if (event.sender !== mainWindow?.webContents) throw new Error("Unapproved game export sender.");
     if (!approvedExportFolders.has(folder)) throw new Error("Choose an export folder first.");
     if (!sourceProjectPath || !approvedSavePaths.has(sourceProjectPath)) throw new Error("Save the project before exporting a 3D game.");
-    const migrations = saveMigrationsFromDocument(content);
     const sources = { fontPayloads: fontPayloadsFromJson(fonts) };
-    if (migrations.length) sources.saveMigrations = migrations;
     const serialized = await collectGamePackage(sourceProjectPath, content, sources);
     const bundle = await fs.promises.readFile(path.join(__dirname, "..", "app", "player3d.js"));
     const provenance = gameProvenance(serialized, { appVersion: pkg.version, sourceRevision: null });
     const destination = resolveInsideFolder(folder, "game-3d.html");
-    if (fs.existsSync(destination)) throw new Error("game-3d.html already exists. Choose an empty export folder to preserve it.");
-    // Exclusive creation also refuses a conflicting file created after the existence check.
-    await fs.promises.writeFile(destination, game3DHtml(serialized, bundle, provenance), { flag: "wx" });
-    return destination;
+    return publishGameHtml(destination, game3DHtml(serialized, bundle, provenance));
 });
 
 ipcMain.on("confirm-discard", event => {
@@ -1033,20 +1033,30 @@ function askRestoreRecovery() {
         buttons: ["Cancel", "Restore"], defaultId: 0, cancelId: 0, noLink: true
     }));
 }
-ipcMain.handle("read-recovery", () => readDesktopRecovery({
-    readRecovery: async () => {
-        try { return await fs.promises.readFile(recoveryPath(), "utf8"); }
-        catch (error) { if (error.code === "ENOENT") return null; throw error; }
-    },
-    // Compare the save the editor would open, including embedded images, not the raw file spelling.
-    readExplicit: async filePath => {
-        try { return await embedProjectImages(filePath, await fs.promises.readFile(filePath, "utf8")); }
-        catch (error) { if (error.code === "ENOENT") return null; throw error; }
-    },
-    clearRecovery: () => atomicWrite(recoveryPath(), "null"),
-    confirm: askRestoreRecovery,
-    approve: filePath => { approvedSavePaths.add(filePath); }
-}));
+ipcMain.handle("read-recovery", () => {
+    let revision = null;
+    return readDesktopRecovery({
+        readRecovery: async () => {
+            try { return await fs.promises.readFile(recoveryPath(), "utf8"); }
+            catch (error) { if (error.code === "ENOENT") return null; throw error; }
+        },
+        // Compare the save the editor would open, including embedded images, not the raw file spelling.
+        readExplicit: async filePath => {
+            try {
+                const saved = await projectFiles.read(filePath);
+                revision = saved.revision;
+                return saved.content;
+            }
+            catch (error) { if (error.code === "ENOENT") return null; throw error; }
+        },
+        clearRecovery: () => atomicWrite(recoveryPath(), "null"),
+        confirm: askRestoreRecovery,
+        approve: filePath => {
+            approvedSavePaths.add(filePath);
+            projectFiles.revisions.set(filePath, revision);
+        }
+    });
+});
 ipcMain.handle("write-recovery", async (_event, snapshot) => {
     if (snapshot !== null) parseRecoverySnapshot(JSON.stringify(snapshot));
     if (snapshot?.filePath && !approvedSavePaths.has(snapshot.filePath)) throw new Error("Unapproved recovery project.");
@@ -1185,15 +1195,8 @@ ipcMain.handle("read-level-file", async (event, currentFilePath, target) => {
     if (typeof currentFilePath !== "string" || !approvedSavePaths.has(currentFilePath)) {
         throw new Error("The current project path was not approved by the user.");
     }
-    if (typeof target !== "string" || target.trim() === "" || path.isAbsolute(target)) {
-        throw new Error("A level transition must name a relative project path.");
-    }
-    const folder = path.dirname(path.resolve(currentFilePath));
-    const filePath = resolveConfined(folder, folder, target, "a level project");
-    if (!/\.(vde|json)$/i.test(filePath)) throw new Error("A level transition must target a .vde or .json project.");
-    const stat = await fs.promises.stat(filePath);
-    if (stat.size > 20_000_000) throw new Error("The level project is larger than 20 MB.");
-    const content = await embedProjectImages(filePath, await fs.promises.readFile(filePath, "utf-8"));
+    const filePath = linkedLevelPath(currentFilePath, target);
+    const content = await readLinkedLevel(filePath);
     approvedSavePaths.add(filePath);
     return { filePath, content };
 });
