@@ -1,0 +1,252 @@
+/**
+ * @module SceneTransfer
+ * @description Moves one self-contained hierarchy between a project's prefab library and a normal .vde file.
+ */
+import { Action } from "../core/actions/Action";
+import { snapshotPrefabNodes } from "../core/actions/PrefabAction";
+import { applyMutationsToDocument } from "../core/actions/applyMutations";
+import { ActionPayload, documentDeltaKey, MutationResult, NodeDelta } from "../core/actions/types";
+import { captureActorBehaviors } from "../core/document/ActorBehaviors";
+import { FunctionSource } from "../core/document/BehaviorFunctions";
+import { createEmptyDocument, DeepReadonly, ProjectDocument, ReadonlyDocument } from "../core/document/Document";
+import { validateDocumentIntegrity } from "../core/document/Integrity";
+import { StateDefinition } from "../core/document/Node";
+import { PREFAB_NAME_LIMIT, ProjectPrefab } from "../core/document/Prefabs";
+import { assertProjectSize } from "../core/document/projectSize";
+import { deserializeDocument, serializeDocument } from "../core/document/Serializer";
+import { isTokenRef } from "../core/document/Variables";
+import { gameAssetOwners } from "../core/export/GameAssets3D";
+import { generateUUID } from "../core/ids/UUID";
+
+function embeddedImage(src?: string | null): void {
+    if (src && !/^data:image\//i.test(src)) {
+        throw new Error("Scene transfer needs embedded 2D images. Open the source project in the desktop editor and save it with images embedded.");
+    }
+}
+
+/** Check image and slot bindings at every authored state, then follow both modes of token aliases. */
+function stateDependencies(doc: ReadonlyDocument, reference: (id: string) => void): ReadonlyDocument["variables"] {
+    const pending = new Set<string>();
+    const visit = (value: unknown) => {
+        if (isTokenRef(value)) pending.add(value.slice(1));
+        else if (value && typeof value === "object") Object.values(value).forEach(visit);
+    };
+    const state = (value: DeepReadonly<StateDefinition>) => {
+        visit(value.style);
+        embeddedImage(value.src);
+        Object.values(value.slotContent ?? {}).forEach(reference);
+    };
+    for (const node of doc.nodes.values()) {
+        state(node);
+        Object.values(node.states ?? {}).forEach(state);
+        Object.values(node.overrides ?? {}).forEach(state);
+        node.track?.forEach(frame => state(frame.values));
+        for (const channel of Object.values(node.channels ?? {})) channel.forEach(frame => state(frame.values));
+    }
+    // Set iteration visits aliases added during traversal and naturally terminates cycles.
+    for (const key of pending) {
+        if (!Object.prototype.hasOwnProperty.call(doc.variables, key)) throw new Error(`Missing design token "$${key}".`);
+        visit(doc.variables[key]);
+    }
+    return Object.fromEntries([...pending].map(key => [key, doc.variables[key]]));
+}
+
+/** Build a fresh document so unrelated project tables, level settings and instance links never travel. */
+function portableScene(doc: ReadonlyDocument, name: string): ReadonlyDocument {
+    if (doc.rootNodeUuids.length !== 1) throw new Error("Choose a .vde scene with exactly one root. Group the scene under one parent first.");
+    const rootId = doc.rootNodeUuids[0];
+    const actor = captureActorBehaviors(doc, rootId);
+    if (actor.nodeIds.length !== doc.nodes.size) throw new Error("All scene nodes must belong to its root.");
+    // Apply the same spawn binding rules as capturing a live hierarchy. In particular,
+    // a shared graph spawning a child must be local before it enters the destination.
+    const templates = snapshotPrefabNodes(doc, {
+        rootId, nodeIds: actor.nodeIds.map(nodeId => ({ nodeId, templateId: nodeId }))
+    });
+    const reference = (id: string | undefined) => {
+        if (id !== undefined && !doc.nodes.has(id)) throw new Error(`Scene references external node "${id}". Include it under the same root before transferring.`);
+    };
+    const behaviors = new Set<string>(), tilesets = new Set<string>(), clips = new Set<string>();
+    let animated = false;
+    for (const node of templates) {
+        reference(node.componentId);
+        reference(node.animation?.driver);
+        reference(node.entity?.respawnAt);
+        reference(node.entity?.warpsTo);
+        reference(node.userData?.["vde.warpsTo"]?.value.trim() || undefined);
+        for (const point of node.mesh?.points ?? []) point.bones?.forEach(bone => reference(bone.node));
+        for (const key of Object.keys(node.overrides ?? {})) key.split("::").forEach(reference);
+        for (const interaction of node.interactions ?? []) interaction.target?.split("::").forEach(reference);
+        if (node.entity?.transitionTo) throw new Error("A scene cannot include a transition to another level file. Remove the transition before transferring.");
+        for (const { action } of node.entity?.rules ?? []) if (action.kind === "spawn") reference(action.templateId);
+        if (node.entity?.behaviorAssetId) behaviors.add(node.entity.behaviorAssetId);
+        if (node.tilemap) tilesets.add(node.tilemap.tilesetId);
+        for (const state of node.animation?.states ?? []) clips.add(state.clip);
+        if (node.track?.length || node.animation || Object.keys(node.channels ?? {}).length) animated = true;
+    }
+    const variables = new Set<string>();
+    const source = (value: FunctionSource) => {
+        if (value.kind === "variable") variables.add(`${value.scope}/${value.id}`);
+    };
+    for (const graph of [...actor.graphs.values(), ...actor.functions]) {
+        for (const node of graph.nodes) {
+            if (node.kind === "action" && node.action.kind === "spawn") reference(node.action.templateId);
+            if (node.kind === "assign") variables.add(`${node.scope}/${node.variable}`);
+            if (node.kind === "assign" || node.kind === "local") source(node.value);
+            if (node.kind === "compare") { source(node.left); source(node.right); }
+            if (node.kind === "call") {
+                node.inputs.forEach(input => source(input.value));
+                node.outputs.forEach(output => source(output.target));
+            }
+            if (node.kind === "return") node.values.forEach(output => source(output.value));
+        }
+    }
+    const owners = gameAssetOwners(doc);
+    const assets3d = doc.assets3d?.filter(asset => owners.has(asset.id));
+    const models = new Set(assets3d?.filter(asset => asset.kind === "mesh").map(asset => asset.source));
+    for (const asset of assets3d ?? []) {
+        if (asset.kind === "material" && !models.has(asset.source.replace(/#material-\d+$/, ""))) {
+            throw new Error(`Material "${asset.id}" needs its source model in the scene's asset table.`);
+        }
+    }
+    const usedTilesets = doc.tilesets?.filter(set => tilesets.has(set.id));
+    if ((usedTilesets?.length ?? 0) !== tilesets.size) throw new Error("A scene tilemap needs a missing tileset.");
+    for (const set of usedTilesets ?? []) {
+        embeddedImage(set.src);
+        set.tiles.forEach(tile => embeddedImage(tile.src));
+    }
+    const usedClips = doc.clips?.filter(clip => clips.has(clip.name));
+    if ((usedClips?.length ?? 0) !== clips.size) throw new Error("A scene animation references a missing clip.");
+    const scene = createEmptyDocument();
+    scene.metadata.project_name = name;
+    const result: ReadonlyDocument = {
+        ...scene, nodes: new Map(templates.map(node => [node.id, node])), rootNodeUuids: [rootId],
+        variables: stateDependencies(doc, reference), activeTheme: doc.activeTheme,
+        ...(animated && doc.timeline && { timeline: doc.timeline }),
+        ...(usedClips?.length && { clips: usedClips }),
+        ...(usedTilesets?.length && { tilesets: usedTilesets }),
+        ...(assets3d?.length && { assets3d }),
+        ...(behaviors.size && { behaviorAssets: doc.behaviorAssets?.filter(asset => behaviors.has(asset.id)) }),
+        ...(variables.size && { gameplayVariables: doc.gameplayVariables?.filter(v => variables.has(`${v.scope}/${v.id}`)) }),
+        ...(actor.functions.length && { behaviorFunctions: actor.functions })
+    };
+    validateDocumentIntegrity(result);
+    return result;
+}
+
+export function exportPrefabScene(doc: ReadonlyDocument, prefabId: string): string {
+    const prefab = doc.prefabs?.find(item => item.id === prefabId);
+    if (!prefab) throw new Error("Select an existing prefab to export.");
+    const scene = portableScene({
+        ...doc, nodes: new Map(prefab.nodes.map(node => [node.id, node])),
+        rootNodeUuids: [prefab.rootId], prefabs: undefined
+    }, prefab.name);
+    const content = serializeDocument(scene);
+    assertProjectSize(content);
+    return content;
+}
+
+// Object property order can change in hand-edited files. Array order remains meaningful.
+function canonical(value: unknown): string {
+    return JSON.stringify(value, (_, item) => item && typeof item === "object" && !Array.isArray(item)
+        ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);
+}
+
+function merge<T>(label: string, existing: readonly T[] = [], incoming: readonly T[] = [], key: (item: T) => string): T[] | undefined {
+    const records = new Map(existing.map(item => [key(item), item]));
+    for (const item of incoming) {
+        const id = key(item);
+        if (!records.has(id)) records.set(id, item);
+        else if (canonical(records.get(id)) !== canonical(item)) {
+            throw new Error(`Conflicting ${label} "${id}". Rename it in the source scene or match the project definition before importing.`);
+        }
+    }
+    return records.size === existing.length ? undefined : [...records.values()];
+}
+
+function uniqueName(doc: ReadonlyDocument, name: string): string {
+    const names = new Set(doc.prefabs?.map(item => item.name));
+    const base = name.trim().slice(0, PREFAB_NAME_LIMIT) || "Imported scene";
+    let candidate = base;
+    for (let i = 2; names.has(candidate); i++) {
+        const suffix = ` (${i})`;
+        candidate = base.slice(0, PREFAB_NAME_LIMIT - suffix.length) + suffix;
+    }
+    return candidate;
+}
+
+/** Stages the full merge before dispatch. A conflict or a size limit leaves all tables and history intact. */
+export class ImportSceneAction extends Action {
+    readonly prefabId = generateUUID();
+    private readonly scene: ProjectDocument;
+    private prepared?: MutationResult;
+    error?: string;
+
+    constructor(doc: ReadonlyDocument, content: string) {
+        super(doc);
+        assertProjectSize(content);
+        const file = deserializeDocument(content);
+        const scene = portableScene(file, file.metadata.project_name || file.nodes.get(file.rootNodeUuids[0])?.name || "Imported scene");
+        this.scene = deserializeDocument(serializeDocument(scene));
+    }
+
+    get hasRelativeAssets(): boolean { return !!this.scene.assets3d?.length; }
+
+    private plan(): MutationResult {
+        const host = deserializeDocument(serializeDocument(this.document));
+        const scene = this.scene;
+        const deltas = new Map<string, NodeDelta>();
+        const set = (delta: NodeDelta) => deltas.set(documentDeltaKey(delta.kind), delta);
+        const byId = (item: { id: string }) => item.id;
+        const assets3d = merge("3D asset", host.assets3d, scene.assets3d, byId);
+        const tilesets = merge("tileset", host.tilesets, scene.tilesets, byId);
+        const behaviorAssets = merge("behavior asset", host.behaviorAssets, scene.behaviorAssets, byId);
+        const behaviorFunctions = merge("behavior function", host.behaviorFunctions, scene.behaviorFunctions, byId);
+        const gameplayVariables = merge("gameplay variable", host.gameplayVariables, scene.gameplayVariables, v => `${v.scope}/${v.id}`);
+        const clips = merge("animation clip", host.clips, scene.clips, clip => clip.name);
+        const tokens = merge("design token", Object.entries(host.variables), Object.entries(scene.variables), pair => pair[0]);
+        if (assets3d) set({ kind: "assets3d", assets3d });
+        if (tilesets) set({ kind: "tilesets", tilesets });
+        if (behaviorAssets) set({ kind: "behaviorAssets", behaviorAssets });
+        if (behaviorFunctions) set({ kind: "behaviorFunctions", behaviorFunctions });
+        if (gameplayVariables) set({ kind: "gameplayVariables", gameplayVariables });
+        if (clips) set({ kind: "clips", clips });
+        if (tokens) set({ kind: "variables", variables: Object.fromEntries(tokens), activeTheme: host.activeTheme });
+        if (scene.timeline) {
+            if (!host.timeline) set({ kind: "timeline", timeline: scene.timeline });
+            else if (scene.timeline.fps !== host.timeline.fps || scene.timeline.frames > host.timeline.frames) {
+                throw new Error("The project timeline must match the scene FPS and cover its frame range.");
+            }
+        }
+        const prefab: ProjectPrefab = {
+            id: this.prefabId, name: uniqueName(host, scene.metadata.project_name), rootId: scene.rootNodeUuids[0],
+            nodes: [...scene.nodes.values()], instances: []
+        };
+        set({ kind: "prefabs", prefabs: [...(host.prefabs ?? []), prefab] });
+        applyMutationsToDocument(host, deltas);
+        validateDocumentIntegrity(host);
+        assertProjectSize(serializeDocument(host));
+        return { success: true, propertyDeltas: deltas, updatedNodeIds: new Set() };
+    }
+
+    validate(): boolean {
+        this.prepared = undefined;
+        this.error = undefined;
+        try {
+            this.prepared = this.plan();
+            return true;
+        } catch (error) {
+            this.error = error instanceof Error ? error.message : "Could not import scene.";
+            return false;
+        }
+    }
+
+    execute(): MutationResult {
+        const result = this.prepared ?? this.plan();
+        this.prepared = undefined;
+        return result;
+    }
+
+    serialize(): ActionPayload {
+        return { actionId: "ImportSceneAction", payload: { prefabId: this.prefabId, name: this.scene.metadata.project_name }, timestamp: Date.now() };
+    }
+}

@@ -18,7 +18,7 @@ export function ActorPlacementPanel({nodeId,dispatcher,onPlaced}:{nodeId:string;
         setError(null);setPlaced(true);onPlaced();
     };
     return <fieldset><legend>Actor placement</legend>
-        <p>Copy this actor and its children independently. This is not a linked prefab. Offsets use the existing parent’s local units; changing dimensions does not convert content.</p>
+        <p>Copy this actor and its children independently. For linked copies, open Library → Scenes &amp; prefabs. Offsets use the existing parent’s local units; changing dimensions does not convert content.</p>
         <label>Placement dimensions<select aria-label="Actor placement dimensions" value={profile} onChange={e=>setProfile(e.target.value as "2d"|"3d")}>
             <option value="2d">2D</option><option value="3d">3D</option>
         </select></label>

@@ -133,7 +133,7 @@ Visual-library verification: 2,368 tests across 61 suites pass, including two ac
 functions independently in each runtime. Typecheck, headers, production build, exported-player
 save/reopen and the real UI-created function-library smoke pass. A desktop screenshot was reviewed;
 the smoke now waits for the final clean React render before capture. No project schema change was
-needed for the definition editor. Part 3 (reusable actor prefabs) is the next implementation work.
+needed for the definition editor. See part 3 for the reusable actor work.
 
 Number, boolean and string gameplay values use explicit declarations, defaults and validation.
 They are separate from document design tokens. Provide entity-local and shared game scopes,
@@ -151,7 +151,13 @@ Acceptance:
 
 ## 3. Reusable actor prefabs
 
-Status: in progress; hierarchy-copy, behavior-dependency capture and independent editor placement are implemented. Named prefab definitions and linked instances remain outstanding.
+Schema 92 delivers named templates, linked placements, three-way property updates,
+per-field revert, detach, undo and single-root scene exchange. See the
+[project library](PRODUCTION-WORK.md#project-library). The 2D and 3D game exporters keep
+the resulting actors and strip editor links. The Electron library smoke covers authoring,
+saving and reopening. Play tests confirm that local graph targets resolve within each copy.
+Runtime creation of whole hierarchies, continuation restoration for those dynamic
+instances and full campaign acceptance remain open.
 
 `ActorHierarchy.ts` bounds owned traversal to 256 nodes, deep-copies authored data and remaps
 internal scene references without changing function IDs, score keys or level paths. Malformed
@@ -159,8 +165,7 @@ ownership, cycles, colliding mappings and override paths are refused. `ActorBeha
 resolved inline/shared graphs and their transitive function dependencies, then binds scene-node
 references into an isolated actor context. Tests execute nested functions for two copies and
 verify each targets its own child without modifying the original library. Disabled graphs retain
-their dependencies. These helpers are not yet integrated into a persisted named prefab format
-or runtime hierarchy spawning; prefab delivery is not complete.
+their dependencies. Linked capture reuses these helpers to resolve local references.
 
 `PlaceActorHierarchyAction.ts` now copies a selected actor hierarchy into the same parent with
 an explicit local 2D/3D offset. Referenced functions are copied under fresh IDs, including nested
@@ -168,20 +173,9 @@ calls, so internal spawn references target that copy's children. Source librarie
 Placement validates the entire proposed document before adoption, is one undoable revision,
 preserves hidden child templates and prevents copied actors from taking over player control.
 The Metadata inspector exposes independent-copy placement through `ActorPlacementPanel.tsx`,
-with dimension/offset controls and visible validation failures. This is not linked-prefab delivery
-and does not convert 3D content to 2D. Focused tests cover both runtimes executing each copy's
-nested functions, save/reopen, 3D spawned-progress restoration, undo/redo, invalid offsets,
-missing dependencies, function capacity and actual DOM controls.
-Placement checkpoint verification: 2,431 tests across 73 suites, typecheck, module headers,
-production build and the existing Electron authoring smoke pass. The smoke protects existing
-authoring/export/gameplay flows; the new placement controls are currently covered by DOM tests,
-not a dedicated Electron placement smoke. The documentation gate still reports only the known
-commit-history flags. Named prefab storage, instance relationships, runtime hierarchy spawning
-and end-to-end prefab/export acceptance are the next work, not satisfied by independent copies.
-Verification on 2026-09-23: typecheck, module headers and all 2,376 tests in 63 suites pass.
-The documentation gate still reports the existing commit-history flags. No production build or
-Electron smoke was rerun for these unconnected pure helpers; editor/runtime integration remains
-required before those checks can demonstrate actual prefab authoring and play.
+with dimension and offset controls. Use it when copies need their own function definitions.
+The Library workflow shares project functions and rejects functions that spawn a node
+inside their own template. Place those spawn actions in the actor graph instead.
 
 Capture appearance, components and behavior as a named reusable actor definition, including
 owned child hierarchies and referenced project assets. Place and spawn instances with fresh IDs,
@@ -267,10 +261,9 @@ Implementation stopped for the user's requested research into an engine named "S
 (identity and claimed Source relationship still to be verified). Work remains local and
 uncommitted on D:. No integration or engine replacement has been authorized.
 Latest verification: 2,376 tests / 63 suites, typecheck and module headers pass.
-Resume at part 3: persist named actor prefabs, add Action-backed placement/detach and editor
-authoring, then integrate spawning and continuation restoration in both runtimes. The hierarchy
-and behavior-copy helpers are verified but not connected to those workflows. Parts 4 and 5 and
-the final acceptance audit remain outstanding. Preserve all existing work and reference assets.
+Continue part 3 with runtime hierarchy spawning and continuation restoration in both
+runtimes. Parts 4 and 5 and the final acceptance audit remain outstanding. Preserve all
+existing work and reference assets.
 
 For each part: focused core tests, production-panel tests, both-runtime integration where applicable,
 and serializer/history regressions. Before completion: full test suite, typecheck, module headers,

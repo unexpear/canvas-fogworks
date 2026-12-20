@@ -7,6 +7,7 @@ import { attachWorldPartition, collectGamePackage, externalizePackageStreams, fo
 const { ownedTestFont } = require("../../scripts/owned-test-font");
 import { createPackageReader, GAME_PACKAGE_LIMITS } from "../runtime/GamePackage";
 import { decideRecovery, parseRecoverySnapshot } from "../app/RecoveryRestore";
+import { SCHEMA_VERSION } from "../core/document/Document";
 import { deserializeDocument, serializeDocument } from "../core/document/Serializer";
 import { defaultFog3D, defaultLightString3D, particlePreset3D } from "../core/document/Effects3D";
 import { PlayerSession3D } from "../runtime/PlayerSession3D";
@@ -357,7 +358,7 @@ test("recover effects authored over schema 90, upgrade once and render the same 
     expect(recovery.action).toBe("restore");
     if (recovery.action !== "restore") return;
     await files.save(project, recovery.snapshot.content, project, undefined, () => "upgrade");
-    expect(readFileSync(project + ".pre-v91.bak", "utf8")).toBe(old);
+    expect(readFileSync(project + `.pre-v${SCHEMA_VERSION}.bak`, "utf8")).toBe(old);
     const upgraded = readFileSync(project, "utf8");
     expect(decideRecovery(snapshot, upgraded).action).toBe("clear");
     const game = await collectGamePackage(project, upgraded);
@@ -368,4 +369,18 @@ test("recover effects authored over schema 90, upgrade once and render the same 
     expect(frame.fog).toEqual(spatial.fog);
     expect(frame.particles?.find(batch => batch.nodeId === "triangle")?.count).toBeGreaterThan(0);
     expect(frame.lights.length).toBeGreaterThan(1);
+});
+
+test("3D packages keep placed nodes without shipping the project prefab library", async () => {
+    raw.version = SCHEMA_VERSION;
+    const triangle = raw.document.nodes.triangle;
+    raw.document.prefabs = [{
+        id: "reusable", name: "Editor template", rootId: "copy",
+        nodes: [{ ...triangle, id: "copy", parent: null, children: [] }],
+        instances: [{ rootId: "triangle", nodeIds: [{ templateId: "copy", nodeId: "triangle" }] }]
+    }];
+    const manifest = JSON.parse(await collect());
+    const exported = JSON.parse(manifest.levels[0].content).document;
+    expect(exported.prefabs).toBeUndefined();
+    expect(exported.nodes.triangle).toEqual(triangle);
 });

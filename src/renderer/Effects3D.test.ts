@@ -57,10 +57,9 @@ describe("schema 91 effect contracts", () => {
     });
 
     test("90 -> 91 is a no-op stamp and the new fields round-trip", () => {
-        expect(SCHEMA_VERSION).toBe("91");
         const raw = JSON.parse(serializeDocument(createEmptyDocument()));
         const migrated = migrateIfNeeded({ ...raw, version: "90" });
-        expect(migrated.version).toBe("91");
+        expect(migrated.version).toBe(SCHEMA_VERSION);
         expect({ ...migrated, version: raw.version }).toEqual(raw);
         const doc = effectsDocument();
         const back = deserializeDocument(serializeDocument(doc));

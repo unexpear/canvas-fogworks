@@ -1,5 +1,9 @@
 # Animation workflow
 
+[Prefab placement](PRODUCTION-WORK.md#build-a-linked-prefab) offsets absolute X and Y
+positions on the 2D root, its states, keyframes and channels. Relative motion handles
+retain their shape. A local change to a keyframe list overrides that list as a unit.
+
 <!-- describes: src/core/document/AnimationController.ts, src/core/runtime/AnimationPlayback.ts, src/core/runtime/AnimationWorld.ts, src/core/import/Aseprite.ts, src/core/actions/asepriteImport.ts, src/app/ImportPlacement.ts, src/app/AnimationPanel.tsx, src/app/TimelineTransport.tsx, src/app/App.tsx -->
 <!-- re-read 2026-10-20: inspector extraction and the 3D effects panel do not change animation authoring. -->
 <!-- re-read 2026-10-04: the inspector shows the document save-migration editor. Animation authoring is unchanged. -->

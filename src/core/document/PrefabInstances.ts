@@ -1,0 +1,132 @@
+/**
+ * @module PrefabInstances
+ * @description Resolves project prefab links and compares instance properties in live node coordinates.
+ */
+import { DeepReadonly, ReadonlyDocument } from "./Document";
+import { Node, StateDefinition } from "./Node";
+import { PrefabBinding, ProjectPrefab } from "./Prefabs";
+import { remapActorNode } from "./ActorHierarchy";
+
+type Template = DeepReadonly<ProjectPrefab>;
+type Binding = DeepReadonly<PrefabBinding>;
+
+export function findPrefabInstance(doc: ReadonlyDocument, nodeId: string) {
+    for (const prefab of doc.prefabs ?? []) {
+        const binding = prefab.instances.find(entry => entry.nodeIds.some(pair => pair.nodeId === nodeId));
+        if (binding) return { prefab, binding };
+    }
+    return null;
+}
+
+export interface PrefabOverride {
+    nodeId: string;
+    path: string[];
+}
+
+export function instanceMap(binding: Binding): Map<string, string> {
+    return new Map(binding.nodeIds.map(pair => [pair.templateId, pair.nodeId]));
+}
+
+/** Translate absolute 2D poses together. Motion-path handles are already relative offsets. */
+export function positionPrefabRoot(node: Node, x: number, y: number): void {
+    const dx = x - node.geometry.x, dy = y - node.geometry.y;
+    if (!dx && !dy) return;
+    const shift = ({ geometry }: StateDefinition) => {
+        if (geometry?.x !== undefined) geometry.x += dx;
+        if (geometry?.y !== undefined) geometry.y += dy;
+    };
+    for (const state of Object.values(node.states ?? {})) shift(state);
+    for (const key of node.track ?? []) shift(key.values);
+    for (const track of Object.values(node.channels ?? {})) for (const key of track) shift(key.values);
+    node.geometry.x = x;
+    node.geometry.y = y;
+}
+
+/** Root placement and the choice of controlled player always belong to this scene. */
+export function retainPlacement(node: Node, live: DeepReadonly<Node>, root: boolean): void {
+    if (root) {
+        positionPrefabRoot(node, live.geometry.x, live.geometry.y);
+        if (node.spatial3d && live.spatial3d) {
+            node.spatial3d.transform.position = { ...live.spatial3d.transform.position };
+        }
+    }
+    if (live.entity?.player !== undefined) {
+        node.entity = { ...node.entity, player: live.entity.player };
+    } else if (node.entity) {
+        delete node.entity.player;
+        if (!Object.keys(node.entity).length && !live.entity) delete node.entity;
+    }
+}
+
+/** Materialize in the same namespace as the live scene before comparing any references. */
+export function instanceBase(doc: ReadonlyDocument, prefab: Template, binding: Binding): Node[] {
+    const ids = instanceMap(binding);
+    return prefab.nodes.map(template => {
+        const root = template.id === prefab.rootId;
+        const live = doc.nodes.get(ids.get(template.id)!);
+        const parent = root ? live?.parent ?? null : ids.get(template.parent!)!;
+        const node = remapActorNode(template, ids, parent);
+        if (!live || (live.parent ?? null) !== parent || node.children.length !== live.children.length ||
+            node.children.some((child, index) => child !== live.children[index])) {
+            throw new Error(`The hierarchy of instance “${binding.rootId}” changed. Restore the child order or detach that instance first.`);
+        }
+        if (live.parent === undefined) delete node.parent;
+        retainPlacement(node, live, root);
+        return node;
+    });
+}
+
+function record(value: unknown): value is Record<string, unknown> {
+    return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function own(object: Record<string, unknown>, key: string) {
+    return Object.prototype.hasOwnProperty.call(object, key) ? object[key] : undefined;
+}
+
+/**
+ * Three-way property merge. A local edit wins when both sides edit the same field.
+ * Arrays and tagged alternatives are indivisible, so graph edges, gradients and
+ * ordered interaction lists never get spliced from two different definitions.
+ */
+function merge(base: unknown, live: unknown, next: unknown, path: string[], changed?: (path: string[]) => void): unknown {
+    if (Object.is(base, live)) return next;
+    if (record(base) && record(live) && record(next) &&
+        ["kind", "type"].every(key => own(base, key) === own(live, key) && own(base, key) === own(next, key))) {
+        const keys = new Set([...Object.keys(base), ...Object.keys(live), ...Object.keys(next)]);
+        const pairs: [string, unknown][] = [];
+        for (const key of keys) {
+            const value = merge(own(base, key), own(live, key), own(next, key), [...path, key], changed);
+            if (value !== undefined) pairs.push([key, value]);
+        }
+        return Object.fromEntries(pairs);
+    }
+    if (JSON.stringify(base) === JSON.stringify(live)) return next;
+    changed?.(path);
+    return live;
+}
+
+export function mergePrefabNode(base: Node, live: DeepReadonly<Node>, next: Node): Node {
+    return JSON.parse(JSON.stringify(merge(base, live, next, []))) as Node;
+}
+
+export function prefabOverrides(doc: ReadonlyDocument, prefab: Template, binding: Binding): PrefabOverride[] {
+    const changes: PrefabOverride[] = [];
+    for (const base of instanceBase(doc, prefab, binding)) {
+        merge(base, doc.nodes.get(base.id), base, [], path => changes.push({ nodeId: base.id, path }));
+    }
+    return changes;
+}
+
+/** Only traverse a path produced by the override comparison. Never follow inherited keys. */
+export function revertPrefabProperty(base: Node, live: DeepReadonly<Node>, field: string[]): Node {
+    const node = JSON.parse(JSON.stringify(live)) as Node;
+    const restore = (before: unknown, target: unknown, depth: number): void => {
+        if (!record(before) || !record(target)) throw new Error("This override no longer exists.");
+        const key = field[depth];
+        if (depth + 1 < field.length) return restore(own(before, key), own(target, key), depth + 1);
+        if (own(before, key) === undefined) delete target[key];
+        else Object.defineProperty(target, key, { value: before[key], enumerable: true, writable: true, configurable: true });
+    };
+    restore(base, node, 0);
+    return node;
+}

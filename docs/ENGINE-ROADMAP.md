@@ -49,7 +49,8 @@ partial. Editor Play and both players share
 [keyboard, gamepad and touch controls](GAMEPLAY-FOUNDATIONS.md#named-input-actions).
 Explicit cross-build save adoption and `test:progress-crash` cover listed content hashes
 and a killed progress writer. Power loss and GUI renderer crashes require separate tests.
-The inspector authors the migration list. Full prefabs remain open. Visited-level
+The inspector authors the migration list. Schema 92 adds [linked editor prefabs](PRODUCTION-WORK.md#project-library).
+Runtime hierarchy spawning and restoration remain open. Visited-level
 campaign progress is player-progress v6. F1/F2 are not complete.
 
 ## 1. Purpose and definition of success
@@ -229,7 +230,9 @@ a comparison, not its implementation: [Epic packaging documentation](https://dev
 
 ### ENG-02 — Asset database, compilation and content management
 
-**State:** partial stable references/imports; production cooking/cache pipeline remains.
+**Current work** includes project asset search, dependency owners, undoable relinking,
+manual reload, missing-source diagnostics and unused record cleanup. Automated source
+watching, importer settings, build caching and production cooking remain open.
 **Phases:** minimal F1; F4/F5. **Role:** tools/asset engineering.
 
 - **First slice:** explicit reachable-dependency manifest with asset ID, kind, source,
@@ -494,7 +497,9 @@ Reference: [Epic networking overview](https://dev.epicgames.com/documentation/en
 
 ### ENG-15 — Cinematics, 3D construction and professional editor workflows
 
-**State:** transform/inspector/timeline tools exist; broader production workflows remain.
+**Current work** includes linked scene placement, individual property overrides, apply,
+revert, detach and standalone scene exchange. Structural changes across linked instances,
+nested links and file synchronization remain open.
 **Phases:** incremental F3; F5. **Role:** editor/tools engineering and UX.
 
 - **First slice:** reusable scene templates, searchable hierarchy/assets, multi-selection

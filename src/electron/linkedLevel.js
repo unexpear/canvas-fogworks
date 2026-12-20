@@ -18,9 +18,9 @@ function linkedLevelPath(currentFilePath, target) {
     return filePath;
 }
 
-async function readLinkedLevel(filePath) {
+async function readLinkedLevel(filePath, imageOptions) {
     const bytes = await readBounded(filePath, 20_000_000, "The level project must be a file of at most 20 MB.");
-    return embedProjectImages(filePath, bytes.toString("utf8"));
+    return embedProjectImages(filePath, bytes.toString("utf8"), imageOptions);
 }
 
 module.exports = { linkedLevelPath, readLinkedLevel };

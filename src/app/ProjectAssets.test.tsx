@@ -1,0 +1,218 @@
+/**
+ * @jest-environment jsdom
+ * @module ProjectAssetsTest
+ * @description Asset browser filtering, navigation, history and safe project-bound file operations.
+ */
+import React, { act } from "react";
+import { TextDecoder } from "node:util";
+import { createRoot, Root } from "react-dom/client";
+import { ActionDispatcher } from "../core/actions/ActionDispatcher";
+import { SetAssets3DAction } from "../core/actions/SetAssets3DAction";
+import { createEmptyDocument } from "../core/document/Document";
+import { IDENTITY_TRANSFORM_3D } from "../core/document/Spatial3D";
+import { ElectronAPI } from "./ElectronAPI";
+import { ProjectAssets, ProjectAssetsProps } from "./ProjectAssets";
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+if (!globalThis.TextDecoder) Object.assign(globalThis, { TextDecoder });
+const hdr = Buffer.concat([Buffer.from("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 1\n"),
+    Buffer.from([128, 64, 32, 129])]).toString("base64");
+
+describe("project assets", () => {
+    let host: HTMLDivElement;
+    let root: Root;
+    let props: ProjectAssetsProps;
+    let dispatcher: ActionDispatcher;
+    let current: boolean;
+    let project: string;
+
+    const render = () => act(async () => root.render(<ProjectAssets {...props} />));
+
+    function button(label: string) {
+        const found = [...host.querySelectorAll("button")].find(item =>
+            item.textContent === label || item.querySelector("strong")?.textContent === label);
+        if (!found) throw new Error(`Missing button ${label}`);
+        return found;
+    }
+
+    async function click(label: string) {
+        await act(async () => button(label).click());
+    }
+
+    async function change(label: string, value: string) {
+        const field = host.querySelector<HTMLInputElement | HTMLSelectElement>(`[aria-label="${label}"]`)!;
+        await act(async () => {
+            if (field instanceof HTMLSelectElement) {
+                field.value = value;
+                field.dispatchEvent(new Event("change", { bubbles: true }));
+            } else {
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value);
+                field.dispatchEvent(new Event("input", { bubbles: true }));
+            }
+        });
+    }
+
+    beforeEach(async () => {
+        host = document.createElement("div");
+        document.body.appendChild(host);
+        root = createRoot(host);
+        project = "/art/game.vde";
+        current = true;
+        const doc = createEmptyDocument();
+        doc.assets3d = [
+            { id: "mesh", kind: "mesh", name: "Castle", source: "castle.glb" },
+            { id: "env", kind: "texture", name: "Sunset", source: "missing.hdr" },
+            { id: "extra", kind: "mesh", name: "Cart", source: "cart.glb" }
+        ];
+        const base = { children: [], geometry: { x: 0, y: 0, width: 2, height: 2 }, style: { fill: "none", opacity: 1 }, layout: {} };
+        doc.nodes.set("keep", { ...base, id: "keep", name: "West tower", type: "core.rectangle",
+            spatial3d: { transform: IDENTITY_TRANSFORM_3D, renderable: { meshAssetId: "mesh" },
+                environment: { textureAssetId: "env", rotationDegrees: 0, intensity: 1 } } });
+        doc.nodes.set("banner", { ...base, id: "banner", name: "Flag", type: "core.image", src: "data:image/png;base64,AA==" });
+        doc.rootNodeUuids.push("keep", "banner");
+        dispatcher = new ActionDispatcher(doc);
+        props = {
+            dispatcher, getProjectPath: () => project, isProjectCurrent: () => current,
+            failures: new Map([["env", "Could not find the HDR."]]), loaded: new Set(["mesh"]),
+            onSelect: jest.fn(), onChanged: jest.fn(), onReloaded: jest.fn(), onReloadFailed: jest.fn(),
+            onPlaceImage: jest.fn(), onPlaceMesh: jest.fn()
+        };
+        window.electronAPI = {
+            pickFolder: async () => "/art/skies",
+            readEnvironmentFolder: async () => [{ path: "/art/skies/dusk.hdr", relative: "dusk.hdr", name: "dusk.hdr", bytes: 80 }],
+            projectEnvironmentSource: jest.fn().mockResolvedValue("skies/dusk.hdr"),
+            readProjectEnvironmentFile: jest.fn().mockResolvedValue(hdr)
+        } as unknown as ElectronAPI;
+        await render();
+    });
+
+    afterEach(async () => {
+        await act(async () => root.unmount());
+        host.remove();
+        delete window.electronAPI;
+    });
+
+    it("filters by owner, kind and missing source, selects users and places existing models and images", async () => {
+        expect(host.textContent).toContain("4 of 4 assets");
+        await change("Asset status", "missing");
+        expect(host.textContent).toContain("1 of 4 assets");
+        await click("Sunset");
+        expect(host.textContent).toContain("Could not find the HDR.");
+        await click("West tower");
+        expect(props.onSelect).toHaveBeenCalledWith("keep");
+        await change("Asset status", "used");
+        await change("Search project assets", " WEST ");
+        expect(host.textContent).toContain("2 of 4 assets");
+        await change("Asset type", "mesh");
+        expect(host.textContent).toContain("1 of 4 assets");
+        await click("Castle");
+        await click("Place model");
+        expect(props.onPlaceMesh).toHaveBeenCalledWith("mesh");
+        await change("Search project assets", "");
+        await change("Asset type", "image");
+        await click("Flag");
+        await click("Place image");
+        expect(props.onPlaceImage).toHaveBeenCalledWith("data:image/png;base64,AA==", "Flag");
+    });
+
+    it("renames and removes only reviewed unused records with separate undo steps", async () => {
+        await click("Castle");
+        await click("Rename");
+        await change("Asset name", " Fortress ");
+        await click("Save name");
+        expect(dispatcher.getDocument().assets3d?.[0]).toEqual({ id: "mesh", kind: "mesh", name: "Fortress", source: "castle.glb" });
+        await click("Review all unused (1)");
+        await click("Cancel");
+        expect(dispatcher.getDocument().assets3d).toHaveLength(3);
+        await click("Review all unused (1)");
+        await click("Remove unused");
+        expect(dispatcher.getDocument().assets3d?.map(record => record.id)).toEqual(["mesh", "env"]);
+        dispatcher.undo();
+        expect(dispatcher.getDocument().assets3d).toHaveLength(3);
+        dispatcher.undo();
+        expect(dispatcher.getDocument().assets3d?.[0].name).toBe("Castle");
+    });
+
+    it("cancels relink safely and reloads the verified replacement without a second undo step", async () => {
+        await click("Sunset");
+        await click("Relink…");
+        await change("Replacement source", "/art/skies/dusk.hdr");
+        await click("Cancel");
+        expect(window.electronAPI!.projectEnvironmentSource).not.toHaveBeenCalled();
+        await click("Relink…");
+        await change("Replacement source", "/art/skies/dusk.hdr");
+        await click("Use file");
+        expect(window.electronAPI!.projectEnvironmentSource).toHaveBeenCalledWith(project, "/art/skies/dusk.hdr");
+        expect(dispatcher.getDocument().assets3d?.[1]).toMatchObject({ id: "env", source: "skies/dusk.hdr" });
+        expect(props.onReloaded).toHaveBeenCalledWith(expect.objectContaining({ ids: ["env"], source: "skies/dusk.hdr" }));
+        await click("Reload");
+        expect(props.onReloaded).toHaveBeenCalledTimes(2);
+        dispatcher.undo();
+        expect(dispatcher.getDocument().assets3d?.[1].source).toBe("missing.hdr");
+        dispatcher.redo();
+        expect(dispatcher.getDocument().assets3d?.[1].source).toBe("skies/dusk.hdr");
+    });
+
+    it("keeps the current binding and decoded cache on errors and marks only failed reads of the current source", async () => {
+        props.failures = new Map();
+        props.loaded = new Set(["env"]);
+        const read = jest.fn().mockRejectedValue(new Error("Damaged HDR."));
+        window.electronAPI!.readProjectEnvironmentFile = read;
+        await render();
+        await click("Sunset");
+        await click("Relink…");
+        await change("Replacement source", "/art/skies/dusk.hdr");
+        await click("Use file");
+        expect(props.onReloadFailed).not.toHaveBeenCalled();
+        expect(host.textContent).toContain("Damaged HDR.");
+        await click("Cancel");
+        await click("Reload");
+        expect(props.onReloadFailed).toHaveBeenCalledWith(["env"], "Damaged HDR.");
+        expect(props.onReloaded).not.toHaveBeenCalled();
+        expect(dispatcher.getDocument().assets3d?.[1].source).toBe("missing.hdr");
+        expect(dispatcher.canUndo()).toBe(false);
+        props.failures = new Map([["env", "Damaged HDR."]]);
+        await render();
+        await change("Asset status", "missing");
+        expect(host.textContent).toContain("Failed · cached");
+    });
+
+    it("pages the full project list, resets on filtering and drops obsolete cleanup reviews", async () => {
+        const doc = dispatcher.getDocument();
+        const extras = Array.from({ length: 40 }, (_, index) => ({
+            kind: "mesh" as const, id: `copy-${index}`, source: `path/${index}.glb`
+        }));
+        dispatcher.dispatchAction(new SetAssets3DAction(doc, [...doc.assets3d!, ...extras]));
+        await render();
+        await click("Next");
+        expect(host.textContent).toContain("Page 2 of 2");
+        expect(host.textContent).toContain("path/39.glb");
+        await change("Search project assets", "Castle");
+        expect(host.textContent).toContain("1 of 44 assets");
+        await click("Review all unused (41)");
+        expect(host.textContent).toContain("Remove these unused records");
+        dispatcher.undo();
+        await render();
+        expect(host.textContent).not.toContain("Remove these unused records");
+        expect(host.textContent).toContain("1 of 4 assets");
+    });
+
+    it.each(["project switched", "project moved", "document edited"])("discards a late read after %s", async reason => {
+        let resolve!: (value: string) => void;
+        window.electronAPI!.readProjectEnvironmentFile = () => new Promise<string>(done => { resolve = done; });
+        await click("Sunset");
+        await click("Relink…");
+        await change("Replacement source", "/art/skies/dusk.hdr");
+        await click("Use file");
+        if (reason === "project switched") current = false;
+        if (reason === "project moved") project = "/other.vde";
+        if (reason === "document edited") {
+            const doc = dispatcher.getDocument();
+            dispatcher.dispatchAction(new SetAssets3DAction(doc, doc.assets3d!.slice(0, 2)));
+        }
+        await act(async () => resolve(hdr));
+        expect(props.onReloaded).not.toHaveBeenCalled();
+        expect(dispatcher.getDocument().assets3d?.[1].source).toBe("missing.hdr");
+        expect(host.textContent).toContain("Project changed");
+    });
+});

@@ -13,7 +13,7 @@
      one validator shared by the load and edit paths, and a header that says WHY the value is
      text rather than what it is. -->
 
-> 🔒 Frozen contract · schema v91 (app v0.0.5) · current through gameplay rules, native mesh playback and animation crossfades. Conventions + the hard rules that protect the invariants.
+> 🔒 Frozen contract · schema v92 (app v0.0.5) · current through gameplay rules, native mesh playback and animation crossfades. Conventions + the hard rules that protect the invariants.
 
 Persisted rule/playback edits use Actions. Runtime commands, audio voices, sampled mesh arrays and save/recovery bookkeeping must not write document history. New distribution fixtures must be original or explicitly redistributable; ignored third-party reference packs are not fixtures for distribution.
 

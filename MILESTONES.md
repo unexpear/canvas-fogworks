@@ -3,7 +3,13 @@
 > The engine is built in **layers**, where each milestone proves **one new
 > architectural capability** before the next begins. This is the canonical roadmap.
 > Status reconciled **2026-09-05** against the shared animation-controller implementation and the 2026-08-21
-> mutation-battery close-out; engine **v0.0.5**, schema **91**.
+> mutation-battery close-out; engine **v0.0.5**, schema **92**.
+
+**2026-12-20 project library.** Schema 92 stores named prefab hierarchies and their
+linked instances. [Library](docs/PRODUCTION-WORK.md#project-library) adds asset search,
+owner navigation, relinking, reload, cleanup and single-root scene transfer. Each
+placement is an editable hierarchy. Apply, revert and detach go through undo history.
+Runtime hierarchy spawning and synchronization with external files remain open.
 
 **2026-12-20 studio audit fixes and 3D lighting.** Save detects external changes
 and checks project size before writing. Play and export share frame preparation,

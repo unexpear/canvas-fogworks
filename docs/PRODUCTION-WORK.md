@@ -1,5 +1,7 @@
 # Production workflow programme
 
+<!-- describes: src/app/ProjectLibrary.tsx, src/app/ProjectAssets.tsx, src/app/ProjectAssetIndex.ts, src/app/ProjectAssetCache.ts, src/app/SceneTransfer.ts, src/app/SceneTransferButtons.tsx, src/core/actions/PrefabAction.ts, src/core/document/PrefabInstances.ts, src/core/document/Prefabs.ts -->
+
 ## Saving and sharing a project
 
 The desktop editor tracks the bytes it read on Open, before embedding relative images.
@@ -16,9 +18,9 @@ images. An oversized edit stays in memory and leaves the last readable save and 
 recovery intact. Reduce the image data before closing. This limit is separate from
 the game packaging and linked-level budgets.
 
-**Project format 91** stores optional 3D effects. Opening an older project does not
+**Project format 92** adds optional reusable scenes and prefab links to the 3D effects introduced in format 91. Opening an older project does not
 rewrite it. The first in-place desktop upgrade offers a copy or **Back Up and Upgrade**.
-Upgrading `level.vde` saves the exact old file as `level.vde.pre-v91.bak` beside it,
+Upgrading `level.vde` saves the exact old file as `level.vde.pre-v92.bak` beside it,
 adding a number if needed. To reopen that version with an older editor, copy the backup
 to a fresh `.vde` name in the same folder. Keep its assets with it. A backup of the
 project file does not include external dependencies.
@@ -34,9 +36,55 @@ Gameplay follow-up (2026-09-12, schema 79): named input actions, interact rules,
 template spawning/despawning, checkpoint respawn and versioned current-level player progress
 are now implemented for 2D/3D, including a Controls panel that rebinds those named actions.
 See [Gameplay foundations](GAMEPLAY-FOUNDATIONS.md) for exact
-semantics and verification. The schema 78 baseline below is historical; general scripting,
-full prefabs and complete 3D audio remain open. Visited-level game values are saved as player-progress v6.
-Explicit cross-build adoption and `npm run test:progress-crash` cover listed content hashes and a killed progress writer; neither is a prefab system or a power-loss proof.
+semantics and verification. The schema 78 baseline below is historical. Runtime hierarchy
+spawning, general scripting and complete 3D audio remain open. Visited-level game values are saved as player-progress v6.
+Explicit cross-build adoption and `npm run test:progress-crash` cover listed content hashes and a killed progress writer. Power-loss testing remains open.
+
+## Project library
+
+Open **Library** beside **Logic** in the toolbar. Stop Play first. Choose **Assets** to manage files or **Scenes & prefabs** to build reusable groups. The Inspector also opens the prefab controls for the selected node.
+
+### Find and repair assets
+
+- Search by name, path, asset ID or owner. Filter by type and usage, or choose **Missing / failed**. Expand a record to see who uses it. Select an owner to open it in the Inspector. A prefab may own an asset even when it has no placements.
+- Use **Browse folders** on desktop to import new files. Image search and paging cover the files returned by the desktop scanner, up to 4,000 per scan. **Place image** and **Place model** reuse assets already in the project. Models keep their asset IDs and available material slots.
+- Save the project before using **Reload** or **Relink…** on a model or HDR environment. Reload rereads its source. A failed manual reload keeps the last good preview and shows a warning. Relink chooses a replacement under the project folder, validates it against the existing clip and material assignments and updates all records sharing that exact source. The scene and prefab references keep their IDs.
+- Rename changes the display name on a 3D record. Undo restores a rename, a relink or a cleanup. Reload only refreshes the decoded data. **Review all unused** lists records eligible for removal, including unused material slots. Removing records leaves source files on disk. Embedded 2D images live in their owners and leave the library when the last use is removed.
+
+### Build a linked prefab
+
+1. Select a node such as a door with a sign and a switch underneath it. Choose **Create prefab…** in the Inspector or select the scene node in **Library → Scenes & prefabs**. Enter a name and choose **Create prefab**. The selected hierarchy becomes the first linked instance.
+2. Pick the prefab, choose a parent or **Scene root**, set the local offset and choose **Place instance**. The offset uses pixels for 2D and scene units for 3D. The new hierarchy gets fresh node IDs. Internal targets follow the copy. Existing player control stays with its owner.
+3. Choose **Edit in scene**. Change the sign color on one door. Edit the width of a different door and choose **Apply to all** on that instance. The width updates across the group. The sign keeps its color. Root position and player control stay local.
+4. Select any child to inspect its instance. **Revert** resets one field. **Revert all** restores the whole instance. **Detach** makes it independent. Removing a prefab unlinks all its placements and keeps their nodes. Undo reverses each operation, including propagation to other instances.
+
+Apply promotes every override on the chosen instance. A local edit on another instance wins a conflict on the same property. Ordered lists such as keyframes, graph nodes and rules update as a unit. A node can belong to one linked instance. Adding, reordering or reparenting children can prevent synchronization. Restore the hierarchy, or detach it and capture the revised group. Deleting a mapped node detaches that instance. The library keeps the template even after its last placement disappears.
+
+Shared behavior graphs retain project links unless a graph spawns a node inside the group. Such a graph becomes local when captured. A function that spawns a node in the group requires moving that action into the actor graph or using **Place independent actor copy**. An ambiguous external reference stops Apply before changing the scene.
+
+The project stores up to 128 templates, 256 nodes per template, 4,096 template nodes and 1,024 linked instances. The normal project size limit still applies. In Play and exported games, placements are ordinary scene nodes. Both game exporters omit the editor library. Runtime spawning still uses the existing single-node templates.
+
+### Move a scene between projects
+
+Use a single-root `.vde` to share a reusable hierarchy. The file can also open as a normal project. Each imported prefab is an independent copy. Editing the source file later leaves existing imports unchanged.
+
+1. In the source project, select a prefab in the library and choose **Export .vde**. This downloads the saved template. Apply any instance edits you want to include before exporting.
+2. Copy any 3D source files and their sidecars alongside the receiving project. Preserve the folder structure. For example, a mesh recorded as `art/cart.glb` belongs under `art` next to the destination project file. Use **Assets** to relink missing files.
+3. In the receiving project, choose **Import .vde** and pick the file. The library selects the new prefab. Place it when ready. Undo removes the import and its newly added dependencies together.
+
+You can also import an existing project with one root and up to 256 nodes. Group multiple roots under one parent first. The destination keeps its own scene, active theme, lighting settings and save configuration. The import skips any separate prefab library stored in the source file.
+
+#### What travels
+
+- The hierarchy keeps its authored node IDs inside the template. Placement assigns fresh IDs and updates internal references.
+- The scene includes referenced mesh, material and texture records, material source meshes, tilesets, animation clips, design tokens and token aliases. The file stores relative paths for 3D assets. Embed 2D images and tile sheets first. For project-relative images, open the source in the desktop editor and save it before import.
+- Behavior assets and called functions retain their IDs. The scene includes nested calls and the gameplay variables they use. A shared graph that spawns a child becomes local so each instance spawns its own child.
+- Matching definitions reuse destination records. Conflicting dependencies stop the entire import and identify the record to fix. Rename the dependency and update its references in the source, or align both definitions. Repeated imports receive a numbered name.
+- A scene with animation can provide a missing timeline. An existing project timeline must use the same frame rate and cover the source frame range.
+
+#### When transfer stops
+
+Keep component masters, slot content, interaction targets, mesh bones, animation drivers, respawn points, warp destinations and spawn targets under the same root. Remove transitions to other level files before transferring. Move a function's spawn of a scene node into the actor's graph so placement can update the target. The project size and prefab library limits apply before the import enters history.
 
 ## Delivered baseline (schema 78, app 0.0.5)
 

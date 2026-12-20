@@ -21,6 +21,14 @@ and remote branch inventory are preserved below as the pre-fix snapshot.
   See [lighting and effects](3D-FOUNDATION.md#lighting-and-effects-in-the-editor).
   The backlog and roadmap entries were reconciled with the base revision and renderer work.
 
+### Asset and scene follow-up on schema 92
+
+The [project library](PRODUCTION-WORK.md#project-library) now tracks users of images,
+models, materials and environment textures, including unplaced templates. Actors can be
+saved as named hierarchies, placed with local overrides and shared as single-root scenes.
+Imported scenes are snapshots. Live cross-project synchronization, nested instances,
+structural updates and runtime spawning of whole hierarchies remain open.
+
 ## Original findings
 
 **Start with safe collaboration and reliable exports.** Two people can lose one another's edits. A successful Save can leave a project that the same editor refuses to open. Even on small projects, a game can behave differently after export. These are the first barriers to putting a real production team on Fogworks.

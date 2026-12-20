@@ -519,3 +519,17 @@ test("the 32-level cap stops graph discovery before writing destination files", 
         JSON.stringify({ document: { nodes: { gate: { entity: { transitionTo: "level-1.vde" } } } } }))).rejects.toThrow(/32 linked levels/);
     expect(existsSync(join(dest, "level-1.vde"))).toBe(false);
 });
+
+test("Save As copies images and linked levels referenced only by dormant prefabs", async () => {
+    const { embedProjectImages } = require("./projectImages");
+    const file = join(source, "entry.vde");
+    const scene = JSON.stringify({ document: { nodes: {}, prefabs: [{ nodes: [
+        { src: "color.png", entity: { transitionTo: "second.vde" } }
+    ] }] } });
+    writeFileSync(join(source, "second.vde"), JSON.stringify({ document: { nodes: {} } }));
+    await copyProjectDependencies(file, join(dest, "copy.vde"), scene);
+    expect(readdirSync(dest).sort()).toEqual(["color.png", "second.vde"]);
+    const opened = JSON.parse(await embedProjectImages(join(dest, "copy.vde"), scene));
+    expect(opened.document.prefabs[0].nodes[0].src).toBe("data:image/png;base64," + Buffer.from("owned texture").toString("base64"));
+    expect(await embedProjectImages(file, scene, { includePrefabs: false })).toBe(scene);
+});

@@ -1,5 +1,9 @@
 # 3D Foundation — adoption plan
 
+Use the [project library](PRODUCTION-WORK.md#project-library) to find models and HDR
+environments, reload or relink their sources, and place linked 3D hierarchies. A plain
+parent of 3D nodes receives an identity transform on capture so its offset moves the group.
+
 <!-- describes: src/core/document, src/core/runtime, src/core/import, src/runtime, src/renderer -->
 <!-- Reviewed 2026-12-19. Project switches clear pending camera and gizmo drags. The bitmap cache applies to the 2D renderer. The 3D material and streaming paths are unchanged. -->
 <!-- Reviewed 2026-12-19. Game provenance accepts prerelease app versions. Package format and 3D behavior are unchanged. -->

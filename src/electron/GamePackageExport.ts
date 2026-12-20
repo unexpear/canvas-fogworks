@@ -112,6 +112,8 @@ export async function collectGamePackage(project: string, liveContent: string, s
             if (table.length) manifest.saveMigrations = table;
         }
         const raw = JSON.parse(content), pending: unknown[] = [raw.document.nodes, raw.document.tilesets];
+        // Instances are live nodes. The project library stays in the editor.
+        delete raw.document.prefabs;
         const owners = gameAssetOwners(doc);
         const assets = (doc.assets3d ?? []).filter(asset => owners.has(asset.id));
         if (doc.assets3d && doc.assets3d.length !== assets.length) {

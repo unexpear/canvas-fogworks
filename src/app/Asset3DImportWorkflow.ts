@@ -58,8 +58,17 @@ export function asset3DImportActions(
         name: (material.name.trim() || `Material ${slot + 1}`).slice(0, ASSET_3D_ID_MAX)
     }));
     const materialIds = materialAssets.map(material => material.id);
+    const placed = placeModelActions(doc, assetId, materialIds, modelId, newId);
+    return {
+        ...placed, assetId, materialIds,
+        actions: [new SetAssets3DAction(doc, [...(doc.assets3d ?? []), asset, ...materialAssets]), ...placed.actions]
+    };
+}
+
+/** Both an import and another placement of a known mesh need a camera in an empty scene. */
+export function placeModelActions(doc: ReadonlyDocument, assetId: string, materialIds: string[],
+                                  modelId: string, newId: () => string) {
     const actions: Action[] = [
-        new SetAssets3DAction(doc, [...(doc.assets3d ?? []) as Asset3D[], asset, ...materialAssets]),
         new AddNodeAction(doc, "core.rectangle", 0, 0, 1, 1, "none", modelId),
         new SetSpatial3DAction(doc, modelId, {
             transform: { position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 }, scale: { x: 1, y: 1, z: 1 } },
@@ -75,5 +84,5 @@ export function asset3DImportActions(
             camera: { kind: "perspective", near: 0.1, far: 1000, verticalFovDegrees: 60 }
         }));
     }
-    return { actions, assetId, materialIds, modelId, cameraId };
+    return { actions, modelId, cameraId };
 }

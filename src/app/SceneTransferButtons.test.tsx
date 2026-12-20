@@ -1,0 +1,89 @@
+/** @jest-environment jsdom */
+/** @module SceneTransferButtons.test @description File picker size checks, stale project guard and browser download behavior. */
+import React, { act } from "react";
+import { createRoot } from "react-dom/client";
+import { ActionDispatcher } from "../core/actions/ActionDispatcher";
+import { createEmptyDocument } from "../core/document/Document";
+import { MAX_PROJECT_CHARS } from "../core/document/projectSize";
+import { serializeDocument } from "../core/document/Serializer";
+import { SceneTransferButtons } from "./SceneTransferButtons";
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+function file() {
+    const scene = createEmptyDocument();
+    scene.metadata.project_name = "Props/Box";
+    scene.nodes.set("box", { id: "box", type: "core.rectangle", children: [], layout: {},
+        geometry: { x: 0, y: 0, width: 12, height: 12 }, style: { fill: "#888", opacity: 1 } });
+    scene.rootNodeUuids = ["box"];
+    const content = serializeDocument(scene);
+    return { name: "Box.vde", size: content.length, text: jest.fn(async () => content) };
+}
+
+test("picker bounds reads and discards a pending import after switching projects", async () => {
+    const host = document.createElement("div"), root = createRoot(host);
+    const dispatcher = new ActionDispatcher(createEmptyDocument());
+    const onMessage = jest.fn(), onImported = jest.fn();
+    let current = true;
+    try {
+        await act(async () => root.render(<SceneTransferButtons dispatcher={dispatcher} prefabId={null}
+            isProjectCurrent={() => current} onMessage={onMessage} onImported={onImported} />));
+        const input = host.querySelector("input")!;
+        const choose = (item: ReturnType<typeof file>) => {
+            Object.defineProperty(input, "files", { configurable: true, value: [item] });
+            input.dispatchEvent(new Event("change", { bubbles: true }));
+        };
+        const large = { ...file(), size: MAX_PROJECT_CHARS * 3 + 1 };
+        await act(async () => choose(large));
+        expect(large.text).not.toHaveBeenCalled();
+        expect(onMessage).toHaveBeenCalledWith(expect.stringContaining("size limit"), true);
+        const stale = file();
+        await act(async () => {
+            choose(stale);
+            current = false;
+        });
+        expect(stale.text).toHaveBeenCalledTimes(1);
+        expect(dispatcher.getDocument().prefabs).toBeUndefined();
+        expect(onImported).not.toHaveBeenCalled();
+        expect(onMessage).toHaveBeenCalledTimes(1);
+    } finally {
+        await act(async () => root.unmount());
+    }
+});
+
+test("a valid picker result selects the imported prefab, then downloads and releases its URL", async () => {
+    const host = document.createElement("div"), root = createRoot(host);
+    const dispatcher = new ActionDispatcher(createEmptyDocument());
+    const onImported = jest.fn(), onMessage = jest.fn();
+    const render = (prefabId: string | null) => root.render(<SceneTransferButtons dispatcher={dispatcher} prefabId={prefabId}
+        isProjectCurrent={() => true} onMessage={onMessage} onImported={onImported} />);
+    const create = URL.createObjectURL, revoke = URL.revokeObjectURL;
+    const click = jest.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    try {
+        await act(async () => render(null));
+        const input = host.querySelector("input")!;
+        const button = host.querySelectorAll("button")[1];
+        expect(button.disabled).toBe(true);
+        Object.defineProperty(input, "files", { value: [file()] });
+        await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
+        const prefab = dispatcher.getDocument().prefabs![0];
+        expect(prefab.nodes[0].parent).toBeNull();
+        expect(onImported).toHaveBeenCalledWith(prefab.id);
+        await act(async () => render(prefab.id));
+        expect(button.disabled).toBe(false);
+        URL.createObjectURL = jest.fn(() => "blob:scene");
+        URL.revokeObjectURL = jest.fn();
+        jest.useFakeTimers();
+        button.click();
+        expect(URL.createObjectURL).toHaveBeenCalledWith(expect.any(Blob));
+        expect(click.mock.instances[0]).toMatchObject({ href: "blob:scene", download: "Props_Box.vde" });
+        jest.advanceTimersByTime(1000);
+        expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:scene");
+    } finally {
+        jest.useRealTimers();
+        click.mockRestore();
+        URL.createObjectURL = create;
+        URL.revokeObjectURL = revoke;
+        await act(async () => root.unmount());
+    }
+});

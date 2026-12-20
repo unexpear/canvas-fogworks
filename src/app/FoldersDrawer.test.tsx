@@ -294,6 +294,35 @@ describe("SHELL-001 extracted folders drawer", () => {
         expect(tileRun.title).toContain("too many to be an animation");
     });
 
+    it("pages and searches the entire image folder and resets the list when the folder changes", async () => {
+        const files = Array.from({ length: 305 }, (_, index) => ({
+            name: `frame_${index}.png`, path: `frame-${index}`, relative: `${index === 304 ? "Icons" : "Run"}/frame_${index}.png`
+        }));
+        const pickFolder = jest.fn().mockResolvedValueOnce("art").mockResolvedValue("more");
+        await render({}, {
+            pickFolder,
+            readAssetFolder: async folder => folder === "art" ? files : files.slice(0, 1),
+            readImageDataUrl: async (_folder, path) => `data:image/png;base64,${path}`
+        });
+        await click(buttonNamed(host, "Assets"));
+        await click(buttonNamed(host, "Choose an asset folder…"));
+        expect(host.textContent).toContain("1–60 of 305");
+        for (let page = 0; page < 5; page++) await click(buttonNamed(host, "Next"));
+        expect(host.textContent).toContain("301–305 of 305");
+        expect(buttonNamed(host, "Next").disabled).toBe(true);
+        await click(buttonNamed(host, "Previous"));
+        const search = host.querySelector<HTMLInputElement>('[aria-label="Search images"]')!;
+        await act(async () => setValue(search, "  iCons/"));
+        expect(host.textContent).toContain("1–1 of 1");
+        await click(buttonNamed(host, "frame_304.png"));
+        expect(placed).toEqual([{ name: "frame_304.png", src: "data:image/png;base64,frame-304" }]);
+        await act(async () => setValue(search, "missing"));
+        expect(host.textContent).toContain("No matching images");
+        await click(buttonNamed(host, "Choose an asset folder…"));
+        expect(search.value).toBe("");
+        expect(buttonNamed(host, "frame_0.png")).toBeDefined();
+    });
+
     it("places one asset and previews exports without writing a file", async () => {
         const writes: string[] = [];
         await render({}, {

@@ -234,7 +234,9 @@ async function copyProjectDependencies(sourceProject, destinationProject, conten
       const assets = doc.assets3d ?? [];
       if (!Array.isArray(assets) || assets.length > 4096) throw new Error("Invalid project asset table.");
       // Image fields also occur in animation states, instance overrides and tilesets.
-      const pending = [doc.nodes, doc.tilesets];
+      const templateNodes = Array.isArray(doc.prefabs)
+          ? doc.prefabs.flatMap(prefab => Array.isArray(prefab?.nodes) ? prefab.nodes : []) : [];
+      const pending = [doc.nodes, doc.tilesets, templateNodes];
       while (pending.length) {
           const value = pending.pop();
           if (!value || typeof value !== "object") continue;
@@ -271,7 +273,7 @@ async function copyProjectDependencies(sourceProject, destinationProject, conten
         }
       }
       let changed = false;
-      for (const node of Object.values(doc.nodes ?? {})) {
+      for (const node of [...Object.values(doc.nodes ?? {}), ...templateNodes]) {
           const target = node?.entity?.transitionTo;
           if (target === undefined) continue;
           if (typeof target !== "string" || path.isAbsolute(target) || !/\.(vde|json)$/i.test(target)) throw new Error("Invalid relative level target.");

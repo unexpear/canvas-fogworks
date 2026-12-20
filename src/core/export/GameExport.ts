@@ -14,10 +14,12 @@ export interface GamePackage {
     /** Previous package-content hashes this build may adopt. Absent means none. Export copies the entry document's list. */
     saveMigrations?: { fromGameId: string; versions: readonly number[] }[];
 }
-export function gameDocumentTargets(content: string): string[] {
+
+/** A placed prefab already exists as ordinary live nodes. Unplaced templates have no runtime dependencies. */
+export function prepareGameLevel(content: string): { content: string; targets: string[] } {
     if (content.length > 32 * 1024 * 1024) throw new Error("A game level exceeds 32MB.");
     const doc = deserializeDocument(content);
-    if (doc.assets3d?.length || [...doc.nodes.values()].some(n => n.spatial3d)) throw new Error("Standalone HTML currently supports 2D games only.");
+    if ([...doc.nodes.values()].some(n => n.spatial3d)) throw new Error("Standalone HTML currently supports 2D games only.");
     const player = playerEntityId(doc.nodes.values());
     if (!player || !worldFrom(doc).bodies.has(player)) throw new Error("Mark one supported dynamic entity as Player before exporting.");
     const exclusions = runtimeExclusions(doc);
@@ -31,18 +33,35 @@ export function gameDocumentTargets(content: string): string[] {
             inspect(child);
         }
     };
-    inspect(JSON.parse(content));
-    return [...new Set([...doc.nodes.values()].flatMap(n => n.entity?.transitionTo ? [n.entity.transitionTo] : []))];
+    const raw = JSON.parse(content);
+    if (raw.document.prefabs !== undefined || raw.document.assets3d !== undefined) {
+        delete raw.document.assets3d;
+        delete raw.document.prefabs;
+        // Progress slots hash the shipped text. Keep the editor's two-space formatting
+        // or the image embedder's compact formatting when adding/removing a library.
+        const indent = content.startsWith("{\n  \"version\": ") ? 2 : undefined;
+        content = JSON.stringify(raw, null, indent);
+    }
+    inspect(raw);
+    const targets = [...new Set([...doc.nodes.values()].flatMap(n => n.entity?.transitionTo ? [n.entity.transitionTo] : []))];
+    return { content, targets };
+}
+
+export function gameDocumentTargets(content: string): string[] {
+    return prepareGameLevel(content).targets;
 }
 
 export function gameHtml(game: GamePackage, playerBundleBase64: string): string {
     if (!game.levels[game.entry] || Object.keys(game.levels).length > 32) throw new Error("Invalid game level graph.");
-    for (const level of Object.values(game.levels)) {
-        for (const target of gameDocumentTargets(level.content)) {
+    const levels: GamePackage["levels"] = Object.create(null);
+    for (const [id, level] of Object.entries(game.levels)) {
+        const { content, targets } = prepareGameLevel(level.content);
+        levels[id] = { ...level, content };
+        for (const target of targets) {
             if (!game.levels[level.links[target]]) throw new Error(`Unpackaged level transition: ${target}`);
         }
     }
-    const json = JSON.stringify(game).replace(/</g, "\\u003c");
+    const json = JSON.stringify({ ...game, levels }).replace(/</g, "\\u003c");
     if (json.length > 64 * 1024 * 1024) throw new Error("Standalone game exceeds the 64MB package limit.");
     if (!/^[A-Za-z0-9+/]+=*$/.test(playerBundleBase64)) throw new Error("Invalid player bundle.");
     return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">

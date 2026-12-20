@@ -8,10 +8,11 @@ const path = require("path");
 const { resolveConfined } = require("./confine");
 const imageTypes = { ".png": "png", ".jpg": "jpeg", ".jpeg": "jpeg", ".gif": "gif", ".webp": "webp", ".svg": "svg+xml", ".bmp": "bmp" };
 
-async function embedProjectImages(project, content) {
+async function embedProjectImages(project, content, { includePrefabs = true } = {}) {
     assertProjectSize(content);
     const parsed = JSON.parse(content), root = path.dirname(project);
     const pending = [parsed?.document?.nodes, parsed?.document?.tilesets];
+    if (includePrefabs) pending.push(parsed?.document?.prefabs);
     const cache = new Map(); let total = 0, expanded = 0, changed = false;
     while (pending.length) {
         const value = pending.pop();

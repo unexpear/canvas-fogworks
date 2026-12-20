@@ -105,6 +105,7 @@ const DRAWER_BUTTON: React.CSSProperties = {
  * and far short of a sheet.
  */
 export const SEQUENCE_IMPORT_MAX = 240;
+const IMAGE_PAGE_SIZE = 60;
 
 /**
  * The inverse, for a palette swatch: a colour from a FILE going into the colour control.
@@ -247,6 +248,14 @@ export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImpo
     const [assetFolder, setAssetFolder] = useState<string | null>(null);
     const [findings, setFindings] = useState<Capability[] | null>(null);
     const [assets, setAssets] = useState<{ path: string; name: string; relative: string }[]>([]);
+    const [imageSearch, setImageSearch] = useState("");
+    const [imagePage, setImagePage] = useState(0);
+    const matches = useMemo(() => {
+        const query = imageSearch.trim().toLowerCase();
+        return query ? assets.filter(file => file.relative.toLowerCase().includes(query)) : assets;
+    }, [assets, imageSearch]);
+    const firstImage = imagePage * IMAGE_PAGE_SIZE;
+    const lastImage = Math.min(matches.length, firstImage + IMAGE_PAGE_SIZE);
     const [busy, setBusy] = useState(false);
 
     /**
@@ -291,13 +300,20 @@ export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImpo
     };
 
     const browseAssets = async () => {
-        if (!api) return;
-        const folder = await api.pickFolder();
-        if (!folder) return;
+        if (!api || busy) return;
         setBusy(true);
         try {
+            const folder = await api.pickFolder();
+            if (!folder || !isProjectCurrent()) return;
+            const files = await api.readAssetFolder(folder);
+            if (!isProjectCurrent()) return;
             setAssetFolder(folder);
-            setAssets(await api.readAssetFolder(folder));
+            setAssets(files);
+            setImageSearch("");
+            setImagePage(0);
+            setImportNote(null);
+        } catch (error) {
+            if (isProjectCurrent()) setImportNote(`Could not open the image folder. ${error instanceof Error ? error.message : error}`);
         } finally { setBusy(false); }
     };
 
@@ -1207,10 +1223,29 @@ export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImpo
                         {busy ? "Reading…" : "Choose an asset folder…"}
                     </button>
                     {assetFolder && <div style={{ color: "#666", margin: "6px 0", wordBreak: "break-all" }}>{assetFolder}</div>}
-                    {sequences.length > 0 && (
+                    {importNote && <div role="status" style={{ marginBottom: 6 }}>{importNote}</div>}
+                    {assets.length > 0 && (
+                        <>
+                            <input type="search" aria-label="Search images" placeholder="Search file or folder…"
+                                value={imageSearch} onChange={event => { setImageSearch(event.target.value); setImagePage(0); }}
+                                style={{ ...DRAWER_BUTTON, cursor: "text", background: UI.bg }} />
+                            <div style={{ display: "flex", alignItems: "baseline", gap: 4, marginBottom: 6 }}>
+                                <span aria-live="polite" style={{ flex: 1 }}>
+                                    {matches.length ? `${firstImage + 1}–${lastImage} of ${matches.length}` : "No matching images"}
+                                </span>
+                                {matches.length > IMAGE_PAGE_SIZE && <>
+                                    <button disabled={imagePage === 0} style={{ ...DRAWER_BUTTON, width: "auto" }}
+                                        onClick={() => setImagePage(imagePage - 1)}>Previous</button>
+                                    <button disabled={lastImage >= matches.length} style={{ ...DRAWER_BUTTON, width: "auto" }}
+                                        onClick={() => setImagePage(imagePage + 1)}>Next</button>
+                                </>}
+                            </div>
+                        </>
+                    )}
+                    {sequences.length > 0 && !imageSearch.trim() && (
                         <>
                             <label style={INSPECTOR_LABEL}>Numbered runs in this folder</label>
-                            <div style={{ marginBottom: 8 }}>
+                            <div style={{ marginBottom: 8, maxHeight: 132, overflowY: "auto" }}>
                                 {sequences.map(s => {
                                     const tooMany = s.frames.length > SEQUENCE_IMPORT_MAX;
                                     return (
@@ -1246,9 +1281,10 @@ export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImpo
                         </>
                     )}
                     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 4 }}>
-                        {assets.slice(0, 300).map(a => (
+                        {matches.slice(firstImage, lastImage).map(a => (
                             <button
                                 key={a.path}
+                                disabled={busy}
                                 title={`${a.relative} — click to place on the canvas`}
                                 onClick={async () => {
                                     setBusy(true);

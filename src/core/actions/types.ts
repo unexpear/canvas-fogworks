@@ -52,6 +52,11 @@ export function isDocumentDeltaKey(key: string): boolean {
     return key === DOCUMENT_DELTA_KEY || key.startsWith(`${DOCUMENT_DELTA_KEY}:`);
 }
 
+interface Reparent {
+    parent: string | null;
+    index?: number;
+}
+
 /**
  * What one action wants done to one node.
  *
@@ -75,10 +80,13 @@ export type NodeDelta =
         index?: number;
     }
     | { kind: "delete" }
+    /** Replace authored properties during prefab sync. The node's own links are ignored.
+     * Only a separate reparent action merged by a transaction supplies `reparent`. */
+    | { kind: "replaceNode"; node: Node; reparent?: Reparent }
     | {
         kind: "patch";
         /** Move within the tree. Applied before the property patches below. */
-        reparent?: { parent: string | null; index?: number };
+        reparent?: Reparent;
         geometry?: Partial<Geometry>;
         transform?: Partial<Transform>;
         style?: Partial<Style>;
@@ -186,6 +194,7 @@ export type NodeDelta =
     | { kind: "screen"; screen: { width: number; height: number } | undefined }
     /** Stable imported 3D assets (schema 74), replaced as one validated table. */
     | { kind: "assets3d"; assets3d: Asset3D[] | undefined }
+    | { kind: "prefabs"; prefabs: ProjectDocument["prefabs"] }
     | { kind: "behaviorAssets"; behaviorAssets: import("../document/BehaviorAssets").BehaviorAsset[] | undefined }
     | { kind: "gameplayVariables"; gameplayVariables: import("../document/GameplayData").GameplayVariable[] | undefined }
     | { kind: "behaviorFunctions"; behaviorFunctions: import("../document/BehaviorFunctions").BehaviorFunction[] | undefined }
@@ -239,6 +248,7 @@ export interface DocumentSnapshot {
     lights?: ProjectDocument["lights"];
     ambient?: ProjectDocument["ambient"];
     assets3d?: ProjectDocument["assets3d"];
+    prefabs?: ProjectDocument["prefabs"];
     behaviorAssets?: ProjectDocument["behaviorAssets"];
     gameplayVariables?: ProjectDocument["gameplayVariables"];
     behaviorFunctions?: ProjectDocument["behaviorFunctions"];

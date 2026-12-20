@@ -7,7 +7,10 @@
      The frozen contracts summarised here are unchanged.
      api surface pins exact history retention. Schema and milestone claims are unchanged. -->
 
-> **Frozen contracts · schema v91 (app v0.0.5) · current through project recovery, gameplay rules, offline 2D export and native mesh playback.**
+> **Frozen contracts · schema v92 (app v0.0.5) · current through project recovery, gameplay rules, offline 2D export and native mesh playback.**
+
+Open **Library** beside **Logic** for [asset management and linked prefabs](PRODUCTION-WORK.md#project-library).
+The [scene transfer guide](PRODUCTION-WORK.md#move-a-scene-between-projects) explains how to share a single-root `.vde` between projects.
 
 Current workflow scope, limits, commands and measured budgets: [Production workflows](PRODUCTION-WORK.md).
 [Build a no-code game behavior](BEHAVIOR-GRAPHS.md#build-your-first-graph) with

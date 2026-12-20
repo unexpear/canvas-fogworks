@@ -21,7 +21,7 @@
 <!-- re-read 2026-08-10 for schema 64: `Node.className` and `Node.userData` are documented
      below. The earlier note stands — the rectangle gesture added no field. -->
 
-> 🔒 Frozen contract · schema v91 (app v0.0.5). Types are in `src/core/document/`.
+> 🔒 Frozen contract · schema v92 (app v0.0.5). Types are in `src/core/document/`.
 
 Schema 86 adds optional `Node.spatial3d.blockout`: editable box/wall/ramp dimensions, stair
 count, or room thickness/ceiling. Geometry buffers are derived, not persisted. Dimensions are
@@ -138,6 +138,7 @@ The complete, authoritative state of a project (`Document.ts`).
 interface ProjectDocument {
   version: string;                 // = SCHEMA_VERSION on new docs (NEVER the app version)
   metadata: DocumentMetadata;
+  prefabs?: ProjectPrefab[];        // schema 92, editor library and instance bindings
   nodes: Map<string, Node>;        // UUID → Node, O(1) lookup
   rootNodeUuids: string[];         // top-level nodes, in order
   variables: VariableStore;        // design tokens — LIVE at schema 19 (see VariableStore below)
@@ -156,6 +157,21 @@ interface DocumentMetadata {       // runtime shape (date is a live Date)
 - The tree is expressed by `rootNodeUuids` + each node's `parent`/`children`, not by nesting.
 - New documents are stamped `SCHEMA_VERSION`. `createEmptyDocument()` returns a valid empty document
   (`"Untitled Prototype"`, `created_by: "system"`, empty maps/arrays).
+
+## Linked prefabs (schema 92)
+
+`ProjectPrefab` stores an ID, display name, root ID, standalone node array and instance
+bindings. Each binding pairs every template ID with one unique live node ID and names its
+live root. Template IDs are private to their hierarchy. Older projects omit the field.
+The limits and validation rules live in [Prefabs.ts](../src/core/document/Prefabs.ts).
+Each hierarchy must form a single valid tree. A node may belong to at most one binding.
+Deleting a bound node drops the corresponding link. Loading tolerates a missing target so
+that an interrupted edit can still be opened. Instance edits are stored on live nodes.
+Overrides are calculated against the mapped template, with no second override log.
+
+[Prefab actions](../src/core/actions/PrefabAction.ts) validate the combined result before
+adoption. Game exports retain placed nodes and strip the project library. See the
+[editing and transfer workflow](PRODUCTION-WORK.md#project-library).
 
 ## Node
 
@@ -1257,6 +1273,7 @@ interface SerializedDocument {
   version: string;
   document: {
     metadata: SerializedMetadata;
+    prefabs?: ProjectPrefab[];
     nodes: Record<string, Node>;        // Map flattened to an object
     rootNodeUuids: string[];
     variables: ProjectDocument["variables"];

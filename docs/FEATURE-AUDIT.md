@@ -6,6 +6,10 @@ This includes composed 2D animation in 3D scenes and bounded native glTF TRS ani
 and two-clip pose blending. GPU skinning covers skins of at most 16 joints, with CPU skinning as the fallback and reference. Morph weights, automatic crossfades and component-instance playback are included. Blend trees, animation events and root motion remain open.
 See [Animation workflow](ANIMATION.md).
 
+The [project library](PRODUCTION-WORK.md#project-library) indexes tile images and
+embedded sprite sources alongside 3D assets. Native Fogworks scenes can be shared as
+single-root `.vde` files. Unity binary prefab import remains outside this workflow.
+
 For playable tilemaps, the exported 2D HTML includes [keyboard, gamepad and touch controls](GAMEPLAY-FOUNDATIONS.md#named-input-actions).
 These are player preferences. Exporting a map as TMX leaves them out.
 

@@ -38,6 +38,7 @@ export function applyMutationsToDocument(
     doc: ProjectDocument,
     propertyDeltas: Map<string, NodeDelta>
 ): void {
+    let deleted = false;
     propertyDeltas.forEach((delta, nodeId) => {
         switch (delta.kind) {
             case "add": {
@@ -57,6 +58,7 @@ export function applyMutationsToDocument(
             }
 
             case "delete": {
+                deleted = true;
                 const node = doc.nodes.get(nodeId);
                 if (node) detach(doc, node, nodeId);
                 doc.nodes.delete(nodeId);
@@ -64,8 +66,12 @@ export function applyMutationsToDocument(
                 return;
             }
 
+            case "replaceNode":
             case "patch": {
                 const node = doc.nodes.get(nodeId);
+                if (delta.kind === "replaceNode" && (!node || delta.node.id !== nodeId)) {
+                    throw new Error(`Cannot replace missing or mismatched node "${nodeId}".`);
+                }
                 if (!node) return;
 
                 if (delta.reparent) {
@@ -101,6 +107,16 @@ export function applyMutationsToDocument(
                         doc.rootNodeUuids.splice(at, 0, nodeId);
                         node.parent = null;
                     }
+                }
+
+                if (delta.kind === "replaceNode") {
+                    // Keep the live links, including any explicit reparent above. Copy the
+                    // authored values so future edits cannot mutate a shared template.
+                    const replacement: Node = JSON.parse(JSON.stringify(delta.node));
+                    replacement.parent = node.parent;
+                    replacement.children = node.children;
+                    doc.nodes.set(nodeId, replacement);
+                    return;
                 }
 
                 if (delta.geometry) Object.assign(node.geometry, delta.geometry);
@@ -222,6 +238,7 @@ export function applyMutationsToDocument(
                 doc.assets3d = delta.assets3d;
                 return;
             }
+            case "prefabs": { doc.prefabs = delta.prefabs; return; }
             case "behaviorAssets": { doc.behaviorAssets=delta.behaviorAssets; return; }
             case "gameplayVariables": { doc.gameplayVariables=delta.gameplayVariables; return; }
             case "behaviorFunctions": { doc.behaviorFunctions=delta.behaviorFunctions; return; }
@@ -248,4 +265,17 @@ export function applyMutationsToDocument(
             }
         }
     });
+
+    // A partial hierarchy can no longer be refreshed from its template. Detach the
+    // affected instance, leaving the surviving nodes and other instances intact.
+    // Scan once per edit, including multi-node deletes and transactions.
+    if (deleted && doc.prefabs?.length) {
+        const prior = doc.prefabs;
+        const next = prior.map(prefab => {
+            const instances = prefab.instances.filter(instance =>
+                !instance.nodeIds.some(pair => propertyDeltas.get(pair.nodeId)?.kind === "delete"));
+            return instances.length === prefab.instances.length ? prefab : { ...prefab, instances };
+        });
+        if (next.some((prefab, index) => prefab !== prior[index])) doc.prefabs = next;
+    }
 }

@@ -75,3 +75,26 @@ test("a folder without hard links still refuses replacement and failed writes le
     expect(readFileSync(destination, "utf8")).toBe("retained");
     expect(readdirSync(temp).sort()).toEqual(["entry.vde", "game.html"]);
 });
+
+test("entry and linked levels omit editor templates before resolving their images", async () => {
+    const entry = gameReference(), next = gameReference();
+    entry.nodes.get("goal")!.entity!.transitionTo = "next.vde";
+    for (const doc of [entry, next]) {
+        const goal = doc.nodes.get("goal")!;
+        doc.prefabs = [{
+            id: "template", name: "Template", rootId: "image",
+            nodes: [{ ...goal, type: "core.image", src: "missing.png", id: "image", parent: null, children: [] }],
+            instances: [{ rootId: "goal", nodeIds: [{ templateId: "image", nodeId: "goal" }] }]
+        }];
+    }
+    const linked = serializeDocument(next);
+    writeFileSync(join(temp, "next.vde"), linked);
+    const game = await collectGameLevels(project, serializeDocument(entry));
+    expect(Object.keys(game.levels)).toHaveLength(2);
+    for (const level of Object.values(game.levels)) {
+        const raw = JSON.parse(level.content);
+        expect(raw.document.prefabs).toBeUndefined();
+        expect(raw.document.nodes.goal.id).toBe("goal");
+    }
+    expect(readFileSync(join(temp, "next.vde"), "utf8")).toBe(linked);
+});

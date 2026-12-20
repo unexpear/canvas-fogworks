@@ -4,7 +4,7 @@
  */
 import { constants, promises as fs, realpathSync } from "fs";
 import * as path from "path";
-import { gameDocumentTargets, GamePackage } from "../core/export/GameExport";
+import { prepareGameLevel, GamePackage } from "../core/export/GameExport";
 const { linkedLevelPath, readLinkedLevel } = require("./linkedLevel");
 const { embedProjectImages } = require("./projectImages");
 const { saveMigrationsFromDocument } = require("../runtime/saveMigrationTable");
@@ -17,11 +17,13 @@ export async function collectGameLevels(project: string | null, liveContent: str
         const prior = seen.get(file);
         if (prior) return prior;
         if (seen.size >= 32) throw new Error("Game export exceeds 32 levels.");
-        const content: string = live === undefined ? await readLinkedLevel(file)
-            : project ? await embedProjectImages(file, live) : live;
+        const options = { includePrefabs: false };
+        const source: string = live === undefined ? await readLinkedLevel(file, options)
+            : project ? await embedProjectImages(file, live, options) : live;
+        const { content, targets } = prepareGameLevel(source);
         total += content.length;
         if (total > 64 * 1024 * 1024) throw new Error("Game export exceeds 64MB.");
-        const targets = gameDocumentTargets(content), id = `level${seen.size}`;
+        const id = `level${seen.size}`;
         seen.set(file, id);
         levels[id] = { content, links: Object.create(null) };
         for (const target of targets) {

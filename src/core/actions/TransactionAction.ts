@@ -9,38 +9,19 @@
 import { Action } from "./Action";
 import { ProjectDocument, ReadonlyDocument } from "../document/Document";
 import { Node } from "../document/Node";
-import { MutationResult, ActionPayload, NodeDelta, DOCUMENT_DELTA_KEY,
+import { MutationResult, ActionPayload, NodeDelta,
     documentDeltaKey, isDocumentDeltaKey } from "./types";
 import { applyMutationsToDocument } from "./applyMutations";
 
 /** Deep, independent copy of a document for in-transaction simulation. */
 function cloneWorkingDocument(doc: ReadonlyDocument): ProjectDocument {
-    return {
-        version: doc.version,
-        metadata: JSON.parse(JSON.stringify(doc.metadata)),
-        nodes: new Map(
-            Array.from(doc.nodes.entries()).map(([k, v]) => [k, JSON.parse(JSON.stringify(v)) as Node])
-        ),
-        rootNodeUuids: [...doc.rootNodeUuids],
-        variables: JSON.parse(JSON.stringify(doc.variables)),
-        activeTheme: doc.activeTheme,
-        // Document-level fields a transaction does not TOUCH must still survive it. This clone
-        // listed the ones that existed when it was written, so every field added since was
-        // dropped by any transaction that ran — silently, because a lost field looks exactly
-        // like one nobody set. That is the same hand-written-list hazard `applyMutations` and
-        // `mergePatch` both had; here it cost the active state and then the whole timeline.
-        activeState: doc.activeState,
-        timeline: doc.timeline,
-        frame: doc.frame,
-        // AND THE FIELDS THIS LIST KEEPS FORGETTING. The comment above says every field added since
-        // this was written was dropped by any transaction that ran; it then went on to omit the
-        // clips, the lighting and the tilesets. An action inside a transaction reading `doc.tilesets`
-        // would see none, which for an import that sets them and then places layers is fatal.
-        clips: doc.clips as ProjectDocument["clips"],
-        lights: doc.lights as ProjectDocument["lights"],
-        ambient: doc.ambient,
-        tilesets: doc.tilesets as ProjectDocument["tilesets"]
-    };
+    // Carry all project-level fields (including template dependencies) into simulation.
+    // JSON handles the plain values, with special treatment for the node map and date.
+    const { nodes, ...fields } = doc;
+    const copy: ProjectDocument = JSON.parse(JSON.stringify(fields));
+    copy.metadata.date = new Date(doc.metadata.date.getTime());
+    copy.nodes = new Map(Array.from(nodes, ([id, node]) => [id, JSON.parse(JSON.stringify(node)) as Node]));
+    return copy;
 }
 
 type PatchDelta = Extract<NodeDelta, { kind: "patch" }>;
@@ -115,28 +96,11 @@ export class TransactionAction extends Action {
         // had. This set makes the documented net-no-op skip actually fire.
         const everAdded = new Set<string>();
         const propertyEdits = new Map<string, PatchDelta>();
-        // The LAST document-level (variables/theme) delta wins. Each component action builds
-        // its delta from the WORKING document at execute time, so a later "switch theme"
-        // already carries an earlier "set variable" — last-wins loses nothing.
-        // Document-level deltas travel under ONE key but are not one VALUE: the variable store
-        // and the active state are independent, so a transaction touching both must keep both.
-        // A single slot would silently drop whichever came first.
-        let variablesDelta: Extract<NodeDelta, { kind: "variables" }> | null = null;
-        let activeStateDelta: Extract<NodeDelta, { kind: "activeState" }> | null = null;
-        let timelineDelta: Extract<NodeDelta, { kind: "timeline" }> | null = null;
-        let lightingDelta: Extract<NodeDelta, { kind: "lighting" }> | null = null;
-        // LAST WINS, like every other document-level value here: each action builds its delta
-        // from the working document, so an import that sets the clock and then the clips it
-        // indexes into composes in the order it was written.
-        let clipsDelta: Extract<NodeDelta, { kind: "clips" }> | null = null;
-        let tilesetsDelta: Extract<NodeDelta, { kind: "tilesets" }> | null = null;
-        let backgroundDelta: Extract<NodeDelta, { kind: "background" }> | null = null;
-        let screenDelta: Extract<NodeDelta, { kind: "screen" }> | null = null;
-        let gameplayVariablesDelta: Extract<NodeDelta, {kind:"gameplayVariables"}> | null = null;
-        let behaviorFunctionsDelta: Extract<NodeDelta, {kind:"behaviorFunctions"}> | null = null;
-        let saveMigrationsDelta: Extract<NodeDelta, { kind: "saveMigrations" }> | null = null;
-        let behaviorAssetsDelta: Extract<NodeDelta, { kind: "behaviorAssets" }> | null = null;
-        let assets3dDelta: Extract<NodeDelta, { kind: "assets3d" }> | null = null;
+        const replacements = new Set<string>();
+        const initialPrefabs = working.prefabs;
+        // Document deltas are whole values. Keep the last one of each kind, so a
+        // transaction can import shared assets and place a prefab in the same edit.
+        const documentDeltas = new Map<string, NodeDelta>();
 
         for (const action of this.componentActions) {
             action.rebind(working);
@@ -161,35 +125,15 @@ export class TransactionAction extends Action {
                     deletedIds.add(nodeId);
                     addedIds.delete(nodeId);
                     propertyEdits.delete(nodeId);
-                } else if (delta.kind === "variables") {
-                    variablesDelta = delta;
-                } else if (delta.kind === "activeState") {
-                    activeStateDelta = delta;
-                } else if (delta.kind === "timeline") {
-                    timelineDelta = delta;
-                } else if (delta.kind === "lighting") {
-                    lightingDelta = delta;
-                } else if (delta.kind === "clips") {
-                    clipsDelta = delta;
-                } else if (delta.kind === "tilesets") {
-                    tilesetsDelta = delta;
-                } else if (delta.kind === "background") {
-                    backgroundDelta = delta;
-                } else if (delta.kind === "screen") {
-                    screenDelta = delta;
-                } else if (delta.kind === "gameplayVariables") {
-                    gameplayVariablesDelta = delta;
-                } else if (delta.kind === "behaviorFunctions") {
-                    behaviorFunctionsDelta = delta;
-                } else if (delta.kind === "saveMigrations") {
-                    saveMigrationsDelta = delta;
-                } else if (delta.kind === "behaviorAssets") {
-                    behaviorAssetsDelta = delta;
-                } else if (delta.kind === "assets3d") {
-                    assets3dDelta = delta;
-                } else {
+                    replacements.delete(nodeId);
+                } else if (delta.kind === "replaceNode") {
+                    replacements.add(nodeId);
+                    if (delta.reparent) propertyEdits.set(nodeId, { kind: "patch", reparent: delta.reparent });
+                } else if (delta.kind === "patch") {
                     const prev = propertyEdits.get(nodeId) ?? { kind: "patch" as const };
                     propertyEdits.set(nodeId, mergePatch(prev, delta));
+                } else {
+                    documentDeltas.set(delta.kind, delta);
                 }
             }
 
@@ -206,9 +150,16 @@ export class TransactionAction extends Action {
             const node = working.nodes.get(id);
             if (node) finalDeltas.set(id, { kind: "add", node });
         }
+        // A replacement carries the final simulated state, including patches that ran
+        // before or after it. Forward any explicit move separately from the node's links.
+        for (const id of replacements) {
+            if (addedIds.has(id)) continue;
+            const reparent = propertyEdits.get(id)?.reparent;
+            finalDeltas.set(id, { kind: "replaceNode", node: working.nodes.get(id)!, ...(reparent && { reparent }) });
+        }
         // Pre-existing nodes that were only edited.
         for (const [id, deltas] of propertyEdits) {
-            if (addedIds.has(id) || deletedIds.has(id)) continue;
+            if (addedIds.has(id) || deletedIds.has(id) || replacements.has(id)) continue;
             finalDeltas.set(id, deltas);
         }
         // Pre-existing nodes that were deleted (a node added then deleted in the
@@ -217,20 +168,11 @@ export class TransactionAction extends Action {
             if (everAdded.has(id)) continue; // created and destroyed within the transaction
             finalDeltas.set(id, { kind: "delete" });
         }
-        // The net document-level state, one slot PER KIND. This used to be one slot in total, and
-        // a transaction touching two document-level things was REFUSED — the right call while the
-        // alternative was losing one silently, but it made a legitimate edit impossible: a clock
-        // and the named ranges that index INTO it are one act, and an Aseprite import performs
-        // exactly that. Keying by kind lets them coexist without reintroducing the loss, because
-        // two deltas of the SAME kind still collapse last-wins, which is what they always did.
-        //
-        // `applyMutations` was already indifferent — "the key is ignored, the KIND carries the
-        // meaning" — so the change is confined to who may share the map.
-        const documentDeltas = [variablesDelta, activeStateDelta, timelineDelta, lightingDelta,
-            clipsDelta, tilesetsDelta, backgroundDelta, screenDelta, assets3dDelta, behaviorAssetsDelta, gameplayVariablesDelta, behaviorFunctionsDelta, saveMigrationsDelta].filter(d => d !== null);
-        for (const delta of documentDeltas) {
-            finalDeltas.set(documentDeltaKey((delta as NodeDelta & { kind: string }).kind), delta as NodeDelta);
+        // A delete may have detached one instance since the last explicit library edit.
+        if (working.prefabs !== initialPrefabs) {
+            documentDeltas.set("prefabs", { kind: "prefabs", prefabs: working.prefabs });
         }
+        for (const [kind, delta] of documentDeltas) finalDeltas.set(documentDeltaKey(kind), delta);
 
         return {
             // The document-delta keys are NOT node ids — leaking one would seed the geometry

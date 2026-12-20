@@ -140,8 +140,8 @@ import { Action } from "../core/actions/Action";
 import { ReadonlyDocument, ProjectDocument } from "../core/document/Document";
 import { AddNodeAction } from "../core/actions/AddNodeAction";
 import { asset3DImportActions, environment3DImportActions,
-    LoadedAsset3D, rehydrateAssets3D, rehydrateEnvironments3D } from "./Asset3DImportWorkflow";
-import { buildFrame3D, MeshAsset3D } from "../renderer/Scene3D";
+    LoadedAsset3D } from "./Asset3DImportWorkflow";
+import { buildFrame3D } from "../renderer/Scene3D";
 import { HdrEnvironmentImage } from "../renderer/HdrEnvironment";
 import { disposeWebGL3D, emitWebGL3D, invalidateWebGL3DSource, lastWebGL3DFailure,
     pickWebGL3D } from "../renderer/emitWebGL3D";
@@ -160,6 +160,10 @@ import { InputSettingsHost } from "./InputSettingsHost";
 import { SetSpatial3DAction } from "../core/actions/SetSpatial3DAction";
 import { dollyCamera3D, orbitCamera3D, panCamera3D } from "../renderer/CameraOrbit3D";
 import { RuntimeControls, Workspace, WorkspaceControls, WORKSPACES } from "./AppShellControls";
+import { findPrefabInstance } from "../core/document/PrefabInstances";
+import { ProjectLibrary } from "./ProjectLibrary";
+import { ProjectAssetCache } from "./ProjectAssetCache";
+import { meshPlacementActions } from "./ProjectAssetIndex";
 import { FoldersDrawer } from "./FoldersDrawer";
 import { bindImportPlacement } from "./ImportPlacement";
 import { NodeInspectorSections } from "./NodeInspectorSections";
@@ -431,6 +435,9 @@ export function App() {
  */
     const [lastShape, setLastShape] = useState<ShapeKind>("rectangle");
     const [workspace, setWorkspace] = useState<Workspace>("design");
+    const [libraryOpen, setLibraryOpen] = useState<false | "auto" | "scenes">(false);
+    const libraryOpenRef = useRef(false);
+    libraryOpenRef.current = !!libraryOpen;
     const [logicOpen, setLogicOpen] = useState(false);
     const logicCommands = useRef<LogicCommands>(null);
     const logicOpenRef = useRef(false);
@@ -573,8 +580,10 @@ export function App() {
 
     const canvasRef = useRef<HTMLDivElement>(null);
     /** Decoded mesh arrays are derived runtime state, keyed by persisted asset id. */
-    const meshLibrary3dRef = useRef<Map<string, MeshAsset3D>>(new Map());
-    const environmentLibrary3dRef = useRef<Map<string, HdrEnvironmentImage>>(new Map());
+    const [assetCache] = useState(() => new ProjectAssetCache(key => {
+        const canvas = canvasRef.current?.firstElementChild;
+        if (canvas instanceof HTMLCanvasElement) invalidateWebGL3DSource(canvas, key);
+    }));
     const world3dRef = useRef<World3DState | null>(null);
     const world3dLastAtRef = useRef<number | null>(null);
     const campaignRef = useRef(emptyCampaign());
@@ -715,6 +724,15 @@ export function App() {
             truncated: dispatcher.hasTruncatedHistory()
         }));
     }, []);
+
+    const assetTable = dispatcher.getDocument().assets3d;
+    const assetProject = currentFilePathRef.current;
+    useEffect(() => {
+        if (!window.electronAPI || !assetProject) return;
+        void assetCache.sync(window.electronAPI, assetProject, assetTable ?? [], refresh)
+            .catch(error => setFileStatus("Could not load project assets. " + String(error)));
+    }, [assetCache, assetProject, assetTable, projectGeneration, refresh]);
+    useEffect(() => () => assetCache.clear(), [assetCache]);
 
     const selectedNodeId = ui.selectedNodeId;
     // THE BRUSH'S TARGET, resolved here only to say so in the toolbar. `RasterTool` decides for
@@ -1174,8 +1192,8 @@ export function App() {
             if (workspaceRef.current.id === "3d") {
                 const doc = dispatcher.getDocument();
                 const selected = es.selectedNodeIds.length === 1 ? es.selectedNodeIds[0] : null;
-                const frame = buildFrame3D(doc, meshLibrary3dRef.current, rect.width, rect.height,
-                    environmentLibrary3dRef.current);
+                const frame = buildFrame3D(doc, assetCache.meshes, rect.width, rect.height,
+                    assetCache.environments);
                 const cameraGesture = (e.altKey && e.button === 0) || e.button === 1;
                 if (cameraGesture && frame.cameraNodeId) {
                     const cameraNode = doc.nodes.get(frame.cameraNodeId);
@@ -1292,7 +1310,7 @@ export function App() {
             projectToolsRef.current!.controller.onMouseUp(e);
         };
         const handleKeyDown = (e: KeyboardEvent) => {
-            if (logicOpenRef.current) return;
+            if (logicOpenRef.current || libraryOpenRef.current) return;
             const toolController = projectToolsRef.current!.controller;
             // WHILE PLAYING THE KEYBOARD IS THE GAME'S, and it takes the key before any shortcut
             // sees it. THE COLLISION IS THE ARROWS, and it is not a tidiness question: an arrow is
@@ -1382,8 +1400,8 @@ export function App() {
             const rect = target.getBoundingClientRect();
             if (workspaceRef.current.id === "3d") {
                 const doc = dispatcher.getDocument();
-                const frame = buildFrame3D(doc, meshLibrary3dRef.current, rect.width, rect.height,
-                    environmentLibrary3dRef.current);
+                const frame = buildFrame3D(doc, assetCache.meshes, rect.width, rect.height,
+                    assetCache.environments);
                 const cameraNode = frame.cameraNodeId ? doc.nodes.get(frame.cameraNodeId) : null;
                 if (frame.cameraNodeId && cameraNode?.spatial3d?.camera) {
                     const next = dollyCamera3D(copySpatial3D(cameraNode.spatial3d), orbitTarget3dRef.current,
@@ -1749,8 +1767,8 @@ export function App() {
                 canvas.style.height = `${host.clientHeight}px`;
                 const scene3d = es.playing && world3dRef.current ? gameplayFrame3D(doc, world3dRef.current) : doc;
                 const runtimeAssets = es.playing && runtimeProjectRef.current.document ? runtimeProjectRef.current : null;
-                const frame3d = buildFrame3D(scene3d, runtimeAssets?.meshes ?? meshLibrary3dRef.current, host.clientWidth, host.clientHeight,
-                    runtimeAssets?.environments ?? environmentLibrary3dRef.current, es.playing ? world3dRef.current?.time ?? 0 : (es.frame ?? 0) / (doc.timeline?.fps ?? 24));
+                const frame3d = buildFrame3D(scene3d, runtimeAssets?.meshes ?? assetCache.meshes, host.clientWidth, host.clientHeight,
+                    runtimeAssets?.environments ?? assetCache.environments, es.playing ? world3dRef.current?.time ?? 0 : (es.frame ?? 0) / (doc.timeline?.fps ?? 24));
                 if (frame3d.diagnostics?.length) setFileStatus(frame3d.diagnostics[0]);
                 if (!emitWebGL3D(canvas, frame3d, window.devicePixelRatio || 1)) {
                     host.dataset.vdeGlFallback = lastWebGL3DFailure() ?? "3D WebGL unavailable";
@@ -1896,8 +1914,8 @@ export function App() {
         cameraDrag3dRef.current = null;
         orbitTarget3dRef.current = { x: 0, y: 0, z: 0 };
         projectGenerationRef.current++;
-        meshLibrary3dRef.current.clear();
-        environmentLibrary3dRef.current.clear();
+        setLibraryOpen(false);
+        assetCache.clear();
     };
 
     const startUntitledProject = (exercise?: () => ProjectDocument) => {
@@ -1939,6 +1957,8 @@ export function App() {
              * renderer is a real state, and it should degrade to a dead click, not a crash.
              */
             api.onMenuCommand((command: string) => {
+                if (libraryOpenRef.current && !command.startsWith("file.") && !["edit.undo", "edit.redo"].includes(command)) return;
+                if (command === "file.export") setLibraryOpen(false);
                 if (logicOpenRef.current && !command.startsWith("file.")) {
                     logicCommands.current?.run(command);
                     return;
@@ -2036,33 +2056,10 @@ export function App() {
                 saveTo,
                 beforeOpen: confirmLeaveProject,
                 reportError: (message, error) => setFileStatus(`${message}: ${String(error)}`),
-                afterOpen: ({ filePath }) => {
+                afterOpen: () => {
                     resetProjectRuntime();
                     projectSession.adopt();
                     setFileStatus("Opened.");
-                    const generation = projectGenerationRef.current;
-                    const assets = dispatcher.getDocument().assets3d ?? [];
-                    void rehydrateAssets3D(api, filePath, assets).then(({ meshes, failures }) => {
-                        if (generation !== projectGenerationRef.current
-                            || currentFilePathRef.current !== filePath) return;
-                        // Preserve anything imported while the persisted files were loading.
-                        for (const [id, mesh] of meshLibrary3dRef.current) meshes.set(id, mesh);
-                        meshLibrary3dRef.current = meshes;
-                        for (const failure of failures) {
-                            console.warn(`Could not reload 3D asset ${failure.source}: ${failure.error.message}`);
-                        }
-                        refresh();
-                    }).catch(error => console.error("3D asset reload failed:", error));
-                    void rehydrateEnvironments3D(api, filePath, assets).then(({ environments, failures }) => {
-                        if (generation !== projectGenerationRef.current
-                            || currentFilePathRef.current !== filePath) return;
-                        for (const [id, image] of environmentLibrary3dRef.current) environments.set(id, image);
-                        environmentLibrary3dRef.current = environments;
-                        for (const failure of failures) {
-                            console.warn(`Could not reload HDR environment ${failure.source}: ${failure.error.message}`);
-                        }
-                        refresh();
-                    }).catch(error => console.error("HDR environment reload failed:", error));
                 }
             })
         ];
@@ -2232,14 +2229,12 @@ export function App() {
         const doc = dispatcher.getDocument();
         const plan = asset3DImportActions(doc, relative, name, generateUUID, loaded.materials);
         if (dispatcher.dispatchAction(new TransactionAction(doc, "import-3d", plan.actions)).success) {
-            meshLibrary3dRef.current.set(plan.assetId, loaded.mesh);
-            const liveCanvas = canvasRef.current?.firstElementChild;
-            if (liveCanvas instanceof HTMLCanvasElement) invalidateWebGL3DSource(liveCanvas, relative);
+            assetCache.install(projectFilePath, { kind: "mesh", source: relative, ids: [plan.assetId], mesh: loaded.mesh });
             es.selectedNodeIds = [plan.modelId];
             setWorkspace("3d");
         }
         refresh();
-    }, [dispatcher, es, refresh]);
+    }, [assetCache, dispatcher, es, refresh]);
 
     const importEnvironment3D = useCallback(async (filePath: string, name: string,
                                                     image: HdrEnvironmentImage) => {
@@ -2254,12 +2249,10 @@ export function App() {
         const doc = dispatcher.getDocument();
         const plan = environment3DImportActions(doc, relative, name, generateUUID);
         if (dispatcher.dispatchAction(new TransactionAction(doc, "import-hdr-environment", plan.actions)).success) {
-            environmentLibrary3dRef.current.set(plan.assetId, image);
-            const liveCanvas = canvasRef.current?.firstElementChild;
-            if (liveCanvas instanceof HTMLCanvasElement) invalidateWebGL3DSource(liveCanvas, plan.assetId);
+            assetCache.install(projectFilePath, { kind: "texture", source: relative, ids: [plan.assetId], image });
             es.selectedNodeIds = [plan.nodeId]; setWorkspace("3d"); refresh();
         }
-    }, [dispatcher, es, refresh]);
+    }, [assetCache, dispatcher, es, refresh]);
 
     const addBlockout3D = useCallback((kind:BlockoutShape["kind"])=>{
         const doc=dispatcher.getDocument(),id=generateUUID();
@@ -2538,6 +2531,13 @@ export function App() {
                 ? (es.isDragging ? "grabbing" : "grab")
                 : "default");
 
+    const selectionLink = useMemo(() => selectedNodeId ? findPrefabInstance(dispatcher.getDocument(), selectedNodeId) : null,
+        [selectedNodeId, dispatcher, dispatcher.getDocument().prefabs]);
+    const openLibrary = (tab: "auto" | "scenes") => {
+        es.playingTimeline = false;
+        setEditingTextId(null);
+        setLibraryOpen(tab);
+    };
     const openLogic = () => {
         es.playingTimeline = false;
         setEditingTextId(null);
@@ -2611,6 +2611,42 @@ export function App() {
 
     return (
         <div style={{ display: "flex", flexDirection: "column", height: "100vh", background: UI.bg, color: UI.text }}>
+            {libraryOpen && <ProjectLibrary initialScenes={libraryOpen === "scenes"} key={projectGeneration} dispatcher={dispatcher} selectedId={selectedNodeId}
+                getProjectPath={() => currentFilePathRef.current}
+                isProjectCurrent={() => projectGeneration === projectGenerationRef.current}
+                failures={assetCache.failures}
+                loaded={new Set([...assetCache.meshes.keys(), ...assetCache.environments.keys()])}
+                onSelect={id => {
+                    es.selectedNodeIds = [id];
+                    if (dispatcher.getDocument().nodes.get(id)?.spatial3d) pickWorkspace("3d");
+                    else if (workspace === "3d") pickWorkspace("design");
+                    refresh();
+                }}
+                onBrowse={window.electronAPI ? () => { setLibraryOpen(false); setShowFolders(true); } : undefined}
+                onChanged={refresh}
+                onReloadFailed={(ids, message) => {
+                    for (const id of ids) assetCache.failures.set(id, message);
+                    refresh();
+                }}
+                onReloaded={payload => {
+                    if (currentFilePathRef.current) assetCache.install(currentFilePathRef.current, payload);
+                }}
+                onPlaceImage={(src, name) => {
+                    if (workspace === "3d") pickWorkspace("design");
+                    placeAsset(src, name);
+                    setLibraryOpen(false);
+                }}
+                onPlaceMesh={id => {
+                    const doc = dispatcher.getDocument();
+                    const plan = meshPlacementActions(doc, id, generateUUID);
+                    if (dispatcher.dispatchAction(new TransactionAction(doc, "place-mesh", plan.actions)).success) {
+                        es.selectedNodeIds = [plan.modelId];
+                        pickWorkspace("3d");
+                        refresh();
+                    } else setFileStatus("Could not place this mesh.");
+                    setLibraryOpen(false);
+                }}
+                onClose={() => setLibraryOpen(false)} />}
             {logicOpen && <LogicEditor initialId={selectedNodeId} dispatcher={dispatcher} onSave={saveProject}
                 fileStatus={fileStatus} onClose={()=>setLogicOpen(false)} commandRef={logicCommands}/>}
             {/* Tools and document commands. Its height is its own again: the tool options moved
@@ -2644,6 +2680,15 @@ export function App() {
                     onAddLight={addLight3D}
                     onCompose2D={composeSelected2DIn3D}
                 />
+                <button aria-label="Open project library" title={es.playing ? "Stop Play to edit the library" : "Project assets, scenes and prefabs"}
+                    disabled={es.playing} onClick={() => openLibrary("auto")}
+                    style={{display:"inline-flex",alignItems:"center",gap:5,background:"#20373c",border:"1px solid #365958",
+                        borderRadius:4,color:"#9ee6d6",fontSize:11,padding:"3px 8px",cursor:es.playing?"default":"pointer"}}>
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+                        <path d="M2 2v12M5 2v12M9 2l4 12" />
+                    </svg>Library
+                    {!!assetCache.failures.size && <span style={{color:"#ffb18e"}}>{assetCache.failures.size} failed</span>}
+                </button>
                 <button aria-label="Open Logic editor" title={es.playing ? "Stop Play to edit logic" : "Logic · Visual scripting"}
                     disabled={es.playing} onClick={openLogic}
                     style={{display:"inline-flex",alignItems:"center",gap:5,background:"#2d2946",border:"1px solid #484165",
@@ -3342,6 +3387,12 @@ export function App() {
                                     background:"#27233e",border:"1px solid #41385f",padding:"5px 9px",borderRadius:4,cursor:"pointer"}}>
                                     <LogicIcon name="logic"/>{node.entity?.behavior || node.entity?.behaviorAssetId ? "Edit logic" : "Add logic"}
                                 </button>}
+                            {dispatcher.getDocument().nodes.has(selectedNodeId) && !es.playing &&
+                                <button onClick={() => openLibrary("scenes")} title="Manage this hierarchy in the project library"
+                                    style={{marginTop:5,display:"block",maxWidth:"100%",overflowWrap:"anywhere",color:"#9ee6d6",
+                                        background:"#20373c",border:"1px solid #365958",padding:"5px 9px",borderRadius:4,cursor:"pointer"}}>
+                                    {selectionLink ? `Linked · ${selectionLink.prefab.name}` : "Create prefab…"}
+                                </button>}
                             <InspectorSection title="Identity">
                                 <label style={INSPECTOR_LABEL}>Name</label>
                                 <TextInput
@@ -3355,7 +3406,7 @@ export function App() {
                                 <ThreeDInspector
                                     node={node as Node}
                                     assets={dispatcher.getDocument().assets3d ?? []}
-                                    meshes={meshLibrary3dRef.current}
+                                    meshes={assetCache.meshes}
                                     onChange={(spatial, coalesce) => {
                                         const current = dispatcher.getDocument();
                                         if (!current.nodes.get(selectedNodeId)?.spatial3d) return;
@@ -4247,7 +4298,7 @@ export function App() {
                                 <label style={INSPECTOR_LABEL}>Opacity</label>
                                 <input
                                     type="range" min="0" max="1" step="0.01"
-                                    value={node.style.opacity}
+                                    aria-label="Node opacity" value={node.style.opacity}
                                     onChange={e => { editSelected({ style: { opacity: parseFloat(e.target.value) } }); refresh(); }}
                                     style={{ width: "100%" }}
                                 />

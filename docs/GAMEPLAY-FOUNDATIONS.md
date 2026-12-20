@@ -146,8 +146,8 @@ restores that snapshot instead of replaying start events; a new level starts fre
 carried game values when it declares the same name and type. A declaration that is missing or a
 different type on one level does not erase the campaign value. Restart and a new editor Play clear
 the campaign. A run that never leaves its level still saves as v5. At most 32 levels are remembered,
-matching the linked-level package cap. Entity-local values stay on their level. Prefab instances
-are not part of this snapshot.
+matching the linked-level package cap. Entity-local values stay on their level. [Linked prefab placements](PRODUCTION-WORK.md#build-a-linked-prefab)
+participate as ordinary authored nodes. Player progress contains no editor bindings or template library.
 
 The save format has its own version and profile (`2d`/`3d`), and is tied to the package-content
 SHA-256 hash. Changed package content gets a different slot. A later build adopts an older slot

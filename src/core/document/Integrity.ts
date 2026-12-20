@@ -16,6 +16,7 @@ import { transformError, layoutError, dimensionError, pathError, booleanOpError,
 import { interactionsError } from "./Prototype";
 import { timelineError, trackError, channelsError } from "./Timeline";
 import { clipsError } from "./Clips";
+import { validatePrefabs } from "./Prefabs";
 import { behaviorAssetsError } from "./BehaviorAssets";
 import { gameplayVariablesError } from "./GameplayData";
 import { behaviorFunctionsError } from "./BehaviorFunctions";
@@ -250,10 +251,6 @@ export function validateDocumentIntegrity(doc: ReadonlyDocument): void {
     }
     const behaviorIds=new Set(doc.behaviorAssets?.map(a=>a.id));
     for(const node of doc.nodes.values())if(node.entity?.behaviorAssetId&&!behaviorIds.has(node.entity.behaviorAssetId))throw new Error(`Invalid document: missing behavior asset ${node.entity.behaviorAssetId}.`);
-    const environmentNodes = [...doc.nodes.values()].filter(node => node.spatial3d?.environment);
-    if (environmentNodes.length > 1) {
-        throw new Error("Invalid document: only one authored 3D environment is allowed.");
-    }
     if (doc.frame !== undefined && (!Number.isFinite(doc.frame) || doc.frame < 0)) {
         throw new Error(`Invalid document: frame must be a finite number >= 0.`);
     }
@@ -268,6 +265,19 @@ export function validateDocumentIntegrity(doc: ReadonlyDocument): void {
         if (e) throw new Error(`Invalid document: ${e}.`);
     }
 
+    validateNodeGraph(doc);
+    // A template can outlive a referenced gameplay asset. The full document check runs
+    // again on placement, when those references must resolve as live gameplay bindings.
+    validatePrefabs(doc.prefabs, (nodes, rootId) => {
+        validateNodeGraph({ ...doc, nodes, rootNodeUuids: [rootId] });
+    });
+}
+
+function validateNodeGraph(doc: ReadonlyDocument): void {
+    const environmentNodes = [...doc.nodes.values()].filter(node => node.spatial3d?.environment);
+    if (environmentNodes.length > 1) {
+        throw new Error("Invalid document: only one authored 3D environment is allowed.");
+    }
     // 1. Per-node ranges — and no node may claim the reserved document-delta id (it would
     // collide with doc-level deltas in the action layer's node-id-keyed map).
     doc.nodes.forEach(node => {

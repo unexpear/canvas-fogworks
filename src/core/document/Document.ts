@@ -178,6 +178,7 @@ export const CURRENT_VERSION: string = version;
  *   "89" — optional animation transition fade and 3D clip fade. Absent still switches immediately.
  *   "90" — optional saveMigrations. Absent means this document adopts no previous package.
  *   "91" — optional spatial3d fog, particles and lightString (Effects3D). Absent means none.
+ *   "92" — optional project-local prefab templates and instance bindings. Absent means none.
  */
 import type { TimelineSettings } from "./Timeline";
 import type { Light } from "./Light";
@@ -185,7 +186,7 @@ import type { Tileset } from "./Tileset";
 import type { Asset3D } from "./Spatial3D";
 import type { DocumentSaveMigration } from "./SaveMigrations";
 
-export const SCHEMA_VERSION = "91";
+export const SCHEMA_VERSION = "92";
 
 /**
  * Recursively strips mutability. `Date` is left intact (it is a value here, and
@@ -259,6 +260,8 @@ export interface ProjectDocument {
     tilesets?: Tileset[];
     /** Stable imported 3D asset records (schema 74). Source paths are metadata, not identity. */
     assets3d?: Asset3D[];
+    /** Reusable scenes, with bindings to their live nodes (schema 92). */
+    prefabs?: import("./Prefabs").ProjectPrefab[];
     behaviorAssets?: import("./BehaviorAssets").BehaviorAsset[];
     gameplayVariables?: import("./GameplayData").GameplayVariable[];
     behaviorFunctions?: import("./BehaviorFunctions").BehaviorFunction[];

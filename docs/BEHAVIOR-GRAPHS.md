@@ -205,7 +205,7 @@ from different exported content. Spawned actors do not gain a separate start lif
 
 ## Stored contract and limits
 
-The Logic editor uses document schema v91, behavior graphs v1–v5
+The Logic editor uses document schema v92, behavior graphs v1–v5
 and player-progress v6. An inline `Entity.behavior` stores its version, enabled flag and
 nodes. The editor upgrades the graph when needed. Delays and repeats require v2,
 lifecycle events and signals v3,

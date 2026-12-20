@@ -33,3 +33,39 @@ test("unpackaged transitions and nonportable image URLs block export", () => {
     doc.nodes.get("player")!.type = "core.image";
     expect(() => gameDocumentTargets(serializeDocument(doc))).toThrow("Embed image assets");
 });
+test.each([true, false])("editor templates preserve standalone output and progress identity (compact %s)", compact => {
+    const doc = gameReference();
+    const encode = () => compact ? JSON.stringify(JSON.parse(serializeDocument(doc))) : serializeDocument(doc);
+    const before = encode();
+    const goal = doc.nodes.get("goal")!;
+    doc.prefabs = [{
+        id: "finish", name: "Unused image", rootId: "image",
+        nodes: [{ ...goal, id: "image", parent: null, children: [], type: "core.image", src: "unplaced.png",
+            entity: { transitionTo: "unplaced.vde" } }],
+        instances: [{ rootId: "goal", nodeIds: [{ templateId: "image", nodeId: "goal" }] }]
+    }];
+    const content = encode();
+    const game = { entry: "first", levels: { first: { content, links: {} } } };
+    expect(gameDocumentTargets(content)).toEqual([]);
+    const html = gameHtml(game, "AA==");
+    const payload = JSON.parse(html.match(/id="project">(.+?)<\/script>/)![1]);
+    expect(payload.levels.first.content).toBe(before);
+    const exported = JSON.parse(payload.levels.first.content).document;
+    expect(exported.prefabs).toBeUndefined();
+    expect(exported.nodes.goal).toEqual(goal);
+    expect(game.levels.first.content).toBe(content);
+});
+
+test("an unplaced 3D prefab and its mesh stay outside a playable 2D export", () => {
+    const doc = gameReference();
+    const render = () => gameHtml({ entry: "first", levels: { first: { content: serializeDocument(doc), links: {} } } }, "AA==");
+    const original = render();
+    doc.assets3d = [{ kind: "mesh", id: "key", source: "key.glb" }];
+    const spatial3d = { transform: { position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 },
+        scale: { x: 1, y: 1, z: 1 } }, renderable: { meshAssetId: "key" } };
+    doc.prefabs = [{ id: "door", name: "Door", rootId: "door", instances: [],
+        nodes: [{ ...doc.nodes.get("goal")!, id: "door", parent: null, children: [], spatial3d }] }];
+    expect(render()).toBe(original);
+    doc.nodes.get("goal")!.spatial3d = spatial3d;
+    expect(render).toThrow(/2D games only/);
+});
