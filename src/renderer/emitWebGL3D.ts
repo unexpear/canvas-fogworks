@@ -14,6 +14,7 @@ import { preparedEnvironment3D } from "./EnvironmentIbl3D";
 import { GPU_SKIN_JOINTS } from "../core/import/GltfMotion";
 import { FOG_GLSL_3D, FOG_MODE_CODE_3D, fogBackground3D } from "./Fog3D";
 import { fogGlowBatch3D, type ParticleBatch3D } from "./Particles3D";
+import { hasBc3Chunk, readBc3 } from "./Bc3Texture";
 
 /** Constant-index joint lookup. WebGL 1 rejects a dynamic index into a uniform array. */
 function skinShaderSource(): { declarations: string; functions: string } {
@@ -487,6 +488,7 @@ interface State3D {
     shadowTexture: WebGLTexture;
     shadowDepth: WebGLRenderbuffer;
     shadowSize: number;
+    textureLimit: number;
     textures: Map<string, WebGLTexture>;
     textureSizes: Map<string, { width: number; height: number }>;
     readyTextures: Set<string>;
@@ -657,6 +659,7 @@ function init(canvas: HTMLCanvasElement): State3D | null {
         shadowJointPaletteLoc: gl.getUniformLocation(shadowProgram, "u_joints[0]"),
         shadowMvpLoc: gl.getUniformLocation(shadowProgram, "u_mvp"), shadowFramebuffer, shadowTexture, shadowDepth,
         shadowSize: 0,
+        textureLimit: gl.getParameter(gl.MAX_TEXTURE_SIZE),
         textures: new Map(),
         textureSizes: new Map(),
         environmentTextures: new Map(),
@@ -772,48 +775,84 @@ function textureFor(state: State3D, source: string, info: TextureInfo3D | null):
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE,
         new Uint8Array([255, 255, 255, 255]));
-    const image = new Image();
-    state.decoding.set(key, image);
-    const upload = () => {
-        if (state.disposed || state.textures.get(key) !== texture) return;
+    const beginUpload = () => {
         gl.bindTexture(gl.TEXTURE_2D, texture);
         gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
         gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+    };
+    const finishUpload = (width: number, height: number) => {
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, sampler.magFilter);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, sampler.wrapS);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, sampler.wrapT);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, sampler.minFilter);
+        state.readyTextures.add(key);
+        state.textureSizes.set(source, { width, height });
+    };
+    const upload = (image: HTMLImageElement) => {
+        if (state.disposed || state.textures.get(key) !== texture) return;
+        beginUpload();
         const needsPowerOfTwo = sampler.wrapS !== 33071 || sampler.wrapT !== 33071 || sampler.minFilter >= 9984;
         const powerOfTwo = (value: number) => value > 0 && (value & (value - 1)) === 0;
         let upload: TexImageSource = image;
-        if (needsPowerOfTwo && (!powerOfTwo(image.width) || !powerOfTwo(image.height))) {
-            const limit = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
-            const next = (value: number) => Math.min(limit, 2 ** Math.ceil(Math.log2(Math.max(1, value))));
+        // A device that cannot fit the native base level also needs a smaller
+        // fallback. Preserve the source dimensions for sprite and UV crops.
+        const limit = state.textureLimit;
+        if (Math.max(image.width, image.height) > limit ||
+            (needsPowerOfTwo && (!powerOfTwo(image.width) || !powerOfTwo(image.height)))) {
+            const scale = Math.min(1, limit / Math.max(image.width, image.height));
+            const next = (value: number) => needsPowerOfTwo
+                ? Math.min(limit, 2 ** Math.ceil(Math.log2(Math.max(1, value * scale))))
+                : Math.max(1, Math.round(value * scale));
             const canvas = document.createElement("canvas");
             canvas.width = next(image.width); canvas.height = next(image.height);
             const context = canvas.getContext("2d");
             if (context) { context.drawImage(image, 0, 0, canvas.width, canvas.height); upload = canvas; }
         }
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, upload);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, sampler.magFilter);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, sampler.wrapS);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, sampler.wrapT);
         if (sampler.minFilter >= 9984) gl.generateMipmap(gl.TEXTURE_2D);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, sampler.minFilter);
-        state.readyTextures.add(key);
-        state.textureSizes.set(source, { width: image.width, height: image.height });
+        finishUpload(image.width, image.height);
     };
-    image.onload = () => {
-        if (state.decoding.get(key) !== image) return;
-        state.decoding.delete(key);
-        state.uploads.set(key, upload);
+    const decodeImage = () => {
+        const image = new Image();
+        state.decoding.set(key, image);
+        image.onload = () => {
+            if (state.decoding.get(key) !== image) return;
+            state.decoding.delete(key);
+            state.uploads.set(key, () => upload(image));
+            scheduleUploads(state);
+        };
+        // Keep the initialized white texel on decode failure. Deleting the cache entry would make
+        // every subsequent frame retry the same broken image and churn GPU objects forever.
+        image.onerror = () => {
+            if (state.decoding.get(key) !== image) return;
+            state.decoding.delete(key);
+            scheduleUploads(state);
+        };
+        image.src = source;
+    };
+    const s3tc = hasBc3Chunk(source) && gl.getExtension("WEBGL_compressed_texture_s3tc");
+    if (s3tc) {
+        // Defer validation and uploads through the same bounded queue as PNGs.
+        // Compressed levels are prefiltered offline. WebGL cannot generate them.
+        state.uploads.set(key, () => {
+            if (state.disposed || state.textures.get(key) !== texture) return;
+            const mip = readBc3(source, state.textureLimit);
+            if (!mip) return decodeImage();
+            beginUpload();
+            try {
+                const count = sampler.minFilter >= 9984 ? mip.levels.length : 1;
+                for (let i = 0; i < count; i++) {
+                    const level = mip.levels[i];
+                    gl.compressedTexImage2D(gl.TEXTURE_2D, i, s3tc.COMPRESSED_RGBA_S3TC_DXT5_EXT,
+                        level.width, level.height, 0, level.blocks);
+                }
+                if (gl.getError() === gl.NO_ERROR) return finishUpload(mip.width, mip.height);
+            } catch { /* A failed native upload can still use the ordinary PNG. */ }
+            decodeImage();
+        });
         scheduleUploads(state);
-    };
-    // Keep the initialized white texel on decode failure. Deleting the cache entry would make
-    // every subsequent frame retry the same broken image and churn GPU objects forever.
-    image.onerror = () => {
-        if (state.decoding.get(key) !== image) return;
-        state.decoding.delete(key);
-        scheduleUploads(state);
-    };
-    image.src = source;
+    } else decodeImage();
     return texture;
 }
 

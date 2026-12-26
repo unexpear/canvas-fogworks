@@ -174,6 +174,12 @@ Failed restore retains the prior state; Stop/Restart invalidate pending restores
 the 3D player paused for explicit Resume. Progress errors are visible in a separate status area.
 2D restore similarly validates a fresh world before replacing the active level and then resumes.
 
+Desktop 2D builds use the same progress hash as 2D HTML, calculated from the
+parsed game JSON. The host reads migration IDs from that payload and gives a 2D
+game an empty stream catalog. The 3D host reads the package hash and declared
+streams. Both use the existing `canvas-fogworks-game` profile so changing the title,
+version or icon leaves save locations stable. Browser builds use browser storage.
+
 The desktop preload exposes `playerProgress.read()`, `playerProgress.write(content)` and
 `playerStreams.read(id)` for streams declared in the package. The main process checks the
 owning main frame and the exact URL used to load the game. It selects a hash-named save slot

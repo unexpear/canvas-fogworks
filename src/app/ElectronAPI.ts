@@ -16,6 +16,9 @@ export interface ElectronAPI {
     confirmDiscard: () => boolean;
     readRecovery: () => Promise<import("./RecoveryRestore").DesktopRecoveryRead>;
     writeRecovery: (snapshot: import("./ProjectSession").RecoverySnapshot | null) => Promise<void>;
+    desktopTarget: "linux" | "windows" | null;
+    exportDesktopGame: (folder: string, content: string, sourceProjectPath: string | null, options: GameExportOptions,
+        mode: "2d" | "3d", fonts?: { data: string }[], stream?: boolean) => Promise<GameExportResult>;
     exportGame: (folder: string, content: string, sourceProjectPath: string | null, options?: GameExportOptions) => Promise<GameExportResult>;
     exportGame3D: (folder: string, content: string, sourceProjectPath: string | null, fonts?: { data: string }[], options?: GameExportOptions) => Promise<GameExportResult>;
     readLevelFile: (currentFilePath: string, target: string) => Promise<{ filePath: string; content: string }>;

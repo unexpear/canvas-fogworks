@@ -10,7 +10,7 @@ const asar = require("@electron/asar");
 
 const BUNDLES = [
     "dist/app/index.html", "dist/app/bundle.js", "dist/app/player.js", "dist/app/player3d.js",
-    "dist/electron/main.js", "dist/electron/preload.js"
+    "dist/electron/main.js", "dist/electron/preload.js", "dist/electron/desktopMain.cjs", "dist/electron/progressPreload.js"
 ];
 const DIRECTORIES = new Set(["dist", "dist/app", "dist/electron", "node_modules"]);
 // Personal publisher metadata and code signing stay omitted. An explicit

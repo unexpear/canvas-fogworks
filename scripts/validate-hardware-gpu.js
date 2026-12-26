@@ -127,7 +127,10 @@ module.exports = {
     writeHardwareGpuFile, finishHardwareGpuEvidence, SOFTWARE_RENDERER_PATTERNS
 };
 
-if (require.main === module) {
+// Electron's default app loads this file with require.main set to "electron".
+// Distinguish that direct invocation from installerEvidence importing helpers.
+if (require.main === module || (process.type === "browser" && process.argv[1]
+    && fs.existsSync(process.argv[1]) && fs.realpathSync.native(process.argv[1]) === fs.realpathSync.native(__filename))) {
     const { evaluateHardwareGpuEvidence, readJsonFile } = require("./installerEvidence");
     const { app, BrowserWindow } = require("electron");
     const profile = fs.mkdtempSync(path.join(os.tmpdir(), "fogworks-hardware-gpu-"));

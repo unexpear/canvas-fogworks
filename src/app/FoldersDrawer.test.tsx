@@ -196,7 +196,7 @@ describe("SHELL-001 extracted folders drawer", () => {
         await choose("Game export preset", "linux");
         await click(host.querySelector("[data-export-preset-settings] summary")!);
         await choose("3D texture limit", "512");
-        await click(control("Stream 3D assets in CLI"));
+        await click(control("Stream 3D assets in desktop and CLI"));
         await act(async () => setValue(control("Preset name"), "Compact"));
         await click(buttonNamed(host, "Save as new"));
         expect(control<HTMLSelectElement>("Game export preset").value).toBe("user:Compact");
@@ -209,7 +209,7 @@ describe("SHELL-001 extracted folders drawer", () => {
         await render({}, api);
         await click(buttonNamed(host, "Export"));
         expect(control<HTMLSelectElement>("Game export preset").value).toBe("user:Portable");
-        expect(control<HTMLInputElement>("Stream 3D assets in CLI").checked).toBe(true);
+        expect(control<HTMLInputElement>("Stream 3D assets in desktop and CLI").checked).toBe(true);
         await click(host.querySelector<HTMLButtonElement>("[data-export-game]")!);
         await click(host.querySelector<HTMLButtonElement>("[data-export-game-3d]")!);
         const options = { cache: true, cook: { target: "linux", maxTextureSize: 512, optimize: true } };
@@ -226,6 +226,37 @@ describe("SHELL-001 extracted folders drawer", () => {
         await click(buttonNamed(host, "Remove preset"));
         expect(control<HTMLSelectElement>("Game export preset").value).toBe("source");
         expect(JSON.parse(localStorage.getItem(PRESET_STORAGE)!).custom).toHaveLength(1);
+    });
+
+    it("displays brand errors and exports both games to the host with the saved cooking settings", async () => {
+        const api = { desktopTarget: "linux" as const, pickFolder: jest.fn().mockResolvedValue("out"),
+            exportDesktopGame: jest.fn().mockResolvedValue({ path: "out/copper", cache: "Build cache", cook: "3 BC3 textures" }) };
+        await render({}, api);
+        await click(buttonNamed(host, "Export"));
+        const desktop = (mode: string) => host.querySelector<HTMLButtonElement>('[data-export-desktop="' + mode + '"]')!;
+        await choose("Game export preset", "windows");
+        expect(desktop("2d").disabled).toBe(true);
+        expect(desktop("3d").disabled).toBe(true);
+        expect(host.textContent).toContain("choose Linux or Original assets");
+        await choose("Game export preset", "linux");
+        await click(host.querySelector("[data-export-preset-settings] summary")!);
+        await choose("GPU texture compression", "bc3");
+        await choose("Mesh simplification", "50");
+        await click(control("Stream 3D assets in desktop and CLI"));
+        await click(control("Custom game branding"));
+        expect(desktop("2d").disabled).toBe(true);
+        expect(host.querySelector('[role="alert"]')?.textContent).toContain("game title");
+        await act(async () => setValue(control("Game title"), "Copper"));
+        await act(async () => setValue(control("Game version"), "2.0.3"));
+        await click(buttonNamed(host, "Save as new"));
+        const options = { cache: true, cook: { ...BUILTIN_PRESETS.linux.cook, meshRatio: 50, textureCompression: "bc3" },
+            branding: { title: "Copper", version: "2.0.3" } };
+        expect(JSON.parse(localStorage.getItem(PRESET_STORAGE)!).custom[0]).toMatchObject(options);
+        await click(desktop("2d"));
+        await click(desktop("3d"));
+        expect(api.exportDesktopGame.mock.calls[0].slice(3)).toEqual([options, "2d", undefined, false]);
+        expect(api.exportDesktopGame.mock.calls[1].slice(3)).toEqual([options, "3d", [], true]);
+        expect(host.querySelector('[role="status"]')?.textContent).toContain("3 BC3 textures");
     });
 
     it("imports presets as copies, refuses unsafe JSON and recovers from damaged settings", async () => {

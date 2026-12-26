@@ -4,7 +4,8 @@ const fs = require("fs"), path = require("path");
 const { createProgressFile, saveMigrationsFromHtml } = require("./progressFile");
 const { createPackageStreamReader, streamCatalogFromHtml } = require("./packageStream");
 const { pathToFileURL } = require("url");
-const { randomUUID } = require("crypto");
+const { validateSaveMigrationTable } = require("../runtime/saveMigrationTable");
+const { randomUUID, createHash } = require("crypto");
 
 const progressWindows = new Map(); let handlersInstalled = false;
 function installProgressHandlers() {
@@ -18,7 +19,24 @@ function installProgressHandlers() {
     ipcMain.handle("fogworks-progress-write", (event, content) => slot(event).store.write(content));
     ipcMain.handle("fogworks-stream-read", (event, id) => slot(event).streams.read(id));
 }
-async function createGameWindow(html, { show = true, progressPreload = path.join(__dirname, "progressPreload.js") } = {}) {
+/** Match the browser player's JSON hash, including its treatment of escaped markup. */
+function desktopGameInfo(header, mode) {
+    if (mode === "2d") {
+        const payload = header.match(/<script type="application\/json" id="project">([^<]*)<\/script>/);
+        if (!payload) throw new Error("2D game identity is missing.");
+        const game = JSON.parse(payload[1]);
+        const gameId = createHash("sha256").update(JSON.stringify(game)).digest("hex");
+        return { gameId, migrations: validateSaveMigrationTable(game.saveMigrations, gameId), catalog: [] };
+    }
+    const gameId = header.match(/data-sha256="([a-f0-9]{64})"/)?.[1];
+    if (!gameId) throw new Error("Game package identity is missing.");
+    return { gameId, migrations: saveMigrationsFromHtml(header, gameId), catalog: streamCatalogFromHtml(header) };
+}
+
+async function createGameWindow(html, { show = true, mode = "3d", icon, progressPreload = path.join(__dirname, "progressPreload.js") } = {}) {
+    const { gameId, migrations, catalog } = desktopGameInfo(fs.readFileSync(html, "utf8"), mode);
+    const fromGameIds = migrations.map(item => item.fromGameId);
+    const streams = createPackageStreamReader(path.join(path.dirname(html), "streams"), catalog);
     const allowed = pathToFileURL(html).href;
     const isolated = session.fromPartition(`fogworks-player-${randomUUID()}`);
     isolated.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
@@ -27,17 +45,10 @@ async function createGameWindow(html, { show = true, progressPreload = path.join
     isolated.webRequest.onBeforeRequest((details, callback) => {
         callback({ cancel: details.url !== allowed && !/^(data:|blob:)/.test(details.url) });
     });
-    const win = new BrowserWindow({ show, width: 1100, height: 760, backgroundColor: "#17191f",
+    const win = new BrowserWindow({ show, icon, width: 1100, height: 760, backgroundColor: "#17191f",
         autoHideMenuBar: true, webPreferences: { session: isolated, sandbox: true, contextIsolation: true, preload: progressPreload,
             nodeIntegration: false, webSecurity: true, webviewTag: false } });
     win.removeMenu();
-    const header = fs.readFileSync(html, "utf8");
-    const gameId = header.match(/data-sha256="([a-f0-9]{64})"/)?.[1];
-    if (!gameId) { win.destroy(); throw new Error("Game package identity is missing."); }
-    let fromGameIds;
-    try { fromGameIds = saveMigrationsFromHtml(header, gameId).map(item => item.fromGameId); }
-    catch (error) { win.destroy(); throw error; }
-    const streams = createPackageStreamReader(path.join(path.dirname(html), "streams"), streamCatalogFromHtml(header));
     installProgressHandlers();
     const windowId = win.webContents.id;
     progressWindows.set(windowId, { url: allowed, store: createProgressFile(path.join(app.getPath("userData"), "player-progress"), gameId, { fromGameIds }), streams });

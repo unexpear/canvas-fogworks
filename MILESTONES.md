@@ -5,6 +5,11 @@
 > Status reconciled **2026-09-05** against the shared animation-controller implementation and the 2026-08-21
 > mutation-battery close-out; engine **v0.0.5**, schema **94**.
 
+**2026-12-26 desktop game builds.** The editor builds branded 2D and 3D games
+on Windows and Linux using the installed runtime. [Export settings](docs/PRODUCTION-WORK.md#cook-assets-and-save-export-presets)
+add optional BC3 textures with PNG fallback and automatic triangle reduction.
+Existing projects and presets keep their defaults. Schema 94 is unchanged.
+
 **2026-12-26 prefab review and game exports.** [Conflict review](docs/PRODUCTION-WORK.md#resolve-prefab-and-scene-conflicts)
 compares overlapping edits in nested prefabs and linked files. Portable presets
 select Web, Windows or Linux asset cooking. The CLI also packages native Linux

@@ -15,7 +15,8 @@ These are player preferences. Exporting a map as TMX leaves them out.
 
 Game export can recompress supported PNGs losslessly through
 [export presets](PRODUCTION-WORK.md#cook-assets-and-save-export-presets).
-The 3D texture cap leaves sprite sheet and tile dimensions intact. Editing and
+The texture cap and BC3 settings leave sprite sheets and tile dimensions intact.
+Playable 2D maps can ship as [branded desktop games](PRODUCTION-WORK.md#brand-and-export-a-desktop-game). Editing and
 Tiled interchange continue to use the original images.
 
 The [game build cache](STANDALONE-PLAYER.md#game-build-cache) can reuse transition

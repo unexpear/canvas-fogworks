@@ -1,6 +1,6 @@
 /**
  * @module build
- * @description Build orchestrator. Emits five esbuild bundles — the React app, 2D/3D offline players,
+ * @description Build orchestrator. Emits seven esbuild bundles — the React app, 2D/3D offline players, desktop host and progress bridge,
  * the Electron main process, and the preload script (which must be its own file,
  * because Electron loads it at runtime rather than importing it) — then copies
  * index.html with the bundle injected.
@@ -24,6 +24,11 @@ const distElectronDir = path.join(distDir, "electron");
 const htmlSrc = path.join(srcDir, "app", "index.html");
 const mainSrc = path.join(srcDir, "electron", "main.js");
 const preloadSrc = path.join(srcDir, "electron", "preload.js");
+
+function licenses(...files) {
+    const text = files.map(file => fs.readFileSync(path.join(rootDir, "node_modules", file), "utf8")).join("\n");
+    return { js: "/*!\n" + text + "\n*/" };
+}
 
 function copyHtml() {
     let html = fs.readFileSync(htmlSrc, "utf-8");
@@ -55,6 +60,7 @@ async function build() {
 
     const electronCtx = await esbuild.context({
         entryPoints: [mainSrc],
+        banner: licenses("meshoptimizer/LICENSE.md", "resedit/LICENSE", "pe-library/LICENSE"),
         bundle: true,
         outfile: path.join(distElectronDir, "main.js"),
         platform: "node",
@@ -80,10 +86,22 @@ async function build() {
     });
 
     const playerCtx = await esbuild.context({ entryPoints: [path.join(srcDir, "player", "index.ts")], bundle: true,
-        outfile: path.join(distAppDir, "player.js"), platform: "browser", format: "iife", target: "es2020", minify: true });
+        banner: licenses("uuid/LICENSE.md"), outfile: path.join(distAppDir, "player.js"), platform: "browser", format: "iife", target: "es2020", minify: true });
     const player3dCtx = await esbuild.context({ entryPoints: [path.join(srcDir, "player3d", "index.ts")], bundle: true,
         outfile: path.join(distAppDir, "player3d.js"), platform: "browser", format: "iife", target: "es2020", minify: true });
-    const contexts = [appCtx, electronCtx, preloadCtx, playerCtx, player3dCtx];
+    // The installed editor can export offline. Only these dedicated player
+    // bundles are copied into a game, never the editor or its preload.
+    const desktop = await esbuild.context({
+        entryPoints: [path.join(srcDir, "player3d", "desktopMain.js")],
+        outfile: path.join(distElectronDir, "desktopMain.cjs"), bundle: true, platform: "node",
+        format: "cjs", target: "node22", external: ["electron"]
+    });
+    const progress = await esbuild.context({
+        entryPoints: [path.join(srcDir, "player3d", "progressPreload.js")],
+        outfile: path.join(distElectronDir, "progressPreload.js"), bundle: true, platform: "node",
+        format: "cjs", target: "node22", external: ["electron"]
+    });
+    const contexts = [appCtx, electronCtx, preloadCtx, playerCtx, player3dCtx, desktop, progress];
     await Promise.all(contexts.map(context => context.rebuild()));
     copyHtml();
 
@@ -108,6 +126,8 @@ async function build() {
         console.log("  dist/app/player3d.js");
         console.log("  dist/electron/main.js");
         console.log("  dist/electron/preload.js");
+        console.log("  dist/electron/desktopMain.cjs");
+        console.log("  dist/electron/progressPreload.js");
     }
 }
 

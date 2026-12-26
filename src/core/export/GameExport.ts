@@ -2,6 +2,8 @@
  * @module GameExport
  * @description Validates portable 2D game documents and embeds their bounded level graph alongside the standalone player.
  */
+import { playerBranding } from "./PlayerBranding";
+import type { GameBranding } from "./ExportPresets";
 import { playerStyles } from "./PlayerStyles";
 import { deserializeDocument } from "../document/Serializer";
 import { playerEntityId } from "../document/Entity";
@@ -61,7 +63,7 @@ export function gameDocumentTargets(content: string): string[] {
     return prepareGameLevel(content).targets;
 }
 
-export function gameHtml(game: GamePackage, playerBundleBase64: string): string {
+export function gameHtml(game: GamePackage, playerBundleBase64: string, branding?: GameBranding): string {
     if (!game.levels[game.entry] || Object.keys(game.levels).length > 32) throw new Error("Invalid game level graph.");
     const levels: GamePackage["levels"] = Object.create(null);
     for (const [id, level] of Object.entries(game.levels)) {
@@ -74,9 +76,10 @@ export function gameHtml(game: GamePackage, playerBundleBase64: string): string 
     const json = JSON.stringify({ ...game, levels }).replace(/</g, "\\u003c");
     if (json.length > 64 * 1024 * 1024) throw new Error("Standalone game exceeds the 64MB package limit.");
     if (!/^[A-Za-z0-9+/]+=*$/.test(playerBundleBase64)) throw new Error("Invalid player bundle.");
+    const brand = playerBranding("2d", branding);
     return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src data:; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data:; connect-src 'none'">
-<title>Canvas Fogworks Game</title><style>${playerStyles}</style>
-<header><button id="start">Start / Restart</button><button id="respawn">Respawn</button><button id="checkpoint">Set checkpoint</button><button id="save-progress">Save progress</button><button id="load-progress">Load progress</button><button id="input-settings" type="button" aria-expanded="false" aria-controls="input-settings-panel">Controls</button><span id="progress-note" role="status"></span><span id="status">Ready</span></header><div id="input-settings-panel" hidden></div><p id="input-summary">Arrow keys / A,D to move; Space to jump; Shift to run; F to interact.</p><div id="viewport" class="cf-play-area"><canvas id="game" aria-label="2D game viewport"></canvas><div id="touch-layer"></div></div>
+${brand.head}<style>${playerStyles}</style>
+<header>${brand.label}<button id="start">Start / Restart</button><button id="respawn">Respawn</button><button id="checkpoint">Set checkpoint</button><button id="save-progress">Save progress</button><button id="load-progress">Load progress</button><button id="input-settings" type="button" aria-expanded="false" aria-controls="input-settings-panel">Controls</button><span id="progress-note" role="status"></span><span id="status">Ready</span></header><div id="input-settings-panel" hidden></div><p id="input-summary">Arrow keys / A,D to move; Space to jump; Shift to run; F to interact.</p><div id="viewport" class="cf-play-area"><canvas id="game" aria-label="2D game viewport"></canvas><div id="touch-layer"></div></div>
 <script type="application/json" id="project">${json}</script><script src="data:text/javascript;base64,${playerBundleBase64}"></script></html>`;
 }

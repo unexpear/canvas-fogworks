@@ -4,8 +4,11 @@
  */
 import type { CookOptions } from "../core/export/ExportPresets";
 import { parseGlb, type GltfJson } from "../core/import/Gltf";
+import { GAME_PACKAGE_LIMITS } from "../runtime/GamePackage";
+import { packIndices } from "./CookMesh";
 import { cookPng, type CookStats } from "./CookTextures";
 
+class OversizedModel extends Error {}
 const PNG_PREFIX = "data:image/png;base64,";
 const padded = (n: number) => Math.ceil(n / 4) * 4;
 
@@ -30,43 +33,13 @@ function decode(text: string) {
     return bytes;
 }
 
-/** Never reinterpret a buffer view shared with another accessor, material or
- * extension. Preserve UINT_MAX sentinel values by reserving them at each width. */
-function packIndices(json: GltfJson, options: CookOptions, bin: Buffer, changes: Map<number, Buffer>, stats: CookStats) {
-    const selected = new Set<number>();
-    for (const mesh of json.meshes ?? []) for (const primitive of mesh.primitives) {
-        if (primitive.indices !== undefined) selected.add(primitive.indices);
-    }
-    const users = new Map<number, number>();
-    for (const { bufferView } of [...(json.accessors ?? []), ...(json.images ?? [])]) {
-        if (bufferView !== undefined) users.set(bufferView, (users.get(bufferView) ?? 0) + 1);
-    }
-    for (const id of selected) {
-        const accessor = json.accessors?.[id], slot = accessor?.bufferView;
-        if (!accessor || slot === undefined || users.get(slot) !== 1 || accessor.normalized || accessor.type !== "SCALAR"
-            || accessor.byteOffset || !Number.isSafeInteger(accessor.count) || accessor.count <= 0) continue;
-        const view = json.bufferViews?.[slot];
-        const stride = accessor.componentType === 5125 ? 4 : accessor.componentType === 5123 ? 2 : 0;
-        if (!view || !stride || view.byteStride || view.byteLength !== stride * accessor.count) continue;
-        const start = view.byteOffset ?? 0;
-        let max = 0;
-        for (let at = start; at < start + view.byteLength; at += stride) max = Math.max(max, bin.readUIntLE(at, stride));
-        const width = max < 255 && options.target !== "windows" ? 1 : max < 65535 ? 2 : 4;
-        if (stride <= width) continue;
-        const packed = Buffer.alloc(width * accessor.count);
-        for (let i = 0; i < accessor.count; i++) packed.writeUIntLE(bin.readUIntLE(start + i * stride, stride), i * width, width);
-        accessor.componentType = width === 1 ? 5121 : 5123;
-        changes.set(slot, packed);
-        stats.indices++;
-    }
-}
-
 /** Rebuild only disjoint views in buffers with known, exclusive ownership. */
 function repack(json: GltfJson, bin: Buffer, options: CookOptions, stats: CookStats, pending: Map<number, boolean>) {
     const views = json.bufferViews ?? [];
     const unknown = (e: string) => e !== "KHR_materials_unlit" && e !== "KHR_texture_transform";
     if (!views.length || views.length > 65536 || json.extensionsUsed?.some(unknown) || json.extensionsRequired?.some(unknown)
-        || json.accessors?.some(a => a.sparse)) return;
+        || json.accessors?.some(a => a.sparse || !Number.isSafeInteger(a.bufferView))
+        || json.images?.some(i => i.bufferView !== undefined && !Number.isSafeInteger(i.bufferView))) return;
     const ordered = views.map((view, id) => ({ view, id, at: view.byteOffset ?? 0 })).sort((a, b) => a.at - b.at);
     let previous = 0;
     for (const { view, at } of ordered) {
@@ -85,7 +58,7 @@ function repack(json: GltfJson, bin: Buffer, options: CookOptions, stats: CookSt
         const image = cookPng(bytes, options, stats, false, linearMap);
         if (image !== bytes) changes.set(bufferView, image);
     }
-    if (options.optimize) packIndices(json, options, bin, changes, stats);
+    packIndices(json, options, bin, changes, stats);
     if (!changes.size) return;
     // Preserve every gap, including trailing bytes. Change lengths by multiples
     // of four so following views retain their alignment even for byte indices.
@@ -101,21 +74,44 @@ function repack(json: GltfJson, bin: Buffer, options: CookOptions, stats: CookSt
         shift += cooked.length + padding - view.byteLength;
         view.byteLength = cooked.length;
     }
-    if (bin.length + shift > 16 * 1024 * 1024) throw new Error("Cooked model exceeds the package file limit.");
+    if (bin.length + shift > GAME_PACKAGE_LIMITS.fileBytes) throw new OversizedModel("Cooked model exceeds the package file limit.");
     parts.push(bin.subarray(cursor));
     return Buffer.concat(parts);
 }
 
-export function cookModel(input: Buffer, kind: "glb" | "gltf", options: CookOptions,
-                          stats: CookStats & { binary?: string }, external?: string): Buffer {
+type ModelStats = CookStats & { binary?: string };
+
+/** GPU data can make an otherwise exportable model exceed the per-file cap.
+ * Rebuild without it, discarding provisional stats and sidecar bytes together. */
+export function cookModel(input: Buffer, kind: "glb" | "gltf", options: CookOptions, stats: ModelStats, external?: string): Buffer {
+    if (options.textureCompression !== "bc3") return convert(input, kind, options, stats, external);
+    const attempt = { ...stats };
+    try {
+        const result = convert(input, kind, options, attempt, external);
+        if (result.length <= GAME_PACKAGE_LIMITS.fileBytes) {
+            Object.assign(stats, attempt);
+            return result;
+        }
+    } catch (error) { if (!(error instanceof OversizedModel)) throw error; }
+    stats.compressionSkipped = (attempt.compressionSkipped ?? 0) + (attempt.compressed ?? 0) - (stats.compressed ?? 0);
+    const result = convert(input, kind, { ...options, textureCompression: "none" }, stats, external);
+    // A retry with no other texture work bypasses images. Still account for
+    // their pixels once toward the export budget.
+    stats.pixels = Math.max(stats.pixels, attempt.pixels);
+    stats.skipped = Math.max(stats.skipped, attempt.skipped);
+    return result;
+}
+
+function convert(input: Buffer, kind: "glb" | "gltf", options: CookOptions, stats: ModelStats, external?: string): Buffer {
     const glb = kind === "glb" ? parseGlb(input) : undefined;
     const json: GltfJson = glb?.json ?? JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(input));
     if (!json || typeof json !== "object" || Array.isArray(json)
         || json.images && (!Array.isArray(json.images) || json.images.length > 4096)) throw new Error("Invalid model image table.");
-    const initial = stats.resized;
-    const linear = linearTextureIds(json);
+    let imageChanged = false;
+    const images = options.optimize || options.maxTextureSize || options.textureCompression === "bc3" ? json.images : undefined;
+    const linear = images ? linearTextureIds(json) : new Set<number>();
     const pending = new Map<number, boolean>();
-    for (const [i, image] of (json.images ?? []).entries()) {
+    for (const [i, image] of (images ?? []).entries()) {
         if (image.bufferView !== undefined) {
             if (image.mimeType !== "image/png") stats.skipped++;
             else pending.set(image.bufferView, linear.has(i) || !!pending.get(image.bufferView));
@@ -124,7 +120,10 @@ export function cookModel(input: Buffer, kind: "glb" | "gltf", options: CookOpti
         if (!image.uri.startsWith(PNG_PREFIX)) { stats.skipped++; continue; }
         const source = decode(image.uri.slice(PNG_PREFIX.length));
         const cooked = cookPng(source, options, stats, false, linear.has(i));
-        if (cooked !== source) image.uri = PNG_PREFIX + cooked.toString("base64");
+        if (cooked !== source) {
+            image.uri = PNG_PREFIX + cooked.toString("base64");
+            imageChanged = true;
+        }
     }
 
     const buffer = json.buffers?.[0];
@@ -153,7 +152,7 @@ export function cookModel(input: Buffer, kind: "glb" | "gltf", options: CookOpti
         if (packed) buffer.byteLength = packed.length;
     }
     stats.skipped += pending.size;
-    if (!options.optimize && initial === stats.resized) return input;
+    if (!options.optimize && !packed && !imageChanged) return input;
     const text = Buffer.from(JSON.stringify(json));
     if (!tail) return text;
     const header = Buffer.alloc(20 + padded(text.length), 32);

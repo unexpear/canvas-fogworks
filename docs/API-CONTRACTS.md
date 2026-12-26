@@ -2741,13 +2741,23 @@ type CookOptions = {
   target: "web" | "windows" | "linux";
   maxTextureSize: 0 | 512 | 1024 | 2048 | 4096;
   optimize: boolean;
+  textureCompression?: "none" | "bc3";
+  meshRatio?: 100 | 75 | 50 | 25;
+};
+type GameExportOptions = {
+  cache: boolean;
+  cook?: CookOptions;
+  branding?: { title: string; version: string; icon?: string };
 };
 type GameExportResult = string | { path: string; cache: string; cook?: string };
 interface ElectronAPI {
+  desktopTarget: "linux" | "windows" | null;
+  exportDesktopGame(folder: string, content: string, project: string | null, options: GameExportOptions,
+                    mode: "2d" | "3d", fonts?: { data: string }[], stream?: boolean): Promise<GameExportResult>;
   exportGame(folder: string, content: string, project: string | null,
-             options?: { cache: boolean; cook?: CookOptions }): Promise<GameExportResult>;
+             options?: GameExportOptions): Promise<GameExportResult>;
   exportGame3D(folder: string, content: string, project: string | null,
-               fonts?: { data: string }[], options?: { cache: boolean; cook?: CookOptions }): Promise<GameExportResult>;
+               fonts?: { data: string }[], options?: GameExportOptions): Promise<GameExportResult>;
   // ONE channel for every menu entry, carrying a command string ("file.save", "edit.undo",
   // "view.backend.canvas"...). It replaced a channel per item, which meant main, preload and
   // App.tsx all had to change to add one line to a menu. An unrecognised command is IGNORED:
@@ -2766,7 +2776,9 @@ interface ElectronAPI {
 
 `App` subscribes with cleanup disposers and is a no-op when `window.electronAPI` is
 undefined (browser build). Main process (`electron/main.js`) owns the window, menu,
-Open/Save dialogs, and the `"save-file"` IPC handler. Project saves and both export writers use
+Open/Save dialogs, and the `"save-file"` IPC handler. Game exports require a selected output folder. HTML publishing creates a fresh file.
+Desktop builds claim a new directory and copy an allowlist of runtime files. The
+launcher is written last. Project saves and the design export writers use
 `electron/atomicWrite`: a sibling exclusive-create temporary file is written, synced and closed
 before a rename replaces the destination, then the parent directory is synced when the platform
 allows it. A failed write before that rename leaves the previous file intact. The directory
@@ -2775,12 +2787,17 @@ file left by an unclean shutdown.
 
 ## Build (`scripts/build.js`)
 
-Three esbuild builds → `dist/`:
+Seven esbuild entries produce the editor and offline players in `dist/`.
+
 | Entry | Output | Format/platform |
 |-------|--------|-----------------|
 | `app/index.tsx` | `dist/app/bundle.js` | iife / browser (minified) |
 | `electron/main.js` | `dist/electron/main.js` | cjs / node, `external: electron` |
 | `electron/preload.js` | `dist/electron/preload.js` | cjs / node, `external: electron` |
+| `player/index.ts` | `dist/app/player.js` | iife / browser (minified) |
+| `player3d/index.ts` | `dist/app/player3d.js` | iife / browser (minified) |
+| `player3d/desktopMain.js` | `dist/electron/desktopMain.cjs` | cjs / node, `external: electron` |
+| `player3d/progressPreload.js` | `dist/electron/progressPreload.js` | cjs / node, `external: electron` |
 
 Plus `index.html` copied to `dist/app/` with the bundle injected. `--watch` supported.
 

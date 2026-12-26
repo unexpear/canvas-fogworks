@@ -1,0 +1,5 @@
+/** @module GamePackager @description Build-time entry for the command-line packager, separate from the code installed in a game. */
+export * from "./GamePackageExport";
+export { desktopIdentity } from "../core/export/ExportPresets";
+export { brandWindowsExecutable } from "./DesktopExport";
+export { validateGameBranding } from "./GameBranding";

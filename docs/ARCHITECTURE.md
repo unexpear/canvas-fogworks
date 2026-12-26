@@ -32,6 +32,12 @@ The 2D shell calls the adapter after rules on every fixed step; `World3D` calls 
 inside each fixed step. `applyAnimations` stamps only derived node playheads, which timeline
 sampling consumes in both 2D and composed 3D surfaces. See [ANIMATION.md](ANIMATION.md).
 
+Game exports operate on copies of the level graph. The optional mesh simplifier
+and BC3 encoder run in the exporter. `renderer/Bc3Texture` validates embedded mip
+blocks and `emitWebGL3D` schedules their upload through its texture queue. The
+normal PNG decoder remains available on devices without S3TC. No compressed
+blocks or simplified indices enter document history.
+
 ## 1. The five invariants
 
 Everything in the engine — now and in every future milestone — rests on these:

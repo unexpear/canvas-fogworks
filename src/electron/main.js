@@ -19,11 +19,13 @@ const {
     parseRecoverySnapshot, readDesktopRecovery, recoveryChoiceFromDialog, scriptedRecoveryChoice, RECOVERY_PROMPT
 } = require("../app/RecoveryRestore");
 const { gameHtml } = require("../core/export/GameExport");
+const { validateGameBranding } = require("./GameBranding");
+const { publishDesktopGame } = require("./DesktopExport");
 const { parseGameExportOptions } = require("../core/export/ExportPresets");
 const { projectSource, projectSourceStamps, selectedProjectScene, readProjectScene, modelSidecar } = require("./projectSources");
 const { linkedLevelPath, readLinkedLevel } = require("./linkedLevel");
 const { collectGameLevels, publishGameHtml } = require("./GameHtmlExport");
-const { collectGamePackage, fontPayloadsFromJson, game3DHtml, buildGameProvenance, GameBuildCache } = require("./GamePackageExport");
+const { collectGamePackage, externalizePackageStreams, fontPayloadsFromJson, game3DHtml, buildGameProvenance, GameBuildCache } = require("./GamePackageExport");
 const fs = require("fs");
 const zlib = require("zlib");
 const pkg = require("../../package.json");
@@ -997,6 +999,7 @@ function gameBuild(options) {
     const cache = parsed.cache ? new GameBuildCache(app.getPath("userData")) : undefined;
     let summary;
     return {
+        branding: validateGameBranding(parsed.branding),
         sources: { cache, cook: parsed.cook, onCook: report => { summary = report; } },
         // Older renderer callers expect just a filename.
         result: file => options == null ? file : {
@@ -1005,30 +1008,42 @@ function gameBuild(options) {
     };
 }
 
-ipcMain.handle("export-game", async (event, folder, content, sourceProjectPath, options) => {
-    if (event.sender !== mainWindow?.webContents) throw new Error("Unapproved game export sender.");
+async function exportPlayer(event, folder, content, sourceProjectPath, options, { mode, fonts, desktop = false, stream = false }) {
+    if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error("Unapproved game export sender.");
     if (!approvedExportFolders.has(folder)) throw new Error("Choose an export folder first.");
-    const destination = resolveInsideFolder(folder, "game.html");
     if (sourceProjectPath && !approvedSavePaths.has(sourceProjectPath)) throw new Error("Unapproved game project path.");
-    const { sources, result } = gameBuild(options);
-    const game = await collectGameLevels(sourceProjectPath, content, sources.cache, sources.cook, sources.onCook);
-    const bundle = await fs.promises.readFile(path.join(__dirname, "..", "app", "player.js"));
-    const file = await publishGameHtml(destination, gameHtml(game, bundle.toString("base64")));
-    return result(file);
-});
+    if (mode !== "3d" && mode !== "2d") throw new Error("Choose a 2D or 3D game.");
+    if (typeof stream !== "boolean" || (stream && mode !== "3d")) throw new Error("Only 3D desktop assets can stream.");
+    const { sources, branding, result } = gameBuild(options);
+    if (desktop) {
+        const host = process.platform === "win32" ? "windows" : process.platform;
+        if (host !== "windows" && host !== "linux") throw new Error("Desktop export requires Windows or Linux.");
+        if (sources.cook && sources.cook.target !== host) throw new Error("Choose the " + host + " target or Original assets.");
+    }
+    let html, chunks;
+    if (mode === "2d") {
+        const game = await collectGameLevels(sourceProjectPath, content, sources.cache, sources.cook, sources.onCook);
+        const bundle = await fs.promises.readFile(path.join(__dirname, "..", "app", "player.js"));
+        html = gameHtml(game, bundle.toString("base64"), branding);
+    } else {
+        if (!sourceProjectPath) throw new Error("Save the project before exporting a 3D game.");
+        let serialized = await collectGamePackage(sourceProjectPath, content, { ...sources, fontPayloads: fontPayloadsFromJson(fonts) });
+        if (stream) ({ serialized, chunks } = externalizePackageStreams(serialized));
+        const bundle = await fs.promises.readFile(path.join(__dirname, "..", "app", "player3d.js"));
+        const provenance = await buildGameProvenance(serialized, { appVersion: pkg.version, sourceRevision: null }, sources.cache);
+        html = game3DHtml(serialized, bundle, provenance, branding);
+    }
+    if (desktop) return result(await publishDesktopGame(folder, { html, mode, branding, chunks }));
+    const destination = resolveInsideFolder(folder, mode === "3d" ? "game-3d.html" : "game.html");
+    return result(await publishGameHtml(destination, html));
+}
 
-ipcMain.handle("export-game-3d", async (event, folder, content, sourceProjectPath, fonts, options) => {
-    if (event.sender !== mainWindow?.webContents) throw new Error("Unapproved game export sender.");
-    if (!approvedExportFolders.has(folder)) throw new Error("Choose an export folder first.");
-    if (!sourceProjectPath || !approvedSavePaths.has(sourceProjectPath)) throw new Error("Save the project before exporting a 3D game.");
-    const { sources, result } = gameBuild(options);
-    const serialized = await collectGamePackage(sourceProjectPath, content, { ...sources, fontPayloads: fontPayloadsFromJson(fonts) });
-    const bundle = await fs.promises.readFile(path.join(__dirname, "..", "app", "player3d.js"));
-    const provenance = await buildGameProvenance(serialized, { appVersion: pkg.version, sourceRevision: null }, sources.cache);
-    const destination = resolveInsideFolder(folder, "game-3d.html");
-    const file = await publishGameHtml(destination, game3DHtml(serialized, bundle, provenance));
-    return result(file);
-});
+ipcMain.handle("export-game", (event, folder, content, project, options) =>
+    exportPlayer(event, folder, content, project, options, { mode: "2d" }));
+ipcMain.handle("export-game-3d", (event, folder, content, project, fonts, options) =>
+    exportPlayer(event, folder, content, project, options, { mode: "3d", fonts }));
+ipcMain.handle("export-desktop-game", (event, folder, content, project, options, mode, fonts, stream) =>
+    exportPlayer(event, folder, content, project, options, { mode, fonts, desktop: true, stream }));
 
 ipcMain.on("confirm-discard", event => {
     event.returnValue = !!mainWindow && dialog.showMessageBoxSync(mainWindow, {

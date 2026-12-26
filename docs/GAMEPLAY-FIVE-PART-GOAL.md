@@ -32,6 +32,12 @@ The 3D runtime checks fast motion near obstacles in bounded steps.
 These changes keep the existing gameplay command order and save formats. See
 [gameplay foundations](GAMEPLAY-FOUNDATIONS.md) for the limits.
 
+The [desktop exporter](PRODUCTION-WORK.md#brand-and-export-a-desktop-game)
+runs the same 2D and 3D players in a sandboxed window. The desktop smoke exercises
+both games, including a save and restore through the native 2D progress slot.
+Changing cooked geometry or textures can change the build hash. Test the previous
+save through an explicit migration before replacing a shipped build.
+
 ## Baseline and research
 
 Baseline: graph-v2 events/branches/actions, simulation-time delays, bounded repeats, reusable

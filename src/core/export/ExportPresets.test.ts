@@ -28,6 +28,8 @@ test("preset files reject commands, paths, hidden extension keys, unsupported ve
     expect(() => readExportPreset('{"__proto__":{},' + JSON.stringify(base).slice(1))).toThrow(/Unknown field/);
     expect(() => readExportPreset("[")).toThrow(/JSON/);
     expect(() => readExportPreset(" ".repeat(8193))).toThrow(/8 KiB/);
+    const multibyte = JSON.stringify({ ...base, name: "新".repeat(64) }).padEnd(8192);
+    expect(() => readExportPreset(multibyte)).toThrow(/8 KiB/);
     expect(() => parseExportPreset(Object.create(base))).toThrow();
 });
 
@@ -43,5 +45,24 @@ test("game IPC accepts only scoped cache and cooking options", () => {
         expect(() => parseCookOptions(value)).toThrow();
         expect(() => parseGameExportOptions({ cache: true, cook: value })).toThrow();
         expect(() => parseExportPreset({ ...BUILTIN_PRESETS.source, cook: value })).toThrow();
+    }
+});
+
+test("lossy settings and portable game identity round trip and remain opt-in", () => {
+    const preset = { ...BUILTIN_PRESETS.linux, branding: { title: "Cloud & Rain", version: "1.20.3" },
+        cook: { ...BUILTIN_PRESETS.linux.cook!, meshRatio: 50, textureCompression: "bc3" } };
+    expect(readExportPreset(JSON.stringify(preset))).toEqual(preset);
+    for (const ratio of [25, 50, 75, 100]) expect(parseCookOptions({ ...preset.cook, meshRatio: ratio }).meshRatio).toBe(ratio);
+    for (const patch of [{ meshRatio: "25" }, { meshRatio: 0 }, { meshRatio: 90 }, { textureCompression: true },
+        { textureCompression: "s3tc" }, { textureCompression: null }]) {
+        expect(() => parseCookOptions({ ...preset.cook, ...patch })).toThrow();
+    }
+    for (const patch of [{ title: "" }, { title: "NUL.txt" }, { title: "com1" }, { title: ".." }, { title: "bad." },
+        { title: "..\\file" }, { title: "bad/dir" }, { title: "Title\n" }, { title: "<img>" }, { title: "x".repeat(65) },
+        { icon: "file:///my-game.png" }, { icon: "data:image/png;base64,AA==" }, { version: "1.0" }, { version: "00.0.1" },
+        { version: "1.0.65536" }, { version: 2 }, { path: "a" }]) {
+        const branding = { ...preset.branding, ...patch };
+        expect(() => parseGameExportOptions({ cache: false, branding })).toThrow();
+        expect(() => parseExportPreset({ ...preset, branding })).toThrow();
     }
 });

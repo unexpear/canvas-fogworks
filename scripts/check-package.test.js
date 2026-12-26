@@ -34,7 +34,7 @@ async function fixture(t, change = () => {}, options = {}) {
 
 test("accepts current bundles and packaged runtime dependencies", async t => {
     const { root, archive } = await fixture(t, ({ source, write }) => write(source, "node_modules/uuid/package.json", "{}"));
-    assert.equal(checkPackage(root, archive).bundles, 6);
+    assert.equal(checkPackage(root, archive).bundles, 8);
 });
 
 for (const file of BUNDLES) {

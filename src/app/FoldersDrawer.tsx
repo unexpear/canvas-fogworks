@@ -324,11 +324,22 @@ export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImpo
         return <div style={{ fontSize: 11, color: "#666", padding: 8 }}>Folder access needs the desktop app.</div>;
     }
 
+    const exporting = busy || presets.reading || !!presets.error;
+    const host = api.desktopTarget === "windows" ? "Windows" : "Linux";
+    const incompatible = !!presets.options.cook && presets.options.cook.target !== api.desktopTarget;
     const gameResult = (result: GameExportResult, skipped = 0) => {
         const written = typeof result === "string" ? result : result.path;
         const omitted = skipped ? ` · Skipped ${skipped} unused 3D asset${skipped === 1 ? "" : "s"} in the entry level.` : "";
         return written + omitted + (typeof result === "string" ? "" : " · " + result.cache + (result.cook ? " · " + result.cook : ""));
     };
+
+    const desktopGame = (mode: "2d" | "3d") => runExport("Desktop game", async folder => {
+        const doc = getDocument();
+        const spatial = mode === "3d";
+        const written = await api.exportDesktopGame(folder, serializeDocument(doc), getProjectPath(), presets.options,
+            mode, spatial ? registeredFontPayloads() : undefined, spatial && presets.draft.stream);
+        return gameResult(written, spatial ? (doc.assets3d?.length ?? 0) - gameAssetOwners(doc).size : 0);
+    });
 
     const runExport = async (kind: string, write: (folder: string) => Promise<string>, selected?: string) => {
         if (busy) return;
@@ -1080,16 +1091,25 @@ export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImpo
                         api.writePngIntoFolder(folder, "design.png", await exportCanvasPng(getDocument())))
                     }>Export whole canvas as PNG…</button>
                     <ExportPresetPanel controls={presets} busy={busy} />
-                    <button disabled={busy} style={DRAWER_BUTTON} data-export-game="1" onClick={() => runExport("Game", async folder =>
+                    <button disabled={exporting} style={DRAWER_BUTTON} data-export-game="1" onClick={() => runExport("Game", async folder =>
                         gameResult(await api.exportGame(folder, serializeDocument(getDocument()), getProjectPath(), presets.options)))
                     }>Export offline 2D game (HTML)…</button>
-                    <button disabled={busy} style={DRAWER_BUTTON} data-export-game-3d="1" onClick={() => runExport("3D game", async folder => {
+                    <button disabled={exporting} style={DRAWER_BUTTON} data-export-game-3d="1" onClick={() => runExport("3D game", async folder => {
                         const doc = getDocument();
                         const skipped = (doc.assets3d?.length ?? 0) - gameAssetOwners(doc).size;
                         const written = await api.exportGame3D(folder, serializeDocument(doc), getProjectPath(), registeredFontPayloads(),
                             presets.options);
                         return gameResult(written, skipped);
                     })}>Export offline 3D game (HTML)…</button>
+                    {api.desktopTarget && <>
+                        <button disabled={exporting || incompatible} style={DRAWER_BUTTON} data-export-desktop="2d"
+                            onClick={() => desktopGame("2d")}>Export 2D game for {host}…</button>
+                        <button disabled={exporting || incompatible} style={DRAWER_BUTTON} data-export-desktop="3d"
+                            onClick={() => desktopGame("3d")}>Export 3D game for {host}…</button>
+                        <small style={{ color: incompatible ? "#ffd48c" : "#b0b4cc" }}>{incompatible
+                            ? "For desktop export, choose " + host + " or Original assets."
+                            : "Creates a new folder with an unsigned player. Share the whole folder."}</small>
+                    </>}
                     <small>3D export includes referenced assets only. Check their redistribution and credit requirements before sharing.</small>
 
                     {/* A MAP CAN LEAVE AGAIN (2026-08-10). Canvas Fogworks reads a Tiled map, turns each layer

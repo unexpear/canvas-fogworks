@@ -38,7 +38,12 @@ function editorBundle() {
         window.sourceVersion = 1;
         window.modelReady = false;
         window.electronAPI = {
+            desktopTarget: "linux",
             async pickFolder() { return "output"; },
+            async exportDesktopGame(folder, doc, file, options, mode, fonts, stream) {
+                window.desktopOptions = { options, mode, stream };
+                return { path: "output/Copper", cache: "Build cache", cook: "Linux cook" };
+            },
             async exportGame3D(folder, doc, file, fonts, options) {
                 window.exportOptions = options;
                 return { path: "output/game.html", cache: "Build cache", cook: "Linux cook" };
@@ -269,6 +274,31 @@ async function exercise(page) {
     await act('enter(field("Game export preset"), "linux")');
     await act('document.querySelector("[data-export-preset-settings] summary").click()');
     await act('enter(field("3D texture limit"), "512")');
+    await act('enter(field("GPU texture compression"), "bc3")');
+    await act('enter(field("Mesh simplification"), "50")');
+    await act('field("Stream 3D assets in desktop and CLI").click()');
+    await act('field("Custom game branding").click()');
+    await act('enter(field("Game title"), "Copper")');
+    await run(`new Promise(resolve => {
+        const canvas = document.createElement("canvas");
+        canvas.width = canvas.height = 32;
+        const ctx = canvas.getContext("2d");
+        ctx.fillStyle = "#e79961";
+        ctx.fillRect(4,4,24,24);
+        canvas.toBlob(blob => {
+            const data = new DataTransfer();
+            data.items.add(new File([blob], "icon.png", { type: "image/png" }));
+            const input = field("Game icon PNG");
+            input.files = data.files;
+            input.dispatchEvent(new Event("change", { bubbles: true }));
+            resolve(true);
+        });
+    })`);
+    await wait(`document.querySelector('[alt="Game icon"]')?.naturalWidth === 256`);
+    if (process.env.FOGWORKS_SMOKE_ARTIFACTS) {
+        await act('field("Game title").scrollIntoView({block:"center"})');
+        fs.writeFileSync(path.join(process.env.FOGWORKS_SMOKE_ARTIFACTS, "export.png"), (await page.capturePage()).toPNG());
+    }
     await act('enter(field("Preset name"), "Handheld")');
     await act('[...document.querySelectorAll("button")].find(b => b.textContent === "Save as new").click()');
     await wait('field("Game export preset").value === "user:Handheld"');
@@ -278,7 +308,14 @@ async function exercise(page) {
     assert.equal(await run('field("Game export preset").value'), "user:Handheld");
     await act('document.querySelector("[data-export-game-3d]").click()');
     await wait("window.exportOptions");
-    assert.deepEqual(await run("window.exportOptions"), { cache: true, cook: { target: "linux", maxTextureSize: 512, optimize: true } });
+    const { branding, ...settings } = await run("window.exportOptions");
+    assert.deepEqual(settings, { cache: true, cook: { target: "linux", maxTextureSize: 512, optimize: true,
+        textureCompression: "bc3", meshRatio: 50 } });
+    assert.equal(branding.title, "Copper");
+    assert.match(branding.icon, /^iVBORw0KGgoAAAANSUhEUgAAAQAAAAEA/);
+    await act(`document.querySelector('[data-export-desktop="3d"]').click()`);
+    await wait("window.desktopOptions");
+    assert.deepEqual(await run("window.desktopOptions"), { options: { ...settings, branding }, mode: "3d", stream: true });
     await act('menu("dev.folders")');
     await act('field("Open Logic editor").click()');
     await wait(`document.querySelector('[data-logic-item="action-spawn"]')`);

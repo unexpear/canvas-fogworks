@@ -4,7 +4,7 @@ const target = process.argv[2] && path.resolve(process.argv[2]);
 const linux = process.platform === "linux";
 const expected = linux ? "canvas-fogworks-game" : "Canvas Fogworks Game.exe";
 if (!target || !fs.statSync(target, { throwIfNoEntry: false })?.isFile()
-    || (linux ? path.basename(target) !== expected : !/\.exe$/i.test(target))) {
+    || (linux ? !/^[a-z0-9][a-z0-9-]*$/.test(path.basename(target)) : !/\.exe$/i.test(target))) {
     throw new Error(`Usage: node scripts/smoke-player-startup.js "path/to/${expected}"`);
 }
 if (linux) fs.accessSync(target, fs.constants.X_OK);
@@ -18,5 +18,5 @@ child.on("close", code => {
     clearTimeout(timer);
     if (timedOut || code !== 0 || !output.includes("FOGWORKS_PLAYER_STARTUP_READY")) {
         console.error(`Packaged player failed (exit=${code}, timeout=${timedOut}): ${output}`); process.exitCode = 1;
-    } else console.log("Packaged player startup passed: standalone executable, sandboxed renderer, WebGL presentation and Stop.");
+    } else console.log("Packaged player startup passed: standalone executable, sandboxed renderer, game presentation and controls.");
 });

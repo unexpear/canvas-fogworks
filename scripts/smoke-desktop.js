@@ -1,0 +1,104 @@
+/**
+ * @module smoke-desktop
+ * @description Exercise the editor's real export bridge, then launch both unsigned desktop games in fresh profiles.
+ */
+const assert = require("node:assert/strict");
+const { spawnSync } = require("node:child_process");
+const fs = require("node:fs");
+const path = require("node:path");
+const root = path.resolve(__dirname, "..");
+
+function launch(executable, args, cwd) {
+    const run = spawnSync(executable, args, {
+        cwd: root, encoding: "utf8", windowsHide: true, timeout: 90000,
+        env: { ...process.env, TMPDIR: cwd, TMP: cwd, TEMP: cwd }
+    });
+    if (run.error) throw run.error;
+    if (run.status !== 0) throw new Error((run.stdout + run.stderr).slice(-6000));
+    return run.stdout;
+}
+
+function verify() {
+    const destination = path.join(root, "release");
+    fs.mkdirSync(destination, { recursive: true });
+    const folder = fs.mkdtempSync(path.join(destination, "desktop-smoke-"));
+    try {
+        launch(require("electron"), [__filename, folder], folder);
+        const files = JSON.parse(fs.readFileSync(path.join(folder, "players.json"), "utf8"));
+        assert.equal(files.length, 2);
+        for (const executable of files) {
+            assert.equal(path.dirname(path.dirname(executable)), fs.realpathSync.native(folder));
+            const output = launch(process.execPath, [path.join(__dirname, "smoke-player-startup.js"), executable], folder);
+            assert.match(output, /Packaged player startup passed/);
+        }
+        console.log("Desktop export passed. Launched branded 2D and streamed 3D games, including 2D progress save and restore.");
+    } finally {
+        fs.rmSync(folder, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 });
+    }
+}
+
+function editor() {
+    const { app, dialog, ipcMain, Menu } = require("electron");
+    const base = process.argv[2];
+    const profile = path.join(base, "profile");
+    fs.mkdirSync(profile);
+    app.setPath("userData", profile);
+    app.setPath("sessionData", profile);
+    let source;
+    dialog.showOpenDialog = async (_, options) => ({
+        canceled: false, filePaths: [options.title === "Open Project" ? source : base]
+    });
+    dialog.showErrorBox = (title, text) => { console.error(title, text); app.exit(1); };
+    app.once("browser-window-created", (_, window) => {
+        window.show = () => {};
+        window.webContents.setBackgroundThrottling(false);
+        window.webContents.once("did-finish-load", () => {
+            setTimeout(() => exportBoth(window).then(() => app.exit(0), error => {
+                console.error(error); app.exit(1);
+            }), 200);
+        });
+    });
+    async function exportBoth(window) {
+        const files = [];
+        const run = code => window.webContents.executeJavaScript(code);
+        const host = process.platform === "win32" ? "windows" : "linux";
+        assert.equal(await run("window.electronAPI.desktopTarget"), host);
+        for (const file of ["game.vde", "animated-3d.vde", "triangle.gltf", "triangle.bin"]) {
+            fs.copyFileSync(path.join(root, "reference-projects", file), path.join(base, file));
+        }
+        for (const mode of ["2d", "3d"]) {
+            source = path.join(base, mode === "2d" ? "game.vde" : "animated-3d.vde");
+            const opened = new Promise(resolve => ipcMain.once("project-open-result", (_, result) => resolve(result)));
+            Menu.getApplicationMenu().items[0].submenu.items.find(item => item.label === "Open...").click(null, window);
+            assert.equal((await opened).ok, true);
+            const game = fs.readFileSync(source, "utf8");
+            const result = await run(`(async () => {
+                const canvas = document.createElement("canvas");
+                canvas.width = canvas.height = 256;
+                canvas.getContext("2d").fillRect(0, 0, 128, 128);
+                const api = window.electronAPI;
+                const options = { cache: true, branding: { title: "Copper & Sky", version: "2.1.3",
+                    icon: canvas.toDataURL().split(",")[1] }, cook: { target: api.desktopTarget,
+                    optimize: true, meshRatio: 50, textureCompression: "bc3", maxTextureSize: 1024 } };
+                return api.exportDesktopGame(await api.pickFolder(), ${JSON.stringify(game)}, ${JSON.stringify(source)},
+                    options, "${mode}", [], ${mode === "3d"});
+            })()`);
+            const appFolder = path.join(path.dirname(result.path), "resources", "app");
+            const metadata = JSON.parse(fs.readFileSync(path.join(appFolder, "package.json"), "utf8"));
+            assert.equal(metadata.version, "2.1.3");
+            assert.equal(metadata.productName, "Copper & Sky");
+            assert.equal(metadata.gameMode, mode);
+            assert.match(fs.readFileSync(path.join(appFolder, "game.html"), "utf8"), /<title>Copper &amp; Sky<\/title>/);
+            assert.ok(fs.statSync(path.join(appFolder, "icon.png")).size > 0);
+            if (mode === "3d") assert.ok(fs.readdirSync(path.join(appFolder, "streams")).length > 0);
+            assert.equal(fs.readFileSync(source, "utf8"), game);
+            files.push(result.path);
+        }
+        fs.writeFileSync(path.join(base, "players.json"), JSON.stringify(files));
+    }
+    require("../dist/electron/main.js");
+}
+
+if (process.versions.electron) editor();
+else if (["win32", "linux"].includes(process.platform)) verify();
+else console.log("Desktop games are supported on Windows and Linux. Skipping desktop export.");

@@ -1,4 +1,4 @@
-# Standalone 3D export for browsers, Windows and Linux
+# Standalone games for browsers, Windows and Linux
 
 Schema 93 [prefab placements](PRODUCTION-WORK.md#build-a-linked-prefab) reach the
 player as ordinary authored nodes. The exporter omits the template library and includes
@@ -6,7 +6,7 @@ player as ordinary authored nodes. The exporter omits the template library and i
 travel with the game. The offline player reconstructs their runtime copies from ordered
 progress records without reading scene source files. The package format is unchanged.
 
-<!-- describes: src/core/export/ExportPresets.ts, src/app/ExportPresetPanel.tsx, src/electron/GameAssetCook.ts, src/electron/GamePackageExport.ts, src/player3d, src/runtime/PackageProfile.ts, src/app/ElectronAPI.ts, scripts/package-game.js, scripts/playerExeEvidence.js, scripts/check-player-exe-evidence.js, scripts/packageSignature.js, scripts/check-package-signature.js, scripts/check-world-partition.js, scripts/smoke-player.js, scripts/smoke-player-blockout.js, scripts/smoke-player-acceptance.js, scripts/smoke-player-startup.js, package.json -->
+<!-- describes: src/core/export/PlayerBranding.ts, src/electron/DesktopExport.ts, src/electron/GameBranding.ts, src/electron/GamePackager.ts, src/player, scripts/smoke-desktop.js, src/core/export/ExportPresets.ts, src/app/ExportPresetPanel.tsx, src/electron/GameAssetCook.ts, src/electron/GamePackageExport.ts, src/player3d, src/runtime/PackageProfile.ts, src/app/ElectronAPI.ts, scripts/package-game.js, scripts/playerExeEvidence.js, scripts/check-player-exe-evidence.js, scripts/packageSignature.js, scripts/check-package-signature.js, scripts/check-world-partition.js, scripts/smoke-player.js, scripts/smoke-player-blockout.js, scripts/smoke-player-acceptance.js, scripts/smoke-player-startup.js, package.json -->
 <!-- Reviewed 2026-12-19. Version tags now package the editor. Standalone game packaging and its Windows acceptance requirements are unchanged. -->
 <!-- re-read 2026-10-20: the 3D player draws schema 91 fog, particle emitters and light strings through the same buildFrame3D and emitWebGL3D path as the editor. Package version 1 and the EXE evidence gate are unchanged. F1 stays open. -->
 <!-- re-read 2026-10-04: the editor can author save migrations on the document. Provenance stamps null publisher, signature and certificate. check:package-signature fail-closes when any of those are missing. --world-partition attaches a caller-supplied cell table after --stream. The packaged player does not page those cells from the camera. Package version 1 and the EXE evidence gate are unchanged. F1 stays open. -->
@@ -31,8 +31,16 @@ Check input, collisions and spawned actors in Play before exporting.
 Save the project and open **Folders → Export**. Choose a **Game export preset**
 and click **Export offline 3D game (HTML)…**. Use a folder without an existing
 `game-3d.html`. Open the resulting file in a modern Chromium browser. It includes
-the game and its assets. The desktop editor always produces self-contained HTML,
-including when a preset has **Stream 3D assets in CLI** enabled.
+the game and its assets. Both HTML export buttons produce self-contained games
+regardless of the streaming setting.
+
+To [export a branded desktop game](PRODUCTION-WORK.md#brand-and-export-a-desktop-game),
+choose **Original assets** or the matching host target. The editor packages 2D or
+3D games from the installed Windows or Linux runtime without a download. Choose
+a parent directory. For example, **Copper Sky** produces
+`copper-sky-3d-linux-x64/copper-sky` or `copper-sky-3d-windows-x64/Copper Sky.exe`.
+Keep the entire folder together. The editor writes player code and game data under
+`resources/app`. The command-line workflow below uses a separate staging layout.
 
 The entry uses the current editor document, including unsaved edits. Linked levels use their
 saved files. Cyclic return links resolve to the current entry, not an older disk snapshot.
@@ -85,11 +93,27 @@ An example `Fogworks-Compact.json` uses the Linux target with a smaller texture 
   "name": "Compact",
   "cache": true,
   "stream": true,
-  "cook": { "target": "linux", "maxTextureSize": 512, "optimize": true }
+  "branding": { "title": "Copper Sky", "version": "1.2.0" },
+  "cook": {
+    "target": "linux", "maxTextureSize": 512, "optimize": true,
+    "textureCompression": "bc3", "meshRatio": 50
+  }
 }
 ```
 
-Files are UTF-8 JSON up to 8 KiB. The name must contain 1–64 characters.
+Files are UTF-8 JSON up to 8 KiB plus an optional `branding.icon` containing up to
+384 KiB of base64 text. Use a 256×256, 8-bit RGB or RGBA PNG without a data URL prefix.
+The editor converts your icon when you select it. Preset names and game titles are
+limited to 64 characters. The title must be a portable filename. Each numeric part
+of the version ranges from 0 to 65535. Game titles appear in the window, page and
+player header. The icon supplies the favicon and desktop window icon. Windows also
+uses the game icon and version in the executable. Branding leaves the manifest
+hash and player progress identity intact.
+
+`textureCompression` accepts `"none"` (default) or `"bc3"`. `meshRatio` accepts 100
+(default), 75, 50 or 25 percent of triangles to keep. Both are lossy and optional.
+See [3D asset cooking](3D-FOUNDATION.md#asset-cooking-for-games) for eligibility.
+
 Omit `cook` to keep original assets. Set `maxTextureSize` to 0 for full size or
 choose 512, 1024, 2048 or 4096. Turning off `optimize` leaves the size limit active.
 The parser rejects unknown fields. Supply paths for fonts, output and cache storage
@@ -107,7 +131,7 @@ off **Use game build cache** in the editor to bypass both reads and writes.
 The cache stores 2D transition targets, 3D level analysis, model dependency lists,
 cooked assets and package provenance. Keys include the exporter fingerprint, input
 content and relevant options. Cooked products also depend on the target, optimization
-switch and texture limit. Builds still read source files and sidecars, enforce path and size
+switch, texture limit, compression format and triangle target. Builds still read source files and sidecars, enforce path and size
 limits and validate the final package. A sidecar edit changes the final package even
 if the model’s dependency list is reusable.
 
@@ -166,6 +190,10 @@ directory below. Building a game leaves the editor installer unchanged.
 | `desktop/win-unpacked/Canvas Fogworks Game.exe` | Windows x64 launcher |
 | `desktop/linux-unpacked/canvas-fogworks-game` | Linux x64 launcher |
 
+The launcher names above apply to unbranded presets. A custom title supplies
+the Windows executable name and a lowercase Linux name. If the title contains
+no ASCII letters or numbers, Linux uses `fogworks-game`.
+
 Distribute the **entire `win-unpacked` or `linux-unpacked` directory**, including
 its libraries, resources and license notices. On Linux, preserve executable
 permissions. Players can run the included executable without installing Node.
@@ -220,6 +248,10 @@ the app version and an optional source revision. It is release provenance for in
 signature or a trusted-update mechanism. Anonymous unsigned distribution is unchanged.
 
 ## Verification and remaining gates
+
+`npm run smoke:desktop` drives the installed editor bundles through the real
+preload and native export handlers. It launches the two resulting games and
+checks 2D progress restore and 3D presentation with streamed assets.
 
 `npm run smoke:player-blockout` exports into a path containing `~`, as found in short Windows
 profile names. The test opens the game, saves progress, reopens it and restores the saved position

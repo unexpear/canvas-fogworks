@@ -1,14 +1,23 @@
 /** @module desktopMain @description Dedicated unsigned player executable entry; loads only its bundled game, never the editor. */
 const { app, dialog } = require("electron");
-const path = require("path");
+const path = require("path"), fs = require("fs");
 const { createGameWindow } = require("./desktopWindow");
 const smoke = process.env.FOGWORKS_PLAYER_SMOKE === "1";
-if (smoke) {
-    const profile = require("fs").mkdtempSync(path.join(require("os").tmpdir(), "fogworks-player-startup-"));
-    app.setPath("userData", profile);
-}
+// The historical CLI player used its package name for the profile. Keep
+// those hash-named slots accessible across branding changes, and never let
+// a game title select the editor's (or another app's) user data directory.
+const profile = smoke ? fs.mkdtempSync(path.join(require("os").tmpdir(), "fogworks-player-startup-"))
+    : path.join(app.getPath("appData"), "canvas-fogworks-game");
+fs.mkdirSync(profile, { recursive: true });
+app.setPath("userData", profile);
+app.setPath("sessionData", profile);
 app.whenReady().then(async () => {
-    const win = await createGameWindow(path.join(__dirname, "game.html"), { show: !smoke });
+    const { gameMode, name } = JSON.parse(fs.readFileSync(path.join(__dirname, "package.json"), "utf8"));
+    if (process.platform === "win32") app.setAppUserModelId("com.canvasfogworks.game." + name);
+    const icon = path.join(__dirname, "icon.png");
+    const win = await createGameWindow(path.join(__dirname, "game.html"), {
+        show: !smoke, mode: gameMode, icon: fs.existsSync(icon) ? icon : undefined
+    });
     if (!smoke) return;
     win.webContents.setBackgroundThrottling(false);
     const ready = await win.webContents.executeJavaScript(`new Promise((resolve, reject) => {
@@ -16,8 +25,22 @@ app.whenReady().then(async () => {
         const check = () => {
             const status = document.getElementById('status');
             if (status.dataset.state === 'error') return reject(new Error(status.textContent));
-            if (document.getElementById('scene').dataset.presented === 'true') {
-                if (typeof require !== 'undefined' || window.electronAPI) return reject(new Error('Unexpected player authority'));
+            if (typeof require !== 'undefined' || window.electronAPI) return reject(new Error('Unexpected player authority'));
+            const canvas = document.getElementById('game');
+            if (canvas && canvas.dataset.time !== undefined) {
+                const note = document.getElementById('progress-note');
+                if (note.textContent.startsWith('Progress error')) return reject(new Error(note.textContent));
+                if (note.textContent === 'Progress restored.') return resolve(true);
+                if (note.textContent === 'Progress saved.') {
+                    note.textContent = 'Loading';
+                    document.getElementById('load-progress').click();
+                } else if (!note.textContent) {
+                    document.getElementById('start').click();
+                    note.textContent = 'Saving';
+                    document.getElementById('save-progress').click();
+                }
+            }
+            if (document.getElementById('scene')?.dataset.presented === 'true') {
                 document.getElementById('stop').click();
                 if (status.dataset.state !== 'stopped') return reject(new Error('Stop failed'));
                 return resolve(true);

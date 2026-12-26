@@ -2,6 +2,7 @@
 
 import { Draw3D, Frame3D, MAT4_IDENTITY } from "../../renderer/Scene3D";
 import { disposeWebGL3D, emitWebGL3D, invalidateWebGL3DSource, MAX_UPLOAD_QUEUE_3D } from "../../renderer/emitWebGL3D";
+import { cookPng } from "../../electron/CookTextures";
 
 function frame(sources: string[]): Frame3D {
     const draws = sources.map((source, index): Draw3D => ({
@@ -43,10 +44,75 @@ function viewport() {
         target[key] ?? (key.startsWith("create") ? () => ({}) : () => undefined) });
     Object.defineProperty(canvas, "getContext", { value: () => gl });
     const tick = () => animation.splice(0).forEach(callback => callback(0));
-    return { canvas, images, uploaded, tick, draw, animation, normalMatrices };
+    return { canvas, images, uploaded, tick, draw, animation, normalMatrices, calls };
 }
 
 afterEach(() => jest.restoreAllMocks());
+
+function compressedViewport() {
+    const view = viewport();
+    const native = jest.fn(), generateMipmap = jest.fn();
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAYAAACzzX7wAAAAE0lEQVR4nGP4z8DwHxljgbRWAABhBD/BffB2WwAAAABJRU5ErkJggg==", "base64");
+    const source = "data:image/png;base64," + cookPng(png, { maxTextureSize: 0, optimize: false, target: "web",
+        textureCompression: "bc3" }, { pixels: 0, resized: 0, indices: 0, skipped: 0 }).toString("base64");
+    Object.assign(view.calls, {
+        compressedTexImage2D: native, generateMipmap,
+        getParameter: () => 8192, NO_ERROR: 0, getError: () => 0,
+        getExtension: (name: string) => name === "WEBGL_compressed_texture_s3tc" ? { COMPRESSED_RGBA_S3TC_DXT5_EXT: 0x83f3 } : null
+    });
+    return { ...view, native, generateMipmap, source };
+}
+
+test("the renderer uploads prefiltered BC3 levels once per sampler, without decoding PNGs or generating GPU mips", () => {
+    const { canvas, native, generateMipmap, source, tick, images } = compressedViewport();
+    const scene = frame([source, source, source]);
+    scene.draws[2].baseColorTextureInfo = { texCoord: 0, transform: { offset: [0,0], scale: [1,1], rotation: 0 },
+        sampler: { minFilter: 9729, magFilter: 9729, wrapS: 33071, wrapT: 33071 } };
+    expect(emitWebGL3D(canvas, scene)).toBe(true);
+    expect(native).not.toHaveBeenCalled();
+    tick();
+    expect(native.mock.calls.map(([, level, format, width, height, , bytes]) => [level, format, width, height, bytes.length]))
+        .toEqual([[0,0x83f3,8,4,32], [1,0x83f3,4,2,16], [2,0x83f3,2,1,16], [3,0x83f3,1,1,16], [0,0x83f3,8,4,32]]);
+    expect(generateMipmap).not.toHaveBeenCalled();
+    expect(images).toHaveLength(0);
+    invalidateWebGL3DSource(canvas, source);
+    emitWebGL3D(canvas, scene);
+    disposeWebGL3D(canvas);
+    tick();
+    expect(native).toHaveBeenCalledTimes(5);
+});
+
+test.each(["missing extension", "GPU error", "exception"])("BC3 falls back to PNG after %s", failure => {
+    const { canvas, native, calls, source, tick, images, uploaded, generateMipmap } = compressedViewport();
+    if (failure === "missing extension") calls.getExtension = () => null;
+    if (failure === "GPU error") calls.getError = () => 0x0502;
+    if (failure === "exception") native.mockImplementation(() => { throw new Error("driver error"); });
+    emitWebGL3D(canvas, frame([source]));
+    tick();
+    expect(images).toHaveLength(1);
+    expect(images[0].getAttribute("src")).toBe(source);
+    images[0].dispatchEvent(new Event("load"));
+    tick();
+    expect(uploaded).toEqual(images);
+    expect(generateMipmap).toHaveBeenCalledTimes(1);
+    disposeWebGL3D(canvas);
+});
+
+test("a device that cannot fit the BC3 base level receives a scaled PNG fallback", () => {
+    const { canvas, native, calls, source, tick, images } = compressedViewport();
+    const drawImage = jest.fn();
+    jest.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage } as unknown as CanvasRenderingContext2D);
+    calls.getParameter = () => 4;
+    emitWebGL3D(canvas, frame([source]));
+    tick();
+    expect(native).not.toHaveBeenCalled();
+    expect(images).toHaveLength(1);
+    images[0].width = 8; images[0].height = 4;
+    images[0].dispatchEvent(new Event("load"));
+    tick();
+    expect(drawImage).toHaveBeenCalledWith(images[0], 0, 0, 4, 2);
+    disposeWebGL3D(canvas);
+});
 
 test("normal uploads preserve Z-up orientation, reflection and inverse scale at tiny model units", () => {
     const { canvas, normalMatrices } = viewport();

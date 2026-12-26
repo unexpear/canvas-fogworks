@@ -12,6 +12,10 @@
 Open **Library** beside **Logic** for [asset management and linked prefabs](PRODUCTION-WORK.md#project-library).
 The [scene transfer guide](PRODUCTION-WORK.md#move-a-scene-between-projects) explains how to share a single-root `.vde` between projects.
 
+Use **Folders → Export** to [prepare assets](PRODUCTION-WORK.md#cook-assets-and-save-export-presets)
+or [build a branded game](PRODUCTION-WORK.md#brand-and-export-a-desktop-game) on Windows or Linux.
+The [rendering tests](TESTING.md#engine-regressions) include BC3 upload and fallback checks.
+
 Current workflow scope, limits, commands and measured budgets: [Production workflows](PRODUCTION-WORK.md).
 [Build a no-code game behavior](BEHAVIOR-GRAPHS.md#build-your-first-graph) with
 Logic, test its branches and copy selected nodes between objects.
@@ -72,7 +76,7 @@ For clip browsing, preview and state-driven playback, see [Animation workflow](A
 | [ENGINE-ROADMAP.md](ENGINE-ROADMAP.md) | Full dual-track engine plan: 22 major gap work packages, delivery phases, acceptance gates and decision register | Planned |
 | [PLAYER-RUNTIME.md](PLAYER-RUNTIME.md) | Shared level/asset loading and 3D session lifecycle; clean-machine release gate remains open | Partial |
 | [GAME-PACKAGE.md](GAME-PACKAGE.md) | Inline v1 manifest, allowlisted resolver and bounded package contract | Partial |
-| [STANDALONE-PLAYER.md](STANDALONE-PLAYER.md) | 3D HTML export, fonts, embedded cues, screen-space text, streamed buffer/image/HDR chunks, diagnostics, unsigned provenance, clean-profile acceptance and an EXE evidence checker; a recorded clean-machine pass is still pending | Partial |
+| [STANDALONE-PLAYER.md](STANDALONE-PLAYER.md) | Branded 2D and 3D HTML and desktop games, fonts, embedded cues, screen-space text, streamed buffer/image/HDR chunks, diagnostics, unsigned provenance, clean-profile acceptance and an EXE evidence checker; a recorded clean-machine pass is still pending | Partial |
 | [GAMEPLAY-FOUNDATIONS.md](GAMEPLAY-FOUNDATIONS.md) | Named input, 2D/3D interaction/spawn/checkpoint rules and bounded player progress saves | Partial |
 | [BEHAVIOR-GRAPHS.md](BEHAVIOR-GRAPHS.md) | Visual event/branch/action graphs, shared runtime execution, validated links and authoring undo | First slice delivered |
 
@@ -159,8 +163,8 @@ src/
                 confine.js — the ONE containment rule, in its own
                 module because main.js opens a window on require
                 and so could only ever be grep-tested
-scripts/build.js   five esbuild bundles for the editor, 2D and 3D players,
-                   Electron main process and preload script -> dist/{app,electron}
+scripts/build.js   seven bundles for the editor UI, 2D and 3D players,
+                   desktop and editor hosts and both preloads -> dist/{app,electron}
 scripts/{check-module-headers,check-doc-drift}.js   lint + doc-staleness tripwire
 scripts/menu-command.js   fire a native menu item in the running app (main-process
                           inspector); the only reliable way — an accelerator never

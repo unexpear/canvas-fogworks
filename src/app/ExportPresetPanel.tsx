@@ -3,7 +3,8 @@
  * @description Manage named game export presets in the editor profile and portable JSON files.
  */
 import React, { useEffect, useRef, useState } from "react";
-import { BUILTIN_PRESETS, ExportPreset, parseExportPreset, parseGameExportOptions,
+import { gameIcon } from "./GameIcon";
+import { BUILTIN_PRESETS, ExportPreset, MESH_RATIOS, parseExportPreset, parseGameExportOptions,
     PRESET_FILE_LIMIT, PRESET_NAME_LIMIT, readExportPreset, TEXTURE_LIMITS } from "../core/export/ExportPresets";
 
 export const PRESET_STORAGE = "canvas-fogworks.export-presets.v1";
@@ -52,7 +53,12 @@ export function useExportPresets() {
     const records = choices(library.custom);
     const active = records.find(([id]) => id === library.selected)![1];
     const [draft, setDraft] = useState(active);
-    const options = parseGameExportOptions({ cache: draft.cache, cook: draft.cook });
+    const [reading, setReading] = useState(false);
+    const options = { cache: draft.cache, ...(draft.cook && { cook: draft.cook }),
+        ...(draft.branding && { branding: draft.branding }) };
+    let error: string | undefined;
+    try { parseGameExportOptions(options); }
+    catch (e) { error = e instanceof Error ? e.message : String(e); }
     function update(next: Library, selected: ExportPreset, message?: string) {
         setLibrary(next);
         setDraft(selected);
@@ -63,7 +69,7 @@ export function useExportPresets() {
             setNotice({ message: "Local storage failed. Export JSON to keep this preset before closing Folders.", error: true });
         }
     }
-    return { library, records, active, draft, setDraft, notice, setNotice, options, update };
+    return { library, records, active, draft, setDraft, notice, setNotice, options, update, error, reading, setReading };
 }
 
 const panel: React.CSSProperties = {
@@ -82,11 +88,13 @@ export function ExportPresetPanel({ controls, busy }: { controls: ReturnType<typ
     const { library, records, active, draft, setDraft, notice, setNotice, update } = controls;
     const [confirm, ask] = useState(false);
     const file = useRef<HTMLInputElement>(null);
-    const [reading, setReading] = useState(false);
+    const iconFile = useRef<HTMLInputElement>(null);
+    const { error, reading, setReading } = controls;
     const mounted = useRef(false);
-    useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+    useEffect(() => { mounted.current = true; return () => { mounted.current = false; setReading(false); }; }, [setReading]);
     const custom = library.selected.startsWith("user:");
     const edited = draft.name !== active.name || draft.cache !== active.cache || draft.stream !== active.stream
+        || JSON.stringify(draft.branding) !== JSON.stringify(active.branding)
         || JSON.stringify(draft.cook) !== JSON.stringify(active.cook);
     const patch = (change: Partial<ExportPreset>) => {
         setDraft({ ...draft, ...change });
@@ -125,10 +133,21 @@ export function ExportPresetPanel({ controls, busy }: { controls: ReturnType<typ
         if (!selected) return;
         setReading(true);
         try {
-            if (selected.size > PRESET_FILE_LIMIT) throw new Error("Export preset exceeds 8 KiB.");
+            if (selected.size > PRESET_FILE_LIMIT) throw new Error("Export preset exceeds 8 KiB plus the optional game icon.");
             const text = new TextDecoder("utf-8", { fatal: true }).decode(await selected.arrayBuffer());
             if (mounted.current) save(readExportPreset(text), false);
         } catch (error) { if (mounted.current) fail(error); }
+        finally { if (mounted.current) setReading(false); }
+    };
+    const loadIcon = async (input: HTMLInputElement) => {
+        const selected = input.files?.[0];
+        input.value = "";
+        if (!selected || !draft.branding) return;
+        setReading(true);
+        try {
+            const icon = await gameIcon(selected);
+            if (mounted.current) patch({ branding: { ...draft.branding, icon } });
+        } catch (e) { if (mounted.current) fail(e); }
         finally { if (mounted.current) setReading(false); }
     };
     const download = () => {
@@ -153,7 +172,10 @@ export function ExportPresetPanel({ controls, busy }: { controls: ReturnType<typ
             </select>
         </label>
         <div style={hint}>{BUILTIN_PRESETS[target].name}
-            {draft.cook && <> · {draft.cook.optimize ? "Optimized" : "No compression changes"} · {cap ? cap + " px" : "Full size"}</>}
+            {draft.cook && <> · {draft.cook.optimize ? "Optimized" : "Standard packing"} · {cap ? cap + " px" : "Full size"}</>}
+            {draft.cook?.textureCompression === "bc3" && " · BC3"}
+            {(draft.cook?.meshRatio ?? 100) < 100 && " · " + draft.cook?.meshRatio + "% triangles"}
+            {draft.branding && <div>{draft.branding.title} · v{draft.branding.version}</div>}
             {edited && <span style={{ color: "#ffd48c" }}> · Unsaved changes</span>}
         </div>
         <label title="Reuse unchanged work between exports. Uncheck for a clean build.">
@@ -170,7 +192,7 @@ export function ExportPresetPanel({ controls, busy }: { controls: ReturnType<typ
                         {builtins.map(([id, value]) => <option key={id} value={id}>{value.name}</option>)}
                     </select>
                 </label>
-                <div style={hint}>Target settings prepare assets for HTML export. Source files stay unchanged.</div>
+                <div style={hint}>HTML accepts any target. Desktop builds use the current platform or Original assets.</div>
                 {draft.cook && <>
                     <label><input type="checkbox" aria-label="Optimize assets" checked={draft.cook.optimize}
                         onChange={e => patch({ cook: { ...draft.cook!, optimize: e.target.checked } })} /> Optimize assets</label>
@@ -182,10 +204,46 @@ export function ExportPresetPanel({ controls, busy }: { controls: ReturnType<typ
                         </select>
                     </label>
                     <div style={hint}>Applies to 8-bit PNG model textures and HDR environments. 2D artwork keeps its dimensions.</div>
+                    <label>GPU texture compression
+                        <select style={field} aria-label="GPU texture compression" value={draft.cook.textureCompression ?? "none"}
+                            onChange={e => patch({ cook: { ...draft.cook!, textureCompression: e.target.value as "none" | "bc3" } })}>
+                            <option value="none">Off</option>
+                            <option value="bc3">BC3 (S3TC / DXT5)</option>
+                        </select>
+                    </label>
+                    <div style={hint}>BC3 reduces GPU memory for power-of-two 3D color maps. The PNG fallback adds download size.</div>
+                    <label>Mesh simplification
+                        <select style={field} aria-label="Mesh simplification" value={draft.cook.meshRatio ?? 100}
+                            onChange={e => patch({ cook: { ...draft.cook!, meshRatio: Number(e.target.value) as typeof MESH_RATIOS[number] } })}>
+                            {MESH_RATIOS.map(r => <option key={r} value={r}>{r === 100 ? "Off" : "Keep about " + r + "% of triangles"}</option>)}
+                        </select>
+                    </label>
+                    <div style={hint}>Static indexed meshes only. Borders and detail can keep the count above the target. Review the result before shipping.</div>
                 </>}
-                <label><input type="checkbox" aria-label="Stream 3D assets in CLI" checked={draft.stream}
-                    onChange={e => patch({ stream: e.target.checked })} /> Stream 3D assets in CLI</label>
-                <div style={hint}>The command-line packager reads exported JSON with --preset. Editor games stay in one HTML file.</div>
+                {!draft.cook && <div style={hint}>Select a cooking target to enable BC3 compression and mesh simplification.</div>}
+                <label><input type="checkbox" aria-label="Stream 3D assets in desktop and CLI" checked={draft.stream}
+                    onChange={e => patch({ stream: e.target.checked })} /> Stream 3D assets in desktop and CLI</label>
+                <div style={hint}>Write buffers, images and environments separately. HTML exports always stay in one file.</div>
+                <label><input type="checkbox" aria-label="Custom game branding" checked={!!draft.branding}
+                    onChange={e => patch({ branding: e.target.checked ? { title: "", version: "1.0.0" } : undefined })} /> Custom game branding</label>
+                {draft.branding && <>
+                    <label>Game title
+                        <input style={field} aria-label="Game title" placeholder="My game" value={draft.branding.title} maxLength={64}
+                            onChange={e => patch({ branding: { ...draft.branding!, title: e.target.value } })} />
+                    </label>
+                    <label>Game version
+                        <input style={field} aria-label="Game version" value={draft.branding.version} maxLength={17}
+                            onChange={e => patch({ branding: { ...draft.branding!, version: e.target.value } })} />
+                    </label>
+                    <div style={{ ...row, alignItems: "center" }}>
+                        {draft.branding.icon && <img alt="Game icon" width={36} height={36} src={"data:image/png;base64," + draft.branding.icon} />}
+                        <input hidden type="file" ref={iconFile} aria-label="Game icon PNG" accept=".png,image/png" onChange={e => void loadIcon(e.target)} />
+                        <button type="button" style={button} onClick={() => iconFile.current?.click()}>Choose icon…</button>
+                        {draft.branding.icon && <button type="button" style={button}
+                            onClick={() => patch({ branding: { ...draft.branding!, icon: undefined } })}>Clear icon</button>}
+                    </div>
+                    <div style={hint}>Square PNG up to 2048 px and 4 MiB. The preset includes a 256 px copy.</div>
+                </>}
                 <label>Preset name
                     <input style={field} aria-label="Preset name" value={draft.name} maxLength={PRESET_NAME_LIMIT}
                         onChange={e => patch({ name: e.target.value })} />
@@ -209,6 +267,7 @@ export function ExportPresetPanel({ controls, busy }: { controls: ReturnType<typ
                 </div> : <button type="button" style={{ ...button, color: "#ffc1b7" }} onClick={() => ask(true)}>Remove preset…</button>)}
             </div>
         </details>
+        {error && <div role="alert" style={{ ...hint, color: "#ffb3a7" }}>{error}</div>}
         {notice && <div role={notice.error ? "alert" : "note"} style={{ ...hint, color: notice.error ? "#ffb3a7" : "#95e1bf" }}>{notice.message}</div>}
     </fieldset>;
 }

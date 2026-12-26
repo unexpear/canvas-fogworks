@@ -41,6 +41,12 @@ test("bad preset files fail before an output gets created", async () => {
     expect(() => parse(file)).toThrow(/8 KiB/);
     writeFileSync(file, JSON.stringify({ ...BUILTIN_PRESETS.windows, desktop: true }));
     expect(() => parse(file)).toThrow(/Unknown field/);
+    const damaged = "iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAAAA";
+    writeFileSync(file, JSON.stringify({ ...BUILTIN_PRESETS.web, branding: {
+        title: "Ice Storm", version: "1.0.0", icon: damaged
+    } }));
+    await expect(packageGame(project, output, parse(file))).rejects.toThrow(/PNG/);
+    expect(readdirSync(dir)).toEqual(["Linux build.json"]);
     writeFileSync(file, new Uint8Array([255, 255]));
     expect(() => parse(file)).toThrow();
     await expect(packageGame(project, output, parse("web", "--desktop"))).rejects.toThrow(/--desktop/);
@@ -61,13 +67,22 @@ test("native game packaging uses the current host and requires an appropriate ta
 });
 
 test("a portable preset produces optimized, streamed game data without leaking author settings", async () => {
-    writeFileSync(file, JSON.stringify({ ...BUILTIN_PRESETS.linux, stream: true, cache: false, name: "Shipping build" }));
+    const branding = { title: "Ice Storm", version: "2.1.0" };
+    writeFileSync(file, JSON.stringify({ ...BUILTIN_PRESETS.linux, stream: true, cache: false, name: "Shipping build",
+        branding, cook: { ...BUILTIN_PRESETS.linux.cook, meshRatio: 75, textureCompression: "bc3" } }));
     const options = parsePackageArgs([project, output, "--preset", file]);
     const report = jest.fn();
     await packageGame(project, output, { ...options, onCook: report });
     expect(report).toHaveBeenCalledWith(expect.stringContaining("Linux cook"));
     const game = readFileSync(join(output, "game.cfgame.json"), "utf8");
     expect(game).not.toContain("Shipping build");
+    expect(game).not.toContain("Ice Storm");
+    expect(report).toHaveBeenCalledWith(expect.stringContaining("BC3 textures"));
+    expect(report).toHaveBeenCalledWith(expect.stringContaining("triangles removed"));
+    expect(JSON.parse(readFileSync(join(output, "app", "package.json"), "utf8"))).toMatchObject({
+        name: "ice-storm", productName: "Ice Storm", version: "2.1.0"
+    });
+    expect(readFileSync(join(output, "app", "game.html"), "utf8")).toContain("<title>Ice Storm</title>");
     const model = JSON.parse(game).files.find((f: { kind: string }) => f.kind === "gltf");
     expect(Buffer.from(model.data, "base64").length).toBeLessThan(readFileSync(resolve(__dirname, "../../reference-projects/triangle.gltf")).length);
     expect(readdirSync(join(output, "app", "streams"))).toContain("file1.bin");

@@ -41,6 +41,21 @@ settings. It can repack disjoint glTF buffer views and narrow eligible indices t
 and unknown extensions restrict repacking. The cooked package still goes through
 the player reader before publication.
 
+**BC3** adds a private `cfBC` PNG chunk holding DXT5 blocks for each mip.
+The exporter filters mip levels in linear light with alpha weighting. Both sides
+must be powers of two from 4 to 4096 px after resizing. Eligible 8-bit color PNGs
+keep their ordinary pixels. Numeric maps and HDR stay on their existing paths.
+If the extra levels exceed a file, asset or manifest budget, the cooker can omit
+them. The renderer checks checksums, sizes, the device limit and S3TC support.
+A failed compressed upload falls back to the regular PNG.
+
+**Triangle reduction** runs meshoptimizer during export. It locks open borders,
+weights available normals, tangents, UVs and colors and applies a normalized error
+limit of 0.01. Only indices change. Deforming primitives, shared index accessors
+and unsupported layouts are skipped. The per-primitive budget is 131,072 vertices
+and 262,144 triangles, with four times those budgets per model. A target is a
+percentage to keep. Boundaries and the error limit can prevent reaching it.
+
 ## Lighting and effects in the editor
 
 Select a spatial node in the 3D workspace. Enable **Scene fog** on one node and

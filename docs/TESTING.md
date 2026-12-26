@@ -113,7 +113,16 @@ The GPU smoke switches between two cells of an owned atlas and checks actual red
   a saved hidden spawn template in Logic. Set `FOGWORKS_SMOKE_ARTIFACTS`
   to capture `library.png`, `hierarchy.png` and `conflict.png`. The smoke also resolves
   a file conflict, cancels and retries a prefab conflict and reopens a saved export
-  preset before checking the options sent to the desktop bridge.
+  preset before checking the options sent to the desktop bridge. It also normalizes
+  a PNG game icon and captures `export.png` when artifacts are enabled.
+- `npm run smoke:desktop` uses the built editor, isolated profiles and a temporary
+  output under `release/`. On Windows or Linux it opens both reference games, exports
+  branded players through the preload and launches each standalone executable.
+  The 2D player saves and restores progress. The 3D player streams a mesh buffer.
+- `DesktopExport` tests check Windows resources, runtime file selection, exclusive
+  creation and failed-build cleanup. `CookMesh` covers triangle boundaries, attributes,
+  GLB and sidecars. `CookBc3` and the WebGL texture tests check block contents, mip
+  dimensions, package limits, upload calls and fallback on unsupported devices.
 - `ConflictPanel.test.tsx` and the nested prefab and scene suites exercise multi-page
   review, protected removals, successive decisions, stale reads and undo. The export
   preset suites check JSON, storage and command-line overrides. `GameAssetCook.test.ts`
@@ -211,7 +220,10 @@ a test that is proven to fail before the fix and pass after (see *regression dis
 
 See [Publishing Canvas Fogworks](RELEASING.md) to test all five release downloads without publishing. The packaging tests cover tag validation, version stamping, checksums and removal of Electron’s default company from the Windows executable.
 
-The Ubuntu runner tests the generated project with `--software-webgl` under Xvfb. The window stays on the virtual screen so animation frames can upload the fixture’s PNG and advance the authored clip. SwiftShader renders the reloaded mesh for the same viewport assertions. Hardware GPU validation remains a separate check.
+The Ubuntu runner tests the generated project with `--software-webgl` under Xvfb. The window stays on the virtual screen so animation frames can upload the fixture’s PNG and advance the authored clip. SwiftShader renders the reloaded mesh for the same viewport assertions. To check the physical adapter separately, run
+`npm run validate:hardware-gpu -- --out release/hardware-gpu.json` on the host.
+The Electron entry point runs the draw, writes the file and verifies its contents.
+Importing the same module in the installer tests only loads the evidence helpers.
 
 For actual installation, synthetic-version upgrade, historical 0.0.4 project migration, assisted GUI and per-machine uninstall tests in an offline disposable Windows guest, see [Installer lifecycle testing](INSTALLER-TESTING.md). `npm run validate:hardware-gpu` is the host hardware-adapter check and is not part of that software-rendered guest. It exits 0 only when `--out` names a `hardware-gpu.json` that re-reads as the host half of the contract. `npm run check:installer-evidence` scores recorded `result.json` and `hardware-gpu.json` files on any host. With no files it exits 2 and prints the operator plan for DESKTOP-2SB8IKI; that exit is the open manual gate, not a Sandbox pass. The Sandbox guest writes `result.json` through `scripts/normalize-guest-result.js` and will not mark that file passed unless the guest half of the same checker accepts it, including the installer hash and smoke stdout. These checks are separate from the unpacked-app smokes. `--historical-migration` on `smoke:startup` opens a legacy project in the built or packaged executable and requires the saved schema.
 

@@ -6,6 +6,7 @@ import { parseCookOptions, type CookOptions } from "../core/export/ExportPresets
 import type { PackageFile, PackageFileKind } from "../runtime/GamePackage";
 import { GAME_PACKAGE_LIMITS } from "../runtime/GamePackage";
 import type { GameBuildCache } from "./GameBuildCache";
+import { prepareMeshCook } from "./CookMesh";
 import { cookModel } from "./CookModel";
 import { cookEnvironment, cookPng, type CookStats } from "./CookTextures";
 
@@ -20,7 +21,7 @@ export class GameAssetCook {
     private readonly buffers = new Map<PackageFile, PackageFile | null>();
     private readonly owners = new Map<PackageFile, PackageFile | null>();
     private readonly linear = new Set<PackageFile>();
-    private readonly stats = { before: 0, after: 0, changed: 0, resized: 0, skipped: 0, indices: 0, pixels: 0 };
+    private readonly stats = { before: 0, after: 0, changed: 0, resized: 0, skipped: 0, indices: 0, pixels: 0, compressed: 0, compressionSkipped: 0, trianglesRemoved: 0 };
     constructor(options: CookOptions, private readonly cache?: GameBuildCache) {
         this.options = parseCookOptions(options);
     }
@@ -72,18 +73,52 @@ export class GameAssetCook {
 
     linkLinearTexture(texture: PackageFile) { this.linear.add(texture); }
 
-    async resources(files: Iterable<PackageFile>) {
-        for (const file of files) {
+    async resources(files: Iterable<PackageFile>, jsonRoom = Infinity) {
+        const list = Array.from(files);
+        let room = GAME_PACKAGE_LIMITS.assetBytes - list.reduce((n, file) => n + file.bytes, 0);
+        const jsonBytes = (file: PackageFile) => file.data.length + String(file.bytes).length;
+        for (const file of list) {
             const binary = this.buffers.get(file);
             const exclusive = binary && this.owners.get(binary) === file ? binary : undefined;
-            file.data = await this.asset(file.kind, file.data, exclusive, this.linear.has(file));
-            file.bytes = Buffer.byteLength(file.data, "base64");
+            // Mips can fit a single file and still crowd other files or fonts
+            // out of the manifest. Retry just this model + sidecar or image.
+            const before = { ...this.stats };
+            const original = file.data;
+            const sidecar = exclusive && { ...exclusive };
+            const bytes = () => file.bytes + (exclusive?.bytes ?? 0);
+            const encoded = () => jsonBytes(file) + (exclusive ? jsonBytes(exclusive) : 0);
+            const initialSize = bytes(), initialText = encoded();
+            const apply = async (options: CookOptions) => {
+                file.data = await this.convert(file.kind, original, exclusive, this.linear.has(file), options);
+                file.bytes = Buffer.byteLength(file.data, "base64");
+            };
+            await apply(this.options);
+            if (this.stats.compressed > before.compressed &&
+                (bytes() - initialSize > room || encoded() - initialText > jsonRoom)) {
+                const { compressed, pixels, skipped, compressionSkipped } = this.stats;
+                if (exclusive && sidecar) Object.assign(exclusive, sidecar);
+                Object.assign(this.stats, before);
+                await apply({ ...this.options, textureCompression: "none" });
+                this.stats.compressionSkipped = compressionSkipped + compressed - before.compressed;
+                this.stats.pixels = Math.max(pixels, this.stats.pixels);
+                this.stats.skipped = Math.max(skipped, this.stats.skipped);
+            }
+            room -= bytes() - initialSize;
+            jsonRoom -= encoded() - initialText;
         }
     }
 
     async asset(kind: PackageFileKind | "artwork", source: string, binary?: PackageFile, linear = false): Promise<string> {
-        const { options } = this;
-        if (kind === "font" || kind === "buffer" || (!options.maxTextureSize && !options.optimize)) return source;
+        return this.convert(kind, source, binary, linear, this.options);
+    }
+
+    private async convert(kind: PackageFileKind | "artwork", source: string, binary: PackageFile | undefined,
+                          linear: boolean, options: CookOptions): Promise<string> {
+        if (kind === "font" || kind === "buffer") return source;
+        const model = kind === "glb" || kind === "gltf";
+        const simplify = model && (options.meshRatio ?? 100) < 100;
+        if (!options.maxTextureSize && !options.optimize && !simplify && options.textureCompression !== "bc3") return source;
+        if (simplify) await prepareMeshCook();
         if (kind === "hdr" && !options.maxTextureSize) return source;
         const build = (): Product => {
             const bytes = Buffer.from(source, "base64");
@@ -99,7 +134,7 @@ export class GameAssetCook {
         // A colon cannot occur in either canonical base64 string.
         const result = this.cache
             ? await this.cache.reuse("cooked", binary ? source + ":" + binary.data : source,
-                JSON.stringify([kind, options.target, options.optimize, options.maxTextureSize, linear]), build)
+                JSON.stringify([kind, options, linear]), build)
             : build();
         const output = result.data ?? source;
         this.stats.before += Buffer.byteLength(source, "base64");
@@ -118,14 +153,20 @@ export class GameAssetCook {
         if (result.data) this.stats.changed++;
         this.stats.resized += result.resized;
         this.stats.indices += result.indices;
+        this.stats.compressionSkipped += result.compressionSkipped ?? 0;
+        this.stats.compressed += result.compressed ?? 0;
+        this.stats.trianglesRemoved += result.trianglesRemoved ?? 0;
         this.stats.skipped += result.skipped;
         return output;
     }
 
     summary() {
-        const { before, after, changed, resized, skipped, indices } = this.stats;
+        const { before, after, changed, resized, skipped, indices, compressed, trianglesRemoved } = this.stats;
         const name = { windows: "Windows", linux: "Linux", web: "Web" }[this.options.target];
         return [name + " cook", changed + " changed", resized + " resized",
+            ...(this.options.textureCompression === "bc3" ? [compressed + (compressed === 1 ? " BC3 texture" : " BC3 textures")] : []),
+            ...((this.options.meshRatio ?? 100) < 100 ? [trianglesRemoved + " triangles removed"] : []),
+            ...(this.stats.compressionSkipped ? [this.stats.compressionSkipped + " kept as PNG"] : []),
             ...(indices ? [indices + " index buffers packed"] : []),
             ...(skipped ? [skipped + " unsupported images kept"] : []),
             before + " → " + after + " bytes"].join(" · ");

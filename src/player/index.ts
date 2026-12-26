@@ -1,6 +1,6 @@
 /**
  * @module player
- * @description Standalone offline 2D game host: shared simulation, animation, camera and Canvas rendering, with no editor or filesystem bridge.
+ * @description Standalone offline 2D game host: shared simulation, animation, camera and Canvas rendering, with browser or desktop progress storage.
  */
 import { GamePackage } from "../core/export/GameExport";
 import { deserializeDocument } from "../core/document/Serializer";
@@ -15,7 +15,7 @@ import { mountInputSettings } from "../core/runtime/InputSettingsView";
 import { captureProgress2D, restoreProgress2D, serializeProgress } from "../runtime/PlayerProgress";
 import { adoptProgress } from "../runtime/SaveMigration";
 import { CampaignState, EDITOR_CAMPAIGN_GAME_ID, campaignFromProgress, emptyCampaign, openCampaignLevel, rememberLeavingLevel, withCampaign } from "../runtime/CampaignProgress";
-import { browserProgressStore } from "../runtime/ProgressStore";
+import { browserProgressStore, type ProgressStore } from "../runtime/ProgressStore";
 import { worldFrom, stepsFor, NO_INPUT, playBounds, type WorldState } from "../core/runtime/World";
 import { respawnRun } from "../core/runtime/RunFlow";
 import { computeGeometry, contentBounds } from "../core/geometry/GeometryEngine";
@@ -112,7 +112,8 @@ for (const id of ["checkpoint","save-progress","load-progress"]) document.getEle
             world = { ...world, checkpoint: { playerId: controlled, position: { x: body.x,y: body.y,z: 0 } } }; note.textContent = "Checkpoint set."; return;
         }
         const hash = await gameId; if (token !== generation) return;
-        const store = browserProgressStore(hash, game.saveMigrations ?? []);
+        const store = (window as Window & { playerProgress?: ProgressStore }).playerProgress
+            ?? browserProgressStore(hash, game.saveMigrations ?? []);
         if (id === "save-progress") { await store.write(serializeProgress(withCampaign(captureProgress2D(world,hash,level,controlled), campaign))); note.textContent = "Progress saved."; }
         else {
             const content = await store.read(); if (token !== generation) return;

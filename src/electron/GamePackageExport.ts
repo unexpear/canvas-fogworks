@@ -2,6 +2,8 @@
  * @module GamePackageExport
  * @description Collects a saved 3D project’s referenced graph, with optional reuse of native export work.
  */
+import { playerBranding } from "../core/export/PlayerBranding";
+import type { GameBranding } from "../core/export/ExportPresets";
 import { playerStyles } from "../core/export/PlayerStyles";
 import { gameAssetOwners } from "../core/export/GameAssets3D";
 import { promises as fs, realpathSync } from "fs";
@@ -253,7 +255,6 @@ export async function collectGamePackage(project: string, liveContent: string, s
         return id;
     }
     await visit(entryPath, liveContent);
-    if (cooker) await cooker.resources(seenFiles.values());
     if (neededFonts.size) {
         const supplied = [...(sources.fontPayloads ?? [])];
         if (sources.fontsDirectory) supplied.push(...await readFontDirectory(sources.fontsDirectory));
@@ -283,6 +284,11 @@ export async function collectGamePackage(project: string, liveContent: string, s
             }
         }
         manifest.fonts = records;
+    }
+    if (cooker) {
+        const jsonRoom = sources.cook?.textureCompression === "bc3"
+            ? LIMIT.jsonBytes - Buffer.byteLength(JSON.stringify(manifest)) : undefined;
+        await cooker.resources(seenFiles.values(), jsonRoom);
     }
     const serialized = JSON.stringify(manifest);
     createPackageReader(serialized); // No output is published until the independent player accepts it.
@@ -362,7 +368,7 @@ export function attachWorldPartition(serialized: string, partition: unknown): st
 }
 
 /** Player HTML. Inline payloads are embedded. Streamed buffer, image and HDR bytes stay in sibling chunk files for the desktop host. The digest detects accidental manifest damage, not a signature. */
-export function game3DHtml(serialized: string, bundle: Buffer, provenance?: GameProvenance): string {
+export function game3DHtml(serialized: string, bundle: Buffer, provenance?: GameProvenance, branding?: GameBranding): string {
     const identity = provenance ?? gameProvenance(serialized, { appVersion: CURRENT_VERSION, sourceRevision: null });
     if (identity.manifestSha256 !== createHash("sha256").update(serialized).digest("hex")) throw new Error("Provenance does not match this package.");
     if (identity.authenticity !== "unsigned" || identity.publisher !== null || identity.signature !== null || identity.certificate !== null) {
@@ -371,12 +377,13 @@ export function game3DHtml(serialized: string, bundle: Buffer, provenance?: Game
     if (!bundle.length || bundle.length > 8 * 1024 * 1024) throw new Error("Invalid player bundle size.");
     const digest = identity.manifestSha256;
     const report = JSON.stringify(identity).replace(/</g, "\\u003c");
+    const brand = playerBranding("3d", branding);
     return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src data:; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
-<title>Canvas Fogworks — 3D Player</title>
+${brand.head}
 <style>${playerStyles}</style></head><body>
-<header><strong>Canvas Fogworks · 3D Player</strong><button id="start">Restart</button><button id="pause">Pause</button><button id="stop">Stop</button><button id="retry" hidden>Retry level</button></header>
+<header>${brand.label}<button id="start">Restart</button><button id="pause">Pause</button><button id="stop">Stop</button><button id="retry" hidden>Retry level</button></header>
 <p id="status" role="status" aria-live="polite">Checking package…</p>
 <p id="diagnostics" role="status" hidden></p>
 <p id="fonts" hidden></p>
