@@ -18,7 +18,7 @@
      sentence about a grid inheriting an object layer's opacity lived in the code comment, the
      mutant note and ACTION-SYSTEM.md — not here; `TilePlacement` is not part of this surface. -->
 
-> 🔒 Frozen contract · schema v92 (app v0.0.5) · current through gameplay rules, native mesh playback and production workflow seams. The public surface each layer depends on.
+> 🔒 Frozen contract · schema v93 (app v0.0.5) · current through gameplay rules, native mesh playback and production workflow seams. The public surface each layer depends on.
 
 `ProjectSession` owns acknowledged saves and recovery; `stepGameplay` is shared by the editor and offline 2D player. `readGltfMotion`/`sampleGltfMotion` handle bounded imported TRS/skin playback, and `contact3D` supplies oriented collision contacts. Current scope and limits: [Production workflows](PRODUCTION-WORK.md).
 
@@ -3107,6 +3107,12 @@ only normalized project-relative source paths; decoded mesh arrays remain sessio
 through the project-confined Electron channels. It returns a fresh transient mesh map and per-asset
 failures, so a missing model cannot hide unrelated models. Import uses `project3DSource` to enforce
 the same project-relative boundary before the asset record is committed.
+
+The desktop bridge exposes `projectSourceStamps(project, paths, modelSource?)`
+for confined polling, `pickProjectScene(project)` for choosing a relative scene
+path and `readProjectScene(project, source)` for a stable read with a stamp and
+SHA-256 digest. Hosts without the bridge can still open the embedded snapshot.
+Scene sync uses the document dispatcher. Model reimport updates the session cache.
 
 Each mesh or HDR reload reads and decodes an exact source string once per call. IDs
 share the decoded buffers, which consumers must treat as read-only. Errors are reported

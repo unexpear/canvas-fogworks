@@ -123,6 +123,9 @@ class ProjectFiles {
             if (!source && (project?.document?.assets3d ?? []).length) {
                 throw new Error("Reopen the original project before relocating its referenced 3D assets.");
             }
+            if (!source && Array.isArray(project?.document?.prefabs) && project.document.prefabs.some(p => p?.source)) {
+                throw new Error("Reopen the original project to copy its linked scenes or unlink them in Reusable scenes before saving.");
+            }
             if (upgradingProject(previous, project?.version)) {
                 const answer = confirmUpgrade?.(file, project.version);
                 if (answer === "copy") return answer;

@@ -30,7 +30,7 @@
  */
 import { ReadonlyDocument } from "../document/Document";
 import {
-    DEFAULT_GRAVITY, RuntimeCommand, WorldState, jumpLaunchSpeed, propertyOf, worldOffsetOf, bodyTypeOf, cellKey, jumpSpeedFor, Input } from "./World";
+    DEFAULT_GRAVITY, RuntimeCommand, WorldState, planSpawn2D, jumpLaunchSpeed, propertyOf, worldOffsetOf, bodyTypeOf, cellKey, jumpSpeedFor, Input } from "./World";
 import { partOf, PART_PREFIX } from "./Parts";
 import { findTileset, tilesetTile } from "../document/Tileset";
 import { tileAt } from "../document/Tilemap";
@@ -70,7 +70,7 @@ export interface RuleContext {
  * is a state rather than an accumulation.
  */
 export function marioRules(
-    doc: ReadonlyDocument, world: WorldState, ctx: RuleContext
+    doc: ReadonlyDocument, world: WorldState, ctx: RuleContext, spawnIndex = world.spawns.length
 ): RuntimeCommand[] {
     const out: RuntimeCommand[] = [];
     // A FINISHED RUN DECIDES NOTHING FURTHER. Not an optimisation: without it a dead player keeps
@@ -181,7 +181,7 @@ export function marioRules(
             // cell above the block that was hit, which is where a coin goes.
             const spawns = tile ? propertyOf(tile.userData, PART_PREFIX + "spawns") : null;
             if (spawns !== null && spawns.trim() !== "") {
-                const origin = worldOffsetOf(doc, e.nodeId);
+                const origin = worldOffsetOf(doc, e.nodeId, world);
                 if (origin) {
                     // A TEMPLATE THAT DECLARES A bodyType COMES OUT MOVING. The rule reads that
                     // here because it has the document and the channel does not; a template that
@@ -189,10 +189,12 @@ export function marioRules(
                     // in a niche is. The pop is a jump's launch speed, so it adds no constant.
                     const template = doc.nodes.get(spawns.trim());
                     const moves = template !== undefined && bodyTypeOf(template) === "dynamic";
-                    out.push({ kind: "spawn", templateId: spawns.trim(),
-                        x: origin.dx + node!.geometry.x + e.cell.col * map.tileWidth,
-                        y: origin.dy + node!.geometry.y + (e.cell.row - 1) * map.tileHeight,
-                        ...(moves ? { body: { vx: 0, vy: -jumpLaunchSpeed(ctx.gravity ?? DEFAULT_GRAVITY) } } : {}) });
+                    const batch = planSpawn2D(doc, spawns.trim(), spawnIndex,
+                        origin.dx + node!.geometry.x + e.cell.col * map.tileWidth,
+                        origin.dy + node!.geometry.y + (e.cell.row - 1) * map.tileHeight);
+                    if (moves && batch.length) batch[0].body = { vx: 0, vy: -jumpLaunchSpeed(ctx.gravity ?? DEFAULT_GRAVITY) };
+                    spawnIndex += batch.length;
+                    out.push(...batch);
                 }
             }
             continue;   // CONTENTS WIN: a block that pays out never also breaks — SMB1's coin

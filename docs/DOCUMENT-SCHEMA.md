@@ -21,7 +21,7 @@
 <!-- re-read 2026-08-10 for schema 64: `Node.className` and `Node.userData` are documented
      below. The earlier note stands — the rectangle gesture added no field. -->
 
-> 🔒 Frozen contract · schema v92 (app v0.0.5). Types are in `src/core/document/`.
+> 🔒 Frozen contract · schema v93 (app v0.0.5). Types are in `src/core/document/`.
 
 Schema 86 adds optional `Node.spatial3d.blockout`: editable box/wall/ramp dimensions, stair
 count, or room thickness/ceiling. Geometry buffers are derived, not persisted. Dimensions are
@@ -158,16 +158,28 @@ interface DocumentMetadata {       // runtime shape (date is a live Date)
 - New documents are stamped `SCHEMA_VERSION`. `createEmptyDocument()` returns a valid empty document
   (`"Untitled Prototype"`, `created_by: "system"`, empty maps/arrays).
 
-## Linked prefabs (schema 92)
+## Linked prefabs (schemas 92 and 93)
 
 `ProjectPrefab` stores an ID, display name, root ID, standalone node array and instance
 bindings. Each binding pairs every template ID with one unique live node ID and names its
 live root. Template IDs are private to their hierarchy. Older projects omit the field.
 The limits and validation rules live in [Prefabs.ts](../src/core/document/Prefabs.ts).
-Each hierarchy must form a single valid tree. A node may belong to at most one binding.
+Each hierarchy must form a single valid tree. A live node may belong to at most one direct binding.
 Deleting a bound node drops the corresponding link. Loading tolerates a missing target so
 that an interrupted edit can still be opened. Instance edits are stored on live nodes.
 Overrides are calculated against the mapped template, with no second override log.
+
+Schema 93 adds three optional fields. Migration from 92 changes only the version.
+
+- `ProjectPrefab.nested[]` maps a child definition’s template IDs onto a complete
+  subtree in the parent template. Immediate subtrees are disjoint. Composing the maps
+  down from a direct placement resolves an inner link to live scene IDs. Definitions
+  form an acyclic graph with at most 16 levels. Repeated child definitions are valid.
+- `PrefabBinding.spawnTemplate` marks a dedicated hidden root. Applying it preserves
+  the definition’s visibility. Player control remains local.
+- `ProjectPrefab.source` holds a project-relative `.vde` path and the lowercase
+  SHA-256 digest of the last accepted file. Its nodes form an offline snapshot.
+  Source-backed definitions cannot declare their own nested links.
 
 [Prefab actions](../src/core/actions/PrefabAction.ts) validate the combined result before
 adoption. Game exports retain placed nodes and strip the project library. See the

@@ -1,11 +1,12 @@
 /** @module BehaviorFunctionsPanel @description Draft-based visual function library authoring with validated atomic Apply and explicit conflict handling. */
+import { SpawnOptions } from "./SpawnTemplateField";
 import React,{useEffect,useState} from "react";
 import {BehaviorFunction,FunctionNode,behaviorFunctionsError} from "../core/document/BehaviorFunctions";
 import {GameplayPort,GameplayType,GameplayVariable} from "../core/document/GameplayData";
 import {FunctionNodeEditor,draftFunctionCall} from "./FunctionNodeEditor";
 import {functionLiteral} from "./FunctionSourceControl";
 function links(node:FunctionNode):(string|null)[]{return node.kind==="return"?[]:node.kind==="branch"||node.kind==="compare"?[node.onTrue,node.onFalse]:node.kind==="repeat"?[node.body,node.next]:[node.next];}
-export function BehaviorFunctionsPanel({functions,variables,onChange}:{functions:readonly BehaviorFunction[];variables:readonly GameplayVariable[];onChange:(functions:BehaviorFunction[])=>boolean}){
+export function BehaviorFunctionsPanel({objects,functions,variables,onChange}:SpawnOptions & {functions:readonly BehaviorFunction[];variables:readonly GameplayVariable[];onChange:(functions:BehaviorFunction[])=>boolean}){
     const [selected,setSelected]=useState(""),[draft,setDraft]=useState<BehaviorFunction|null>(null),[baseline,setBaseline]=useState(""),[nodeId,setNodeId]=useState(""),[error,setError]=useState("");
     const saved=functions.find(f=>f.id===selected)??(selected?undefined:functions[0]);
     const dirty=draft!==null&&JSON.stringify(draft)!==baseline;
@@ -66,7 +67,7 @@ export function BehaviorFunctionsPanel({functions,variables,onChange}:{functions
                 {draft.nodes.flatMap((n,i)=>links(n).flatMap((id,k)=>{const j=draft.nodes.findIndex(v=>v.id===id);return j<0?[]:[<path key={n.id+":"+k} d={`M 274 ${i*54+22} H ${286+k*12} V ${j*54+22} H 274`} fill="none" stroke="currentColor" opacity={.5}/>];}))}
                 {draft.nodes.map((n,i)=><g key={n.id} role="button" tabIndex={0} aria-label={"Select function node "+n.id} onClick={()=>setNodeId(n.id)} onKeyDown={e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();setNodeId(n.id);}}}><rect x={4} y={i*54+4} width={270} height={36} rx={4} fill={n.id===node?.id?"#36485f":"#242830"} stroke="currentColor"/><text x={12} y={i*54+27} fill="currentColor" fontSize={12}>{n.id}: {n.kind}{n.id===draft.entry?" (entry)":""}</text></g>)}
             </svg></div>
-            {node&&<><FunctionNodeEditor node={node} definition={draft} functions={functions.map(f=>f.id===draft.id?draft:f)} variables={variables} onChange={next=>edit({...draft,nodes:draft.nodes.map(n=>n.id===next.id?next:n)})}/><button onClick={removeNode}>Remove function node</button></>}
+            {node&&<><FunctionNodeEditor objects={objects} node={node} definition={draft} functions={functions.map(f=>f.id===draft.id?draft:f)} variables={variables} onChange={next=>edit({...draft,nodes:draft.nodes.map(n=>n.id===next.id?next:n)})}/><button onClick={removeNode}>Remove function node</button></>}
             <button disabled={!dirty} onClick={()=>{if(!saved||JSON.stringify(saved)!==baseline){setError("The saved function changed outside this draft. Discard to reload it before editing.");return;}if(save(functions.map(f=>f.id===draft.id?draft:f)))reset(draft);}}>Apply function draft</button>
             <button onClick={()=>reset(saved)}>Discard function draft</button>
             <button disabled={dirty} onClick={()=>{if(save(functions.filter(f=>f.id!==draft.id))){setSelected("");reset(functions.find(f=>f.id!==draft.id));}}}>Delete function</button>

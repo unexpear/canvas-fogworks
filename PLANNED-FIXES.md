@@ -1,5 +1,7 @@
 # PLANNED-FIXES.md — Reconciled (fix-all pass complete)
 
+<!-- Reviewed 2026-12-26. Schema 93 adds optional prefab metadata. The historical fixes below are unchanged. -->
+
 > **A HISTORICAL RECORD of the fix-all pass completed 2026-07-23**, kept for what it
 > decided and why. Its numbers are that pass's numbers — the gate was green at **97
 > tests** then — and are deliberately NOT updated: rewriting them would destroy the

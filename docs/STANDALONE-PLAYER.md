@@ -1,8 +1,10 @@
 # Standalone 3D export and Windows player
 
-Schema 92 [prefab placements](PRODUCTION-WORK.md#build-a-linked-prefab) reach the
+Schema 93 [prefab placements](PRODUCTION-WORK.md#build-a-linked-prefab) reach the
 player as ordinary authored nodes. The exporter omits the template library and includes
-3D dependencies used by live nodes. There is no change to the player package format.
+3D dependencies used by live nodes. Hidden spawn roots and their descendants
+travel with the game. The offline player reconstructs their runtime copies from ordered
+progress records without reading scene source files. The package format is unchanged.
 
 <!-- describes: src/electron/GamePackageExport.ts, src/player3d, src/runtime/PackageProfile.ts, src/app/ElectronAPI.ts, scripts/package-game.js, scripts/playerExeEvidence.js, scripts/check-player-exe-evidence.js, scripts/packageSignature.js, scripts/check-package-signature.js, scripts/check-world-partition.js, scripts/smoke-player.js, scripts/smoke-player-blockout.js, scripts/smoke-player-acceptance.js, scripts/smoke-player-startup.js, package.json -->
 <!-- Reviewed 2026-12-19. Version tags now package the editor. Standalone game packaging and its Windows acceptance requirements are unchanged. -->
@@ -216,7 +218,7 @@ is not a pass. A declared table can be streamed by `createWorldPartitionSession`
 focus: in-range cells load, a cancelled read is dropped, the anchor stays when a neighbor fails,
 and residency cannot exceed 32 MiB. The packaged player does not pass the camera into that session.
 
-Still open: a recorded clean Windows-machine pass of the unpacked EXE; prefab campaign snapshots,
+Still open: a recorded clean Windows-machine pass of the unpacked EXE,
 portable save files and multiple slots; long-session/GPU/device-loss evidence;
 a real release certificate and publisher, camera-driven world-partition paging, trusted updates and broader platform support. F1 remains partial.
 Asset redistribution and attribution remain the game author's responsibility: an ignored pack

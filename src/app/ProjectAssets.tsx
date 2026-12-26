@@ -8,6 +8,7 @@ import { ActionDispatcher } from "../core/actions/ActionDispatcher";
 import { SetAssets3DAction } from "../core/actions/SetAssets3DAction";
 import { ASSET_3D_ID_MAX, Asset3D } from "../core/document/Spatial3D";
 import "./ElectronAPI";
+import type { AssetReimportControls } from "./AssetReimport";
 import { AssetReload, prepareAssetReload, ProjectAsset, projectAssetIndex, sourceAssetIds, unusedAssetIds } from "./ProjectAssetIndex";
 
 export type { AssetReload } from "./ProjectAssetIndex";
@@ -22,6 +23,7 @@ export interface ProjectAssetsProps {
     onReloadFailed?: (ids: string[], message: string) => void;
     failures: ReadonlyMap<string, string>;
     loaded?: ReadonlySet<string>;
+    reimport?: AssetReimportControls;
     onBrowse?: () => void;
     onPlaceMesh?: (meshAssetId: string) => void;
     onPlaceImage?: (src: string, name: string) => void;
@@ -57,7 +59,7 @@ interface RelinkPicker {
 }
 
 export function ProjectAssets({ dispatcher, getProjectPath, isProjectCurrent, onSelect, onChanged, onReloaded, onReloadFailed,
-                                failures, loaded, onBrowse, onPlaceMesh, onPlaceImage }: ProjectAssetsProps) {
+                                failures, loaded, reimport, onBrowse, onPlaceMesh, onPlaceImage }: ProjectAssetsProps) {
     const doc = dispatcher.getDocument(), revision = dispatcher.getHistoryCheckpoint();
     const [search, setSearch] = useState("");
     const [kind, setKind] = useState("");
@@ -120,6 +122,7 @@ export function ProjectAssets({ dispatcher, getProjectPath, isProjectCurrent, on
 
     async function reload(asset: ProjectAsset, file?: string) {
         if (!api || !project || busy) return;
+        const resume = reimport?.beginManual();
         setBusy(true);
         setNotice(`Reading ${asset.name}…`);
         let plan;
@@ -131,7 +134,7 @@ export function ProjectAssets({ dispatcher, getProjectPath, isProjectCurrent, on
             if (!file && current()) onReloadFailed?.(sourceAssetIds(doc, asset), message);
             setNotice(current() ? `Could not load ${asset.name}. ${message}` : "Project changed during the read.");
             return;
-        } finally { setBusy(false); }
+        } finally { resume?.(); setBusy(false); }
         if (!current()) {
             setNotice("Project changed during the read. Choose the source again.");
             return;
@@ -144,6 +147,14 @@ export function ProjectAssets({ dispatcher, getProjectPath, isProjectCurrent, on
     }
 
     return <section aria-label="Project assets" style={{ fontSize: 12 }}>
+        {reimport && <div className="cl-row" style={{ marginBottom: 6 }}>
+            <label title="Watch project models, external buffers, textures and HDR environments while editing">
+                <input type="checkbox" checked={reimport.enabled}
+                    onChange={event => reimport.setEnabled(event.target.checked)} /> Auto reimport
+            </label>
+            <button disabled={busy} onClick={reimport.check}>Check now</button>
+            {reimport.status && <span role="status" style={{ color: dim }}>{reimport.status}</span>}
+        </div>}
         <div className="cl-row" style={{ marginBottom: 6 }}>
             <input type="search" aria-label="Search project assets" placeholder="Search name, path, ID or owner…"
                 style={{ flex: 1, minWidth: 155 }} value={search}

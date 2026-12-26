@@ -1,4 +1,5 @@
 /** @module FunctionNodeEditor @description Structured function-node parameters and connections, including nested typed call bindings. */
+import { SpawnOptions, SpawnTemplateField } from "./SpawnTemplateField";
 import React from "react";
 import {BehaviorFunction,FunctionNode,FunctionCall,FunctionTarget} from "../core/document/BehaviorFunctions";
 import {GameplayVariable,GameplayType} from "../core/document/GameplayData";
@@ -12,7 +13,7 @@ export function draftFunctionCall(id:string,callee:BehaviorFunction,context:Beha
         used.add(target.kind==="local"?"local:"+target.id:target.scope+":"+target.id);return {id:p.id,target};
     })};
 }
-export function FunctionNodeEditor({node,definition,functions,variables,onChange}:{node:FunctionNode;definition:BehaviorFunction;functions:readonly BehaviorFunction[];variables:readonly GameplayVariable[];onChange:(node:FunctionNode)=>void}){
+export function FunctionNodeEditor({objects,node,definition,functions,variables,onChange}:SpawnOptions & {node:FunctionNode;definition:BehaviorFunction;functions:readonly BehaviorFunction[];variables:readonly GameplayVariable[];onChange:(node:FunctionNode)=>void}){
     const link=(label:string,value:string|null,change:(value:string|null)=>void)=><label>{label} <select aria-label={label} value={value??""} onChange={e=>change(e.target.value||null)}><option value="">End / loop return</option>{definition.nodes.filter(n=>n.id!==node.id).map(n=><option key={n.id}>{n.id}</option>)}</select></label>;
     const source=(label:string,value:Parameters<typeof FunctionSourceControl>[0]["value"],change:Parameters<typeof FunctionSourceControl>[0]["onChange"],type?:GameplayType)=><FunctionSourceControl key={label} label={label} value={value} onChange={change} type={type} definition={definition} variables={variables}/>;
     const callee=node.kind==="call"?functions.find(f=>f.id===node.functionId):undefined;
@@ -33,7 +34,7 @@ export function FunctionNodeEditor({node,definition,functions,variables,onChange
             <select aria-label="Function action" value={node.action.kind} onChange={e=>{const kind=e.target.value as BehaviorAction["kind"];const action:BehaviorAction=kind==="score"?{kind,key:"count"}:kind==="spawn"?{kind,templateId:"template"}:kind==="velocity"?{kind,x:0,y:0}:{kind};onChange({...node,action});}}>{["score","spawn","despawn","velocity","checkpoint","win","lose"].map(kind=><option key={kind}>{kind}</option>)}</select>
             <select aria-label="Function action target" value={node.target} onChange={e=>onChange({...node,target:e.target.value as "self"|"other"})}><option>self</option><option>other</option></select>
             {node.action.kind==="score"&&<input aria-label="Function score key" value={node.action.key} onChange={e=>onChange({...node,action:{kind:"score",key:e.target.value}})}/>}
-            {node.action.kind==="spawn"&&<input aria-label="Function spawn template" value={node.action.templateId} onChange={e=>onChange({...node,action:{kind:"spawn",templateId:e.target.value}})}/>}
+            {node.action.kind==="spawn"&&<SpawnTemplateField label="Function spawn template" objects={objects} value={node.action.templateId} onChange={templateId=>onChange({...node,action:{kind:"spawn",templateId}})}/>}
             {node.action.kind==="velocity"&&(["x","y"] as const).map(axis=><input key={axis} aria-label={"Function velocity "+axis} type="number" step="any" value={node.action.kind==="velocity"?node.action[axis]:0} onChange={e=>{if(node.action.kind==="velocity")onChange({...node,action:{...node.action,[axis]:Number(e.target.value)}});}}/>)}
         </>}
         {node.kind==="call"&&<>

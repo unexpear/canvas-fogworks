@@ -28,11 +28,14 @@ The existing Entity gameplay panel now exposes:
 - **interact** events: press F near the nearest eligible target in editor Play or either player.
   Range defaults to 96 document units in 2D or 2 world units in 3D; set it per rule when needed.
   Equal-distance targets use stable node-ID order. Hidden/despawned targets do not interact.
-- **spawn**: name a template node ID. A copy appears at the rule's self/other target position.
-  Use a leaf node; groups/subtrees are not prefab instances in this foundation. 3D camera/light/
-  environment templates are refused. Authored spawning is bounded to 256 instances per level run.
-  IDs are deterministic and cannot replace authored nodes. Hidden 3D templates neither render
-  nor enter initial physics; their spawned instances become visible and receive runtime bodies.
+- **Spawn** copies the selected hierarchy at the rule’s self or other target. The level
+  budget is 256 spawned nodes per run. Parent-first IDs are deterministic. An incomplete
+  or over-budget tree is refused as a unit. Hidden roots activate on spawn. Hidden
+  children remain inactive. The [Library](PRODUCTION-WORK.md#spawn-a-hierarchy-in-play)
+  can place a hidden template. In 2D, use translation-only parents without layout
+  containers or grids and at most 64 ancestors. Dynamic bodies simulate in world space.
+  In 3D, use a spatial root and omit cameras, lights and environments. Motion is local
+  to the parent, with contact positions resolved in world coordinates.
 - **despawn**: removes a runtime actor without changing the project. The active 3D camera is
   protected; a despawned 3D subtree loses its runtime bodies and presentation.
 - **checkpoint**: records the controlled player's position. Respawn returns there, clears motion
@@ -147,7 +150,10 @@ carried game values when it declares the same name and type. A declaration that 
 different type on one level does not erase the campaign value. Restart and a new editor Play clear
 the campaign. A run that never leaves its level still saves as v5. At most 32 levels are remembered,
 matching the linked-level package cap. Entity-local values stay on their level. [Linked prefab placements](PRODUCTION-WORK.md#build-a-linked-prefab)
-participate as ordinary authored nodes. Player progress contains no editor bindings or template library.
+participate as ordinary authored nodes. Progress stores one record per spawned node. Restore reconstructs each tree
+against its source in order, including second-generation copies and suspended calls.
+Incomplete trees and inconsistent removals are rejected. Player progress contains no
+editor bindings or template library.
 
 The save format has its own version and profile (`2d`/`3d`), and is tied to the package-content
 SHA-256 hash. Changed package content gets a different slot. A later build adopts an older slot

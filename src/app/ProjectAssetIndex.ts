@@ -8,7 +8,8 @@ import type { Node } from "../core/document/Node";
 import { Asset3D, assets3DError, MATERIAL_SLOTS_MAX } from "../core/document/Spatial3D";
 import type { HdrEnvironmentImage } from "../renderer/HdrEnvironment";
 import type { MeshAsset3D } from "../renderer/Scene3D";
-import { materialAssetSource, placeModelActions, rehydrateAssets3D, rehydrateEnvironments3D } from "./Asset3DImportWorkflow";
+import { rehydrateTrackedAssets3D } from "./TrackedAsset3D";
+import { materialAssetSource, placeModelActions, rehydrateEnvironments3D } from "./Asset3DImportWorkflow";
 import type { ElectronAPI } from "./ElectronAPI";
 
 export type AssetReload =
@@ -199,7 +200,7 @@ export async function prepareAssetReload(
         if (!image) throw result.failures[0]?.error ?? new Error("Choose a Radiance HDR file.");
         return { assets, reload: { kind: "texture", source, ids, image } };
     }
-    const result = await rehydrateAssets3D(api, project, target);
+    const result = await rehydrateTrackedAssets3D(api, project, target);
     const mesh = result.meshes.get(id);
     if (!mesh) throw result.failures[0]?.error ?? new Error("Unable to load model.");
     for (const record of materials) {

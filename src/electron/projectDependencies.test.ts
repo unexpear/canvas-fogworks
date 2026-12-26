@@ -533,3 +533,67 @@ test("Save As copies images and linked levels referenced only by dormant prefabs
     expect(opened.document.prefabs[0].nodes[0].src).toBe("data:image/png;base64," + Buffer.from("owned texture").toString("base64"));
     expect(await embedProjectImages(file, scene, { includePrefabs: false })).toBe(scene);
 });
+
+function linked(path: string) {
+    return { nodes: [], source: { path, digest: "a".repeat(64) } };
+}
+
+test("Save As retains external scene bytes exactly, copies rebased assets and ignores the scene's private library", async () => {
+    const file = join(source, "entry.vde");
+    const host = JSON.stringify({ document: { ...JSON.parse(content()).document,
+        prefabs: [linked("models/box.vde")] } });
+    const scene = Buffer.from("\ufeff" + JSON.stringify({ document: { name: "箱", prefabs: [linked("private.vde")] } }, null, 2) + "\r\n");
+    writeFileSync(join(source, "models", "box.vde"), scene);
+    const relocate = () => copyProjectDependencies(file, join(dest, "copy.vde"), host);
+    await relocate();
+    await relocate();
+    expect(readFileSync(join(dest, "models", "box.vde"))).toEqual(scene);
+    expect(readdirSync(join(dest, "models")).sort()).toEqual(["box.vde", "shape.bin", "shape.gltf"]);
+    expect(readFileSync(join(dest, "color.png"), "utf8")).toBe("owned texture");
+    writeFileSync(join(dest, "models", "box.vde"), "other work");
+    await expect(relocate()).rejects.toThrow(/Dependency conflict/);
+    expect(readFileSync(join(dest, "models", "box.vde"), "utf8")).toBe("other work");
+    expect(readFileSync(join(source, "models", "box.vde"))).toEqual(scene);
+});
+
+test("a scene link reserves its filename even for same-directory and nested Save As", async () => {
+    const file = join(source, "entry.vde");
+    for (const relative of ["box.vde", "models/box.vde"]) {
+        const target = join(source, relative);
+        writeFileSync(target, "original");
+        const host = JSON.stringify({ document: { prefabs: [linked(relative)] } });
+        await expect(copyProjectDependencies(file, target, host)).rejects.toThrow(/conflicts with the project filename/);
+        await copyProjectDependencies(file, join(source, "renamed.vde"), host);
+        expect(readFileSync(target, "utf8")).toBe("original");
+        if (process.platform === "win32") {
+            await expect(copyProjectDependencies(file, join(source, relative.toUpperCase()), host)).rejects.toThrow(/conflicts with the project filename/);
+        }
+    }
+    const host = JSON.stringify({ document: { prefabs: [linked("box.vde")] } });
+    await expect(copyProjectDependencies(file, join(dest, "box.vde"), host)).rejects.toThrow(/conflicts with the project filename/);
+    expect(readdirSync(dest)).toEqual([]);
+});
+
+test("invalid, missing, self-referential and escaping scene links fail before destination writes", async () => {
+    const file = join(source, "entry.vde");
+    writeFileSync(file, "host");
+    writeFileSync(join(dir, "outside.vde"), "other work");
+    symlinkSync(dir, join(source, "alias"), "junction");
+    for (const path of ["absent.vde", "entry.vde", "../outside.vde", "alias/outside.vde", "color.png", "models//box.vde"]) {
+        const raw = JSON.stringify({ document: { ...JSON.parse(content()).document, prefabs: [linked(path)] } });
+        await expect(copyProjectDependencies(file, join(dest, "copy.vde"), raw)).rejects.toThrow(/linked scene/);
+        expect(readdirSync(dest)).toEqual([]);
+    }
+});
+
+test("a level cannot silently rewrite the bytes of a linked scene during relocation", async () => {
+    const file = join(source, "entry.vde");
+    writeFileSync(file, "host");
+    const level = JSON.stringify({ document: { nodes: { gate: { entity: { transitionTo: "entry.vde" } } } } });
+    writeFileSync(join(source, "box.vde"), level);
+    const raw = JSON.stringify({ document: { nodes: { gate: { entity: { transitionTo: "box.vde" } } },
+        prefabs: [linked("box.vde")] } });
+    await expect(copyProjectDependencies(file, join(dest, "copy.vde"), raw)).rejects.toThrow(/linked scene/);
+    expect(readdirSync(dest)).toEqual([]);
+    expect(readFileSync(join(source, "box.vde"), "utf8")).toBe(level);
+});

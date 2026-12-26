@@ -13,7 +13,7 @@
      terrain's material LIST position by position, because reordering two materials redraws every
      shore while touching no cell — an edit a set-comparison would refuse as nothing. -->
 
-> 🔒 Frozen contract · schema v92 (app v0.0.5) · includes animation-controller, gameplay-rule and native 3D playback authoring. Code in `src/core/actions/`.
+> 🔒 Frozen contract · schema v93 (app v0.0.5) · includes animation-controller, gameplay-rule and native 3D playback authoring. Code in `src/core/actions/`.
 
 Reusable behavior tables use `SetBehaviorAssetsAction`; promotion may bind an entity in the same
 mutation. Transactions preserve the independent `behaviorAssets` document delta. Referenced assets
@@ -29,6 +29,14 @@ initial/transition references in the same Action. Preview and runtime playback c
 
 The action system is the engine's spine: it is **the only way the document changes**,
 and it is what makes undo/redo, and later AI, plugins, and collaboration, safe.
+
+## Prefab edits and file updates
+
+`PrefabAction` stages an entire nesting or propagation operation and validates the
+combined document before committing. Dependency order lets each parent merge changes
+after its children. Independent local overrides are retained. Undo restores placements,
+bindings and definitions together. A compatible file revision uses `ImportSceneAction`
+with a prior source guard. An asset reload only updates decoded cache entries.
 
 ## PaintSurfaceAction — a stroke through the dispatcher (schema 55)
 

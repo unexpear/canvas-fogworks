@@ -1,5 +1,10 @@
 # Shared player runtime — loading and session lifecycle
 
+A spawned hierarchy occupies consecutive records in the existing progress format.
+Restore validates a complete tree against the level before replaying its removals,
+physics and pending behavior. Campaign restoration reuses the same path in both profiles.
+The [export tests](../src/electron/PrefabGameExport.test.ts) cover offline reconstruction.
+
 The editor [asset cache](../src/app/ProjectAssetCache.ts) uses the shared readers and
 tracks changes of project path, asset source and ID. A late load cannot overwrite a
 reimport or repopulate a closed project. The player still reads its own packaged data.

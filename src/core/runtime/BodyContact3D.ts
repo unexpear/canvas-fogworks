@@ -83,15 +83,15 @@ function worldShape(bodies:ReadonlyMap<string,Body3D>,body:Body3D):CollisionShap
     while(current){const s=current.transform.scale;radius*=Math.max(Math.abs(s.x),Math.abs(s.y),Math.abs(s.z));current=current.parentBodyId?bodies.get(current.parentBodyId):undefined;}
     return {transform:{...IDENTITY_TRANSFORM_3D,position:{x:m[12],y:m[13],z:m[14]}},collider:body.collider?{kind:"sphere",radius}:null};
 }
-/** Legacy primitive pairs keep their existing local-space semantics. Solid pairs use world
- * contacts; callers must convert corrections and velocities through the moving body's parent. */
+/** Nested primitives and solids use world transforms. A root primitive already
+ * stores its world transform, so ordinary flat scenes keep the fast path. */
 export function bodyContact3D(bodies:ReadonlyMap<string,Body3D>,a:Body3D,b:Body3D){
-    return a.solidParts||b.solidParts?contact3D(worldShape(bodies,a),worldShape(bodies,b)):contact3D(a,b);
+    if ((!a.collider && !a.solidParts?.length) || (!b.collider && !b.solidParts?.length)) return null;
+    return a.parentBodyId || b.parentBodyId || a.solidParts || b.solidParts
+        ? contact3D(worldShape(bodies,a), worldShape(bodies,b)) : contact3D(a,b);
 }
 
 /** Gameplay areas test overlap in world space without applying any physical correction. */
 export function bodiesOverlap3D(bodies: ReadonlyMap<string, Body3D>, a: Body3D, b: Body3D): boolean {
-    if ((!a.collider && !a.solidParts?.length) || (!b.collider && !b.solidParts?.length)) return false;
-    if (a.parentBodyId || b.parentBodyId) return !!contact3D(worldShape(bodies, a), worldShape(bodies, b));
     return !!bodyContact3D(bodies, a, b);
 }

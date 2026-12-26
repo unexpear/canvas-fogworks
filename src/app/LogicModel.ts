@@ -53,7 +53,7 @@ const events: Record<BehaviorEventKind, [string, string]> = {
 const actions = {
     score: ["Add score", "Increase a named counter by one."],
     checkpoint: ["Set checkpoint", "Remember the player's current position for respawn."],
-    spawn: ["Spawn actor", "Create a copy of a template at the target."],
+    spawn: ["Spawn actor", "Copy a node and its children at the target. Prepare a hidden template in the Library."],
     despawn: ["Despawn actor", "Remove the target from play."],
     velocity: ["Set velocity", "Change the target's horizontal and vertical speed."],
     win: ["Win game", "End the run in victory."],

@@ -218,7 +218,6 @@ function LogicWorkspace({dispatcher,owner,objects,choose,onClose,onSave,fileStat
             e.preventDefault();
         }
     };
-    const destinations = new Map(objects.map(o=>[o.id,o.label]));
     const path = preview?.nodeIds ?? [];
     const active = new Set<string>();
     const collect = (n:BehaviorNode) => {
@@ -323,7 +322,7 @@ function LogicWorkspace({dispatcher,owner,objects,choose,onClose,onSave,fileStat
                         <p>{catalog.find(i=>i.title===logicTitle(node))?.description}</p>
                         {!active.has(node.id) && <p className="lg-warn">Connect this node to an event to run it.</p>}
                         <div className="lg-fields">
-                            <BehaviorNodeFields node={node} graph={graph} variables={variables} functions={functions} objects={destinations}
+                            <BehaviorNodeFields node={node} graph={graph} variables={variables} functions={functions} objects={doc}
                                 replace={next=>save({...graph,nodes:graph.nodes.map(n=>n.id===next.id?next:n)})}/>
                         </div>
                     </> : selected.length ? <>
@@ -363,7 +362,7 @@ function LogicWorkspace({dispatcher,owner,objects,choose,onClose,onSave,fileStat
                 </div>
                 <div className="lg-scroll lg-data" hidden={tab!=="Data"}>
                     <GameplayVariablesPanel variables={variables} onChange={next=>dispatcher.dispatchAction(new SetGameplayVariablesAction(doc,next)).success}/>
-                    <BehaviorFunctionsPanel variables={variables} functions={functions} onChange={next=>dispatcher.dispatchAction(new SetBehaviorFunctionsAction(doc,next)).success}/>
+                    <BehaviorFunctionsPanel objects={doc} variables={variables} functions={functions} onChange={next=>dispatcher.dispatchAction(new SetBehaviorFunctionsAction(doc,next)).success}/>
                 </div>
                 <div className="lg-scroll" hidden={tab!=="Graph"}>
                     <h2>Graph settings</h2>

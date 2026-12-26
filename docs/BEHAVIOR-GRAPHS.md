@@ -1,5 +1,10 @@
 # Behavior graphs
 
+**Spawn actor** copies a full hierarchy. Create a hidden root with
+[Place spawn template](PRODUCTION-WORK.md#spawn-a-hierarchy-in-play), then select
+its name in the template picker. Internal targets follow the new copy. A hidden child
+can serve as a later spawn target. Each level run allows up to 256 spawned nodes.
+
 Use **Logic** to make an object respond to a game event without writing code.
 Connect an event to an action, then add a condition if the result should depend on
 a score, a variable or the other actor. The same graphs work in 2D and 3D.
@@ -205,7 +210,7 @@ from different exported content. Spawned actors do not gain a separate start lif
 
 ## Stored contract and limits
 
-The Logic editor uses document schema v92, behavior graphs v1–v5
+The Logic editor uses document schema v93, behavior graphs v1–v5
 and player-progress v6. An inline `Entity.behavior` stores its version, enabled flag and
 nodes. The editor upgrades the graph when needed. Delays and repeats require v2,
 lifecycle events and signals v3,

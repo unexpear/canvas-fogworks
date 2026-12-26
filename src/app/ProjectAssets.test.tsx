@@ -11,6 +11,8 @@ import { SetAssets3DAction } from "../core/actions/SetAssets3DAction";
 import { createEmptyDocument } from "../core/document/Document";
 import { IDENTITY_TRANSFORM_3D } from "../core/document/Spatial3D";
 import { ElectronAPI } from "./ElectronAPI";
+import { useAssetReimport } from "./AssetReimport";
+import { ProjectAssetCache } from "./ProjectAssetCache";
 import { ProjectAssets, ProjectAssetsProps } from "./ProjectAssets";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -90,6 +92,65 @@ describe("project assets", () => {
         await act(async () => root.unmount());
         host.remove();
         delete window.electronAPI;
+    });
+
+    it("checks automatically after Play, project switches and busy sessions, and supports a manual check while paused", async () => {
+        const cache = new ProjectAssetCache(jest.fn());
+        const api = window.electronAPI!;
+        let stamp = "initial", generation = 1, playing = false;
+        api.projectSourceStamps = jest.fn(async (_path, sources) => sources.map(() => stamp));
+        const hydrate = () => cache.sync(api, project, [dispatcher.getDocument().assets3d![1]], jest.fn());
+        const reads = api.readProjectEnvironmentFile;
+        function Watch() {
+            const reimport = useAssetReimport({ dispatcher, project, generation, playing, cache, refresh: jest.fn(),
+                isCurrent: () => current && !playing });
+            return <ProjectAssets {...props} reimport={reimport} />;
+        }
+        const show = () => act(async () => root.render(<Watch />));
+        const tick = () => act(async () => { await jest.advanceTimersByTimeAsync(2100); });
+        jest.useFakeTimers();
+        try {
+            await hydrate();
+            await show();
+            expect(reads).toHaveBeenCalledTimes(1);
+            const toggle = host.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+            expect(toggle.checked).toBe(true);
+            await act(async () => toggle.click());
+            stamp = "changed";
+            await tick();
+            expect(reads).toHaveBeenCalledTimes(1);
+            await click("Check now");
+            expect(reads).toHaveBeenCalledTimes(2);
+            expect(host.textContent).toContain("Reimported 1 source");
+            await act(async () => toggle.click());
+            playing = true;
+            await show();
+            stamp = "during play";
+            await tick();
+            expect(reads).toHaveBeenCalledTimes(2);
+            playing = false;
+            await show();
+            expect(reads).toHaveBeenCalledTimes(3);
+            current = false;
+            stamp = "during save";
+            await tick();
+            expect(reads).toHaveBeenCalledTimes(3);
+            current = true;
+            await tick();
+            expect(reads).toHaveBeenCalledTimes(4);
+            generation++;
+            project = "/other/new.vde";
+            await hydrate();
+            await show();
+            expect(host.textContent).not.toContain("Reimported 1 source");
+            stamp = "new project";
+            await tick();
+            expect(reads).toHaveBeenCalledTimes(6);
+            expect(reads).toHaveBeenLastCalledWith(project, "missing.hdr");
+        } finally {
+            await render();
+            jest.useRealTimers();
+        }
     });
 
     it("filters by owner, kind and missing source, selects users and places existing models and images", async () => {

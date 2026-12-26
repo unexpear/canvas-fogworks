@@ -1,5 +1,9 @@
 # 3D Foundation — adoption plan
 
+Desktop auto reimport watches the model and its external buffers and images, as well
+as HDR environments. A failed reload keeps the previous decoded data. Spawnable 3D
+hierarchies require a spatial root and exclude cameras, lights and environments.
+
 Use the [project library](PRODUCTION-WORK.md#project-library) to find models and HDR
 environments, reload or relink their sources, and place linked 3D hierarchies. A plain
 parent of 3D nodes receives an identity transform on capture so its offset moves the group.

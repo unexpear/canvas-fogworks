@@ -15,6 +15,10 @@ export interface ElectronAPI {
     exportGame: (folder: string, content: string, sourceProjectPath: string | null) => Promise<string>;
     exportGame3D: (folder: string, content: string, sourceProjectPath: string | null, fonts?: { data: string }[]) => Promise<string>;
     readLevelFile: (currentFilePath: string, target: string) => Promise<{ filePath: string; content: string }>;
+    /** Project-relative desktop links. Only the current approved project's folder is readable. */
+    pickProjectScene: (project: string) => Promise<string | null>;
+    readProjectScene: (project: string, source: string) => Promise<{ content: string; stamp: string; digest: string }>;
+    projectSourceStamps: (project: string, sources: string[], modelSource?: string) => Promise<string[]>;
     requestSaveAs: () => Promise<boolean>;
     pickFolder: () => Promise<string | null>;
     readSourceFolder: (folder: string) => Promise<{ path: string; content: string }[]>;

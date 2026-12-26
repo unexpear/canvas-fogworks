@@ -5,11 +5,12 @@
 import type { Asset3D } from "../core/document/Spatial3D";
 import type { MeshAsset3D } from "../renderer/Scene3D";
 import type { HdrEnvironmentImage } from "../renderer/HdrEnvironment";
-import { rehydrateAssets3D, rehydrateEnvironments3D } from "../runtime/Asset3DLoader";
-import type { ProjectAsset3DReader, ProjectEnvironment3DReader } from "../runtime/ProjectReadHost";
+import { assetSidecars, rehydrateTrackedAssets3D } from "./TrackedAsset3D";
+import { rehydrateEnvironments3D } from "./Asset3DImportWorkflow";
+import { CacheReader, sampleHydration } from "./AssetSourceStamps";
 import type { AssetReload } from "./ProjectAssetIndex";
 
-type ReadKey = Pick<Asset3D, "kind" | "source"> & { path: string };
+type ReadKey = Pick<Asset3D, "kind" | "source"> & { path: string; sidecars?: readonly string[]; baseline?: string };
 
 export class ProjectAssetCache {
     readonly meshes = new Map<string, MeshAsset3D>();
@@ -31,16 +32,32 @@ export class ProjectAssetCache {
         for (const id of this.keys.keys()) this.drop(id);
     }
 
+    /** A stable identity for a completed read, including failures. Invalidated by every replacement. */
+    observation(id: string) {
+        const key = this.keys.get(id);
+        return key?.sidecars ? key : undefined;
+    }
+
+    recordFailure(ids: string[], error: Error) {
+        const attempted = assetSidecars(error);
+        for (const id of ids) {
+            const key = this.keys.get(id);
+            if (key) key.sidecars = attempted.length ? attempted : key.sidecars ?? [];
+            this.failures.set(id, error.message);
+        }
+    }
+
     install(path: string, payload: AssetReload) {
         for (const id of payload.ids) {
             this.drop(id);
-            this.keys.set(id, { path, kind: payload.kind, source: payload.source });
+            const sidecars = payload.kind === "mesh" ? assetSidecars(payload.mesh) : [];
+            this.keys.set(id, { path, kind: payload.kind, source: payload.source, sidecars });
             if (payload.kind === "mesh") this.meshes.set(id, payload.mesh);
             else this.environments.set(id, payload.image);
         }
     }
 
-    async sync(reader: ProjectAsset3DReader & ProjectEnvironment3DReader, path: string,
+    async sync(reader: CacheReader, path: string,
                assets: readonly Asset3D[], refresh: () => void) {
         const wanted = new Map(assets.filter(a => a.kind === "mesh" ||
             (a.kind === "texture" && /\.hdr$/i.test(a.source))).map(a => [a.id, a]));
@@ -64,18 +81,32 @@ export class ProjectAssetCache {
             reads.set(id, key);
         }
         const current = (id: string) => this.keys.get(id) === reads.get(id);
-        const finish = <T>(values: Map<string, T>, target: Map<string, T>, failures: { assetId: string; error: Error }[]) => {
+        const sample = reader.projectSourceStamps
+            ? await sampleHydration(reader, path, pending.map(asset => asset.source)) : undefined;
+        if (!pending.some(asset => current(asset.id))) return;
+        const input = sample?.reader ?? reader;
+        const saveBaseline = (id: string) => {
+            const key = reads.get(id)!;
+            key.baseline = sample?.baseline(key.source);
+        };
+        const finish = <T extends object>(values: Map<string, T>, target: Map<string, T>, failures: { assetId: string; error: Error }[]) => {
             let installed = false;
-            for (const [id, value] of values) if (current(id)) { target.set(id, value); installed = true; }
+            for (const [id, value] of values) if (current(id)) {
+                saveBaseline(id);
+                reads.get(id)!.sidecars = assetSidecars(value);
+                target.set(id, value);
+                installed = true;
+            }
             for (const { assetId, error } of failures) if (current(assetId)) {
-                this.failures.set(assetId, error.message);
+                saveBaseline(assetId);
+                this.recordFailure([assetId], error);
                 installed = true;
             }
             if (installed) refresh();
         };
         await Promise.all([
-            rehydrateAssets3D(reader, path, pending).then(({ meshes, failures }) => finish(meshes, this.meshes, failures)),
-            rehydrateEnvironments3D(reader, path, pending).then(({ environments, failures }) =>
+            rehydrateTrackedAssets3D(input, path, pending).then(({ meshes, failures }) => finish(meshes, this.meshes, failures)),
+            rehydrateEnvironments3D(input, path, pending).then(({ environments, failures }) =>
                 finish(environments, this.environments, failures))
         ]);
     }

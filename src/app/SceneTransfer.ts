@@ -9,9 +9,11 @@ import { ActionPayload, documentDeltaKey, MutationResult, NodeDelta } from "../c
 import { captureActorBehaviors } from "../core/document/ActorBehaviors";
 import { FunctionSource } from "../core/document/BehaviorFunctions";
 import { createEmptyDocument, DeepReadonly, ProjectDocument, ReadonlyDocument } from "../core/document/Document";
+import { checkSpawnPlacements } from "../core/actions/PrefabAction";
 import { validateDocumentIntegrity } from "../core/document/Integrity";
 import { StateDefinition } from "../core/document/Node";
-import { PREFAB_NAME_LIMIT, ProjectPrefab } from "../core/document/Prefabs";
+import { PREFAB_NAME_LIMIT, PrefabSource, ProjectPrefab } from "../core/document/Prefabs";
+import { propagatePrefabUpdate } from "../core/document/PrefabInstances";
 import { assertProjectSize } from "../core/document/projectSize";
 import { deserializeDocument, serializeDocument } from "../core/document/Serializer";
 import { isTokenRef } from "../core/document/Variables";
@@ -174,19 +176,50 @@ function uniqueName(doc: ReadonlyDocument, name: string): string {
     return candidate;
 }
 
+interface SceneLink {
+    source: PrefabSource;
+    /** Match the previous source before updating or changing its path. */
+    replace?: { prefabId: string; previous: PrefabSource };
+}
+
+function checkHierarchy(previous: ProjectPrefab, scene: ProjectDocument) {
+    // Replacing a node's type or identity can invalidate overrides or live targets
+    // outside this prefab. Any ambiguous mapping requires a separate import.
+    if (previous.rootId !== scene.rootNodeUuids[0] || previous.nodes.length !== scene.nodes.size ||
+        previous.nodes.some(old => {
+            const node = scene.nodes.get(old.id);
+            return !node || node.type !== old.type || (old.parent ?? null) !== (node.parent ?? null) ||
+                (old.id === previous.rootId && !!old.spatial3d !== !!node.spatial3d) ||
+                node.children.length !== old.children.length || node.children.some((id, i) => id !== old.children[i]);
+        })) {
+        throw new Error("The source hierarchy changed. Restore the original IDs, types and child order, or import it as a new prefab.");
+    }
+}
+
 /** Stages the full merge before dispatch. A conflict or a size limit leaves all tables and history intact. */
 export class ImportSceneAction extends Action {
-    readonly prefabId = generateUUID();
+    readonly prefabId: string;
+    private readonly link?: SceneLink;
     private readonly scene: ProjectDocument;
     private prepared?: MutationResult;
     error?: string;
 
-    constructor(doc: ReadonlyDocument, content: string) {
+    constructor(doc: ReadonlyDocument, content: string, link?: SceneLink) {
         super(doc);
+        this.prefabId = link?.replace?.prefabId ?? generateUUID();
+        if (link) this.link = { source: { ...link.source }, ...(link.replace && {
+            replace: { prefabId: link.replace.prefabId, previous: { ...link.replace.previous } }
+        }) };
         assertProjectSize(content);
         const file = deserializeDocument(content);
         const scene = portableScene(file, file.metadata.project_name || file.nodes.get(file.rootNodeUuids[0])?.name || "Imported scene");
         this.scene = deserializeDocument(serializeDocument(scene));
+        if (link && this.scene.assets3d) {
+            // A linked source can live below the host project's directory. Keep
+            // material selectors and mesh paths in the same rebased namespace.
+            const folder = link.source.path.slice(0, link.source.path.lastIndexOf("/") + 1);
+            for (const asset of this.scene.assets3d) asset.source = folder + asset.source.replace(/\\/g, "/");
+        }
     }
 
     get hasRelativeAssets(): boolean { return !!this.scene.assets3d?.length; }
@@ -194,6 +227,19 @@ export class ImportSceneAction extends Action {
     private plan(): MutationResult {
         const host = deserializeDocument(serializeDocument(this.document));
         const scene = this.scene;
+        const library = host.prefabs ?? [];
+        const source = this.link?.source;
+        if (source && library.some(item => item.id !== this.prefabId && item.source?.path === source.path)) {
+            throw new Error("This file is already linked. Select its prefab to sync or place another instance.");
+        }
+        const previous = this.link?.replace?.previous;
+        const target = library.find(item => item.id === this.prefabId);
+        if (previous) {
+            if (!target?.source || target.source.path !== previous.path || target.source.digest !== previous.digest) {
+                throw new Error("The scene link changed during the read. Try again.");
+            }
+            checkHierarchy(target, scene);
+        }
         const deltas = new Map<string, NodeDelta>();
         const set = (delta: NodeDelta) => deltas.set(documentDeltaKey(delta.kind), delta);
         const byId = (item: { id: string }) => item.id;
@@ -217,15 +263,27 @@ export class ImportSceneAction extends Action {
                 throw new Error("The project timeline must match the scene FPS and cover its frame range.");
             }
         }
-        const prefab: ProjectPrefab = {
-            id: this.prefabId, name: uniqueName(host, scene.metadata.project_name), rootId: scene.rootNodeUuids[0],
-            nodes: [...scene.nodes.values()], instances: []
-        };
-        set({ kind: "prefabs", prefabs: [...(host.prefabs ?? []), prefab] });
+        const updatedNodeIds = new Set<string>();
+        const nodes = [...scene.nodes.values()];
+        if (previous && target && source) {
+            const replacements = propagatePrefabUpdate(this.document, library, target.id, nodes);
+            for (const node of replacements) {
+                deltas.set(node.id, { kind: "replaceNode", node });
+                updatedNodeIds.add(node.id);
+            }
+            library.find(item => item.id === target.id)!.source = { ...source };
+        } else {
+            library.push({
+                id: this.prefabId, name: uniqueName(host, scene.metadata.project_name), rootId: scene.rootNodeUuids[0],
+                nodes, instances: [], ...(source && { source: { ...source } })
+            });
+        }
+        set({ kind: "prefabs", prefabs: library });
         applyMutationsToDocument(host, deltas);
         validateDocumentIntegrity(host);
+        if (previous) checkSpawnPlacements(this.document, host);
         assertProjectSize(serializeDocument(host));
-        return { success: true, propertyDeltas: deltas, updatedNodeIds: new Set() };
+        return { success: true, propertyDeltas: deltas, updatedNodeIds };
     }
 
     validate(): boolean {
@@ -246,7 +304,29 @@ export class ImportSceneAction extends Action {
         return result;
     }
 
+    rebind(doc: ReadonlyDocument) {
+        super.rebind(doc);
+        this.prepared = undefined;
+    }
+
     serialize(): ActionPayload {
-        return { actionId: "ImportSceneAction", payload: { prefabId: this.prefabId, name: this.scene.metadata.project_name }, timestamp: Date.now() };
+        return { actionId: this.link?.replace ? "SyncSceneAction" : "ImportSceneAction",
+            payload: { prefabId: this.prefabId, name: this.scene.metadata.project_name }, timestamp: Date.now() };
+    }
+}
+
+/** Keep the latest snapshot and all instance bindings, dropping only the file link. */
+export class UnlinkSceneAction extends Action {
+    constructor(doc: ReadonlyDocument, private id: string) { super(doc); }
+    validate() { return !!this.document.prefabs?.find(item => item.id === this.id)?.source; }
+    execute(): MutationResult {
+        if (!this.validate()) throw new Error("The prefab is no longer linked to a file.");
+        const prefabs: ProjectPrefab[] = JSON.parse(JSON.stringify(this.document.prefabs));
+        delete prefabs.find(item => item.id === this.id)!.source;
+        return { success: true, propertyDeltas: new Map([[documentDeltaKey("prefabs"), { kind: "prefabs", prefabs }]]),
+            updatedNodeIds: new Set() };
+    }
+    serialize(): ActionPayload {
+        return { actionId: "UnlinkSceneAction", payload: { prefabId: this.id }, timestamp: Date.now() };
     }
 }

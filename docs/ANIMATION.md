@@ -1,5 +1,9 @@
 # Animation workflow
 
+A nested prefab keeps its placement inside the enclosing definition. Updating its
+animation through the Library propagates to enclosing definitions while preserving
+locally overridden tracks. Spawned roots carry the placed copy’s animation data.
+
 [Prefab placement](PRODUCTION-WORK.md#build-a-linked-prefab) offsets absolute X and Y
 positions on the 2D root, its states, keyframes and channels. Relative motion handles
 retain their shape. A local change to a keyframe list overrides that list as a unit.

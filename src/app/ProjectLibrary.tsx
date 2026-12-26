@@ -4,14 +4,16 @@
  */
 import React, { useEffect, useRef, useState } from "react";
 import { PrefabAction, PrefabCommand } from "../core/actions/PrefabAction";
-import { findPrefabInstance, prefabOverrides, PrefabOverride } from "../core/document/PrefabInstances";
+import { findPrefabInstance, prefabInstancePath, prefabOverrides, PrefabOverride } from "../core/document/PrefabInstances";
 import { PREFAB_NAME_LIMIT } from "../core/document/Prefabs";
 import { ProjectAssets, ProjectAssetsProps } from "./ProjectAssets";
 import { SceneTransferButtons } from "./SceneTransferButtons";
+import type { ExternalSceneControls } from "./ExternalScenes";
 
 interface LibraryProps extends ProjectAssetsProps {
     selectedId: string | null;
     initialScenes?: boolean;
+    externalScenes?: ExternalSceneControls;
     onClose: () => void;
 }
 const styles = `
@@ -48,14 +50,16 @@ const styles = `
 @media(max-width:650px){.cf-library .cl-main{max-height:calc(92vh - 110px)}.cf-library .cl-split{grid-template-columns:1fr}.cf-library .cl-header{flex-wrap:wrap;gap:6px}}
 `;
 
-function Scenes({ dispatcher, selectedId, isProjectCurrent, onSelect, onChanged, onClose }: LibraryProps) {
+function Scenes({ dispatcher, selectedId, externalScenes, isProjectCurrent, onSelect, onChanged, onClose }: LibraryProps) {
     const doc = dispatcher.getDocument();
     const selected = selectedId ? doc.nodes.get(selectedId) : null;
-    const link = selected && findPrefabInstance(doc, selected.id);
+    const path = selected ? prefabInstancePath(doc, selected.id) : [];
+    const link = path[path.length - 1];
     const [chosen, choose] = useState(link?.prefab.id ?? "");
     const [query, search] = useState("");
     const [name, setName] = useState("");
     const [rename, setRename] = useState<string | null>(null);
+    const [unlinking, setUnlinking] = useState("");
     const [removing, setRemoving] = useState(false);
     const [notice, setNotice] = useState({ text: "", error: false });
     const [parent, setParent] = useState("");
@@ -64,12 +68,14 @@ function Scenes({ dispatcher, selectedId, isProjectCurrent, onSelect, onChanged,
     const matches = prefabs.filter(p => p.name.toLowerCase().includes(query.trim().toLowerCase()));
     const prefab = matches.find(p => p.id === chosen) ?? matches[0];
     const revision = dispatcher.getHistoryCheckpoint();
-    useEffect(() => { setRename(null); setRemoving(false); setOffset(null); }, [prefab?.id, revision]);
+    useEffect(() => { setRename(null); setRemoving(false); setUnlinking(""); setOffset(null); }, [prefab?.id, revision]);
     const root = prefab?.nodes.find(n => n.id === prefab.rootId);
     const spatial = !!root?.spatial3d;
     const count = prefab?.instances.length ?? 0;
     const bound = new Set(prefabs.flatMap(p => p.instances.flatMap(i => i.nodeIds.map(pair => pair.nodeId))));
-    const destination = parent && doc.nodes.has(parent) && !bound.has(parent) ? parent : "";
+    const destination = parent && doc.nodes.has(parent) ? parent : "";
+    const host = destination ? findPrefabInstance(doc, destination)?.prefab : null;
+    const parents = prefabs.filter(p => p.nested?.some(n => n.prefabId === prefab?.id));
     // Reuse the first free default position, even after a source or an earlier copy is deleted.
     const origin = root?.spatial3d?.transform.position ?? root?.geometry;
     const occupied = new Set<number>();
@@ -88,7 +94,7 @@ function Scenes({ dispatcher, selectedId, isProjectCurrent, onSelect, onChanged,
     };
     const message = (text: string, error = false) => setNotice({ text, error });
     const focusPrefab = (id: string) => {
-        choose(id); setOffset(null); setRename(null); setRemoving(false); message("");
+        choose(id); setParent(""); setUnlinking(""); setOffset(null); setRename(null); setRemoving(false); message("");
     };
     const select = (id: string) => {
         const owner = findPrefabInstance(dispatcher.getDocument(), id);
@@ -116,7 +122,7 @@ function Scenes({ dispatcher, selectedId, isProjectCurrent, onSelect, onChanged,
     return <>
         <div className="cl-row" style={{ justifyContent: "space-between", marginBottom: 12 }}>
             <div><h3>Reusable scenes</h3><small>Capture a hierarchy or import a single-root project.</small></div>
-            <SceneTransferButtons dispatcher={dispatcher} prefabId={prefab?.id ?? null} isProjectCurrent={isProjectCurrent}
+            <SceneTransferButtons dispatcher={dispatcher} externalScenes={externalScenes} prefabId={prefab?.id ?? null} isProjectCurrent={isProjectCurrent}
                 onImported={id => { search(""); focusPrefab(id); onChanged(); }} onMessage={message} />
         </div>
         {notice.text && <div role={notice.error ? "alert" : "status"} style={{ color: notice.error ? "#ffb19e" : "#8ce4d3",
@@ -132,15 +138,20 @@ function Scenes({ dispatcher, selectedId, isProjectCurrent, onSelect, onChanged,
             </div>
             {link && current ? <>
                 <div className="cl-row" style={{ marginTop: 12 }}>
+                    {path.slice(0, -1).map(p => <React.Fragment key={p.prefab.id}>
+                        <button title="Select the containing instance" onClick={() => select(p.binding.rootId)}>{p.prefab.name}</button> ›
+                    </React.Fragment>)}
                     <strong style={{ color: "#9ee6d6" }}>{link.prefab.name}</strong>
-                    <small>Linked · {link.prefab.instances.length} total</small>
+                    <small>{link.binding.spawnTemplate ? "Spawn template" : path.length > 1 ? "Nested" : "Linked"}</small>
                     <span style={{ flex: 1 }} />
-                    <button disabled={!changes.length || !!conflict} onClick={() => run({ kind: "apply", ...current },
+                    <button disabled={!changes.length || !!conflict || !!link.prefab.source} onClick={() => run({ kind: "apply", ...current },
                         "Updated the prefab and linked instances. Local overrides were preserved.")}>Apply to all</button>
                     <button disabled={!changes.length || !!conflict} onClick={() => run({ kind: "revert", ...current },
                         "Instance reverted. Placement and player control were kept.")}>Revert all</button>
-                    <button onClick={() => run({ kind: "detach", ...current }, "Detached this instance. Its nodes remain editable.")}>Detach</button>
+                    {path.length === 1 && <button onClick={() => run({ kind: "detach", ...current }, "Detached this instance. Its nodes remain editable.")}>Detach</button>}
                 </div>
+                {link.prefab.source && <p>Sync from the linked file or unlink it to apply your edits to the definition.</p>}
+                {path.length > 1 && <p>Choose a parent above to edit its overrides or unlink a nested prefab.</p>}
                 {conflict ? <p role="alert">{conflict}</p> : changes.length ? <details open>
                     <summary>{changes.length} local override{changes.length === 1 ? "" : "s"}</summary>
                     <div style={{ maxHeight: 140, overflow: "auto" }}>{changes.map(field =>
@@ -165,7 +176,9 @@ function Scenes({ dispatcher, selectedId, isProjectCurrent, onSelect, onChanged,
                     value={query} onChange={e => { search(e.target.value); focusPrefab(""); }} placeholder="Filter by name…" />
                 <div className="cl-list">{matches.map(p => <button key={p.id} aria-pressed={p === prefab}
                     onClick={() => focusPrefab(p.id)}><strong>{p.name}</strong>
-                    <small>{p.nodes.find(n => n.id === p.rootId)?.spatial3d ? "3D" : "2D"} · {p.nodes.length} {p.nodes.length === 1 ? "node" : "nodes"} · {p.instances.length} linked</small>
+                    <small>{p.nodes.find(n => n.id === p.rootId)?.spatial3d ? "3D" : "2D"} · {p.nodes.length} {p.nodes.length === 1 ? "node" : "nodes"} · {p.instances.length} direct{p.nested?.length ? ` · ${p.nested.length} nested` : ""}</small>
+                    {p.source && <small style={{ color: externalScenes?.status(p.id)?.error ? "#ffb19e" : "#8ce4d3" }}>
+                        {externalScenes?.status(p.id)?.error ? "Check link" : "Linked file"} · {p.source.path}</small>}
                 </button>)}</div>
             </div>
             {prefab ? <div className="cl-card">
@@ -185,13 +198,33 @@ function Scenes({ dispatcher, selectedId, isProjectCurrent, onSelect, onChanged,
                     <button onClick={() => setRemoving(false)}>Cancel</button></div>
                 </div>}
                 <div className="cl-row" style={{ marginTop: 12 }}>
+                    {parents.length > 0 && <><small>Used in</small>{parents.map(p =>
+                        <button key={p.id} onClick={() => { search(""); focusPrefab(p.id); }}>{p.name}</button>)}</>}
+                </div>
+                {prefab.nested?.length ? <details open><summary>Nested prefabs ({prefab.nested.length})</summary>
+                    {prefab.nested.map(slot => {
+                        const child = prefabs.find(p => p.id === slot.prefabId)!;
+                        return <div key={slot.rootId} className="cl-row" style={{ marginTop: 6 }}>
+                            <button onClick={() => { search(""); focusPrefab(child.id); }}>{child.name}</button>
+                            <small style={{ flex: 1 }}>{slot.rootId.slice(0, 8)}</small>
+                            {unlinking === slot.rootId ? <>
+                                <p>Unlink this child across every {prefab.name} instance? Its nodes and any deeper links will stay in place.</p>
+                                <button onClick={() => run({ kind: "unlinkNested", id: prefab.id, rootId: slot.rootId },
+                                    "Child unlinked across this prefab. Undo restores the link.")}>Unlink child</button>
+                                <button onClick={() => setUnlinking("")}>Cancel</button>
+                            </> : <button onClick={() => setUnlinking(slot.rootId)}>Unlink…</button>}
+                        </div>;
+                    })}
+                </details> : null}
+                <div className="cl-row" style={{ marginTop: 12 }}>
                     <label htmlFor="cf-place-parent">Place under</label>
                     <select id="cf-place-parent" style={{ flex: 1 }} value={destination}
                         onChange={e => { setParent(e.target.value); setOffset(null); }}>
                         <option value="">Scene root</option>
-                        {[...doc.nodes.keys()].filter(id => !bound.has(id)).map(id => <option key={id} value={id}>{label(id)}</option>)}
+                        {[...doc.nodes.keys()].map(id => <option key={id} value={id}>{label(id)}{bound.has(id) ? " · linked" : ""}</option>)}
                     </select>
                 </div>
+                {host && <p style={{ color: "#ffd18e" }}>This adds {prefab.name} to every instance of {host.name}, including nested copies.</p>}
                 <p>Local offset from the saved position in {spatial ? "3D units" : "canvas pixels"}.</p>
                 <div className="cl-row">
                     {(spatial ? ["X", "Y", "Z"] : ["X", "Y"]).map((axis, i) => <label key={axis} style={{ flex: 1 }}>{axis}
@@ -200,11 +233,17 @@ function Scenes({ dispatcher, selectedId, isProjectCurrent, onSelect, onChanged,
                     </label>)}
                     <button className="cl-mint" style={{ alignSelf: "end" }} disabled={distance.some(d => !d.trim())}
                         onClick={() => run({ kind: "place", id: prefab.id, parentId: destination || null, offset: { x: Number(distance[0]), y: Number(distance[1]), z: Number(distance[2]) } },
-                            "Linked instance placed and selected.")}>Place instance</button>
+                            host ? `Nested in ${host.name} and updated all instances.` : "Linked instance placed and selected.")}>
+                        {host ? `Nest in ${host.name}` : "Place instance"}</button>
                 </div>
-                <details open={count > 0 && count <= 4}><summary>Linked instances ({count})</summary>
+                <div className="cl-row" style={{ margin: "12px 0" }}>
+                    <button onClick={() => run({ kind: "place", id: prefab.id, spawnTemplate: true, offset: { x: 0, y: 0, z: 0 } },
+                        "Hidden hierarchy placed. In Logic, add Spawn actor and select this template.")}>Place spawn template</button>
+                    <small style={{ flex: 1, minWidth: 140 }}>Creates a hidden scene root for Spawn actor in Logic.</small>
+                </div>
+                <details open={count > 0 && count <= 4}><summary>Direct instances ({count})</summary>
                     <div className="cl-list">{prefab.instances.map(i => <button key={i.rootId} aria-pressed={current?.rootId === i.rootId}
-                        disabled={!doc.nodes.has(i.rootId)} onClick={() => select(i.rootId)}>{label(i.rootId)}</button>)}</div>
+                        disabled={!doc.nodes.has(i.rootId)} onClick={() => select(i.rootId)}>{i.spawnTemplate ? "Spawn · " : ""}{label(i.rootId)}</button>)}</div>
                     {!count && <small>Place an instance to edit this prefab.</small>}
                 </details>
             </div> : <div className="cl-card"><h3>{query ? "No matching prefabs" : "Build once, place again"}</h3>
@@ -230,7 +269,7 @@ export function ProjectLibrary(props: LibraryProps) {
             <h2 id="cf-library-title">Project library</h2>
             <div className="cl-row">
                 <button className="cl-tabs" aria-pressed={!scenes} onClick={() => setScenes(false)}>Assets{failures.size ? ` · ${failures.size} failed` : ""}</button>
-                <button className="cl-tabs" aria-pressed={scenes} onClick={() => setScenes(true)}>Scenes &amp; prefabs</button>
+                <button className="cl-tabs" aria-pressed={scenes} onClick={() => setScenes(true)}>Scenes &amp; prefabs{props.externalScenes?.problems ? ` · ${props.externalScenes.problems} failed` : ""}</button>
             </div>
             <button aria-label="Close library" onClick={onClose}>✕</button>
         </div>

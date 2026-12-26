@@ -2,12 +2,14 @@
 import React, { useRef, useState } from "react";
 import { ActionDispatcher } from "../core/actions/ActionDispatcher";
 import { MAX_PROJECT_CHARS } from "../core/document/projectSize";
+import type { ExternalSceneControls } from "./ExternalScenes";
 import { exportPrefabScene, ImportSceneAction } from "./SceneTransfer";
 
 interface SceneTransferProps {
     dispatcher: ActionDispatcher;
     prefabId: string | null;
     isProjectCurrent: () => boolean;
+    externalScenes?: ExternalSceneControls;
     onImported: (id: string) => void;
     onMessage: (message: string, error?: boolean) => void;
 }
@@ -18,9 +20,38 @@ const button: React.CSSProperties = {
     color: "#dcdce8", background: "#1c1c33", fontSize: 11
 };
 
-export function SceneTransferButtons({ dispatcher, prefabId, isProjectCurrent, onImported, onMessage }: SceneTransferProps) {
+export function SceneTransferButtons({ dispatcher, prefabId, isProjectCurrent, externalScenes, onImported, onMessage }: SceneTransferProps) {
     const picker = useRef<HTMLInputElement>(null);
+    const selected = useRef(prefabId);
+    selected.current = prefabId;
     const [busy, setBusy] = useState(false);
+    const prefabs = dispatcher.getDocument().prefabs ?? [];
+    const source = prefabs.find(p => p.id === prefabId)?.source;
+    const status = prefabId && source ? externalScenes?.status(prefabId) : undefined;
+
+    async function changeLink(action: "link" | "sync" | "relink" | "unlink") {
+        const active = () => !!picker.current && isProjectCurrent() && selected.current === prefabId;
+        if (!externalScenes || busy || !active()) return;
+        setBusy(true);
+        try {
+            if (action === "link" || action === "relink") {
+                const id = await externalScenes.link?.(active, action === "relink" ? prefabId! : undefined);
+                if (!id || !picker.current || !isProjectCurrent()) return;
+                onImported(id);
+                onMessage("Scene linked. Source files are read-only.");
+            } else if (action === "sync" && prefabId) {
+                await externalScenes.sync?.(prefabId, active);
+                if (active()) onMessage("Scene synced. Local overrides were preserved.");
+            } else if (prefabId) {
+                externalScenes.unlink(prefabId);
+                onMessage("File unlinked. The prefab and its instances remain in your project.");
+            }
+        } catch (error) {
+            if (active()) onMessage(error instanceof Error ? error.message : "Could not update the scene link.", true);
+        } finally {
+            if (picker.current) setBusy(false);
+        }
+    }
 
     async function importScene(file: File) {
         setBusy(true);
@@ -63,7 +94,8 @@ export function SceneTransferButtons({ dispatcher, prefabId, isProjectCurrent, o
         }
     }
 
-    return <div style={{ display: "flex", gap: 5 }}>
+    return <>
+    <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
         <input ref={picker} hidden type="file" accept=".vde" aria-label="Scene file" onChange={event => {
             const file = event.currentTarget.files?.[0];
             event.currentTarget.value = "";
@@ -71,9 +103,38 @@ export function SceneTransferButtons({ dispatcher, prefabId, isProjectCurrent, o
         }} />
         <button type="button" style={button} disabled={busy} onClick={() => picker.current?.click()}
             title={"Import a single-root .vde into the prefab library. " + sourceHint}>
-            {busy ? "Reading…" : "Import .vde"}
+            Import .vde
         </button>
         <button type="button" style={{ ...button, opacity: prefabId ? 1 : 0.5 }} disabled={!prefabId || busy} onClick={exportScene}
             title={"Download the selected prefab as a .vde scene. " + sourceHint}>Export .vde</button>
-    </div>;
+        {externalScenes?.available && <button type="button" style={button} disabled={busy || !externalScenes.link}
+            onClick={() => void changeLink("link")} title={externalScenes.link ?
+                "Keep a single-root scene in this project folder synced with its prefab." :
+                "Save your project and stop Play before linking a file."}>Link .vde…</button>}
+    </div>
+    {externalScenes && prefabs.some(p => p.source) && <div className="cl-row" style={{ flexBasis: "100%" }} aria-busy={busy}>
+        {externalScenes.available && <label className="cl-row">
+            <input type="checkbox" checked={externalScenes.automatic} disabled={busy}
+                onChange={e => externalScenes.setAutomatic(e.target.checked)} />
+            Auto-sync scenes
+        </label>}
+        {source && <>
+            <small style={{ flex: "1 1 160px" }}>
+                <strong>{source.path}</strong> · <span role={status?.error ? "alert" : "status"}
+                    style={{ color: status?.error ? "#ffb19e" : undefined }}>
+                    {!externalScenes.sync ? "Sync requires a saved project in the desktop editor with Play stopped." :
+                        status?.message ?? (externalScenes.automatic ? "Checking…" : "Auto-sync paused")}
+                </span>
+            </small>
+            <button type="button" style={button} disabled={busy || !externalScenes.sync}
+                onClick={() => void changeLink("sync")}>Sync now</button>
+            <button type="button" style={button} disabled={busy || !externalScenes.link}
+                onClick={() => void changeLink("relink")} title="Choose a replacement file with the same node IDs and hierarchy.">
+                Relink…
+            </button>
+            <button type="button" style={button} disabled={busy} onClick={() => void changeLink("unlink")}
+                title="Keep the current prefab and its instances without a file link.">Unlink</button>
+        </>}
+    </div>}
+    </>;
 }

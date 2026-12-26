@@ -42,7 +42,7 @@ clean-machine EXE pass, a real release signature and publisher, and the F1 gate 
 See PLAYER-RUNTIME.md for scoped verification evidence.
 
 Q06 follow-up 2026-09-12: schema 79 adds reusable named input actions, nearest-target interaction,
-bounded leaf-template spawning/despawning, checkpoints/respawn and versioned current-level progress
+bounded hierarchy spawning/despawning, checkpoints/respawn and versioned current-level progress
 for 2D/3D players. The native progress bridge is slot-only; it grants no editor authority. See
 [Gameplay foundations](GAMEPLAY-FOUNDATIONS.md) for acceptance evidence and limits. Q06 remains
 partial. Editor Play and both players share
@@ -50,7 +50,7 @@ partial. Editor Play and both players share
 Explicit cross-build save adoption and `test:progress-crash` cover listed content hashes
 and a killed progress writer. Power loss and GUI renderer crashes require separate tests.
 The inspector authors the migration list. Schema 92 adds [linked editor prefabs](PRODUCTION-WORK.md#project-library).
-Runtime hierarchy spawning and restoration remain open. Visited-level
+Schema 93 adds nesting, file links and hierarchy spawning with progress restoration. Visited-level
 campaign progress is player-progress v6. F1/F2 are not complete.
 
 ## 1. Purpose and definition of success
@@ -231,8 +231,9 @@ a comparison, not its implementation: [Epic packaging documentation](https://dev
 ### ENG-02 — Asset database, compilation and content management
 
 **Current work** includes project asset search, dependency owners, undoable relinking,
-manual reload, missing-source diagnostics and unused record cleanup. Automated source
-watching, importer settings, build caching and production cooking remain open.
+manual reload, missing-source diagnostics and unused record cleanup. Desktop polling refreshes
+models, sidecars and HDR environments. Importer settings, build caching and production
+cooking remain open.
 **Phases:** minimal F1; F4/F5. **Role:** tools/asset engineering.
 
 - **First slice:** explicit reachable-dependency manifest with asset ID, kind, source,
@@ -498,8 +499,8 @@ Reference: [Epic networking overview](https://dev.epicgames.com/documentation/en
 ### ENG-15 — Cinematics, 3D construction and professional editor workflows
 
 **Current work** includes linked scene placement, individual property overrides, apply,
-revert, detach and standalone scene exchange. Structural changes across linked instances,
-nested links and file synchronization remain open.
+revert, detach and standalone scene exchange. Nested prefab placement propagates to every
+instance. Linked scene files sync compatible edits. General structural merges remain open.
 **Phases:** incremental F3; F5. **Role:** editor/tools engineering and UX.
 
 - **First slice:** reusable scene templates, searchable hierarchy/assets, multi-selection

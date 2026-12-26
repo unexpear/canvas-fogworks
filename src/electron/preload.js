@@ -38,6 +38,9 @@ contextBridge.exposeInMainWorld("electronAPI", {
     writePngIntoFolder: (folder, filename, dataUrl) =>
         ipcRenderer.invoke("write-png-into-folder", folder, filename, dataUrl),
     reloadProject: filePath => ipcRenderer.invoke("reload-project", filePath),
+    pickProjectScene: project => ipcRenderer.invoke("pick-project-scene", project),
+    readProjectScene: (project, source) => ipcRenderer.invoke("read-project-scene", project, source),
+    projectSourceStamps: (project, sources, modelSource) => ipcRenderer.invoke("project-source-stamps", project, sources, modelSource),
     requestSaveAs: () => ipcRenderer.invoke("request-save-as"),
     // Folder workflows. Every one starts from a folder the USER picked in a native dialog;
     // the renderer never names a path of its own, and all of these are read-only.

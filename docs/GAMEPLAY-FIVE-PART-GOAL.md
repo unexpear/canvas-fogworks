@@ -156,8 +156,9 @@ per-field revert, detach, undo and single-root scene exchange. See the
 [project library](PRODUCTION-WORK.md#project-library). The 2D and 3D game exporters keep
 the resulting actors and strip editor links. The Electron library smoke covers authoring,
 saving and reopening. Play tests confirm that local graph targets resolve within each copy.
-Runtime creation of whole hierarchies, continuation restoration for those dynamic
-instances and full campaign acceptance remain open.
+Schema 93 adds nested definitions, hidden spawn placements and synchronized scene
+files. Both players spawn whole hierarchies. Save and campaign tests restore actor-local
+targets and resume delayed function calls. Full campaign acceptance remains open.
 
 `ActorHierarchy.ts` bounds owned traversal to 256 nodes, deep-copies authored data and remaps
 internal scene references without changing function IDs, score keys or level paths. Malformed
@@ -196,7 +197,7 @@ Status: visited-level snapshots and game-scoped values are implemented as player
 An explicit migration list can adopt those saves onto a later content hash. `npm run test:progress-crash`
 kills the progress writer at partial-write, flush, pre-rename, post-rename and directory-fsync, then
 reads the last committed slot in a fresh process. That is not a power-loss proof or an Electron
-renderer crash. Prefab instances inside those snapshots remain open. The inspector authors the
+renderer crash. Snapshots reconstruct dynamic actor hierarchies from their ordered spawn records. The inspector authors the
 migration list, and loading a predecessor does not write the new slot by itself.
 
 Introduce a versioned campaign snapshot containing visited-level state and shared gameplay values.

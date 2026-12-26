@@ -22,20 +22,42 @@ function editorBundle() {
         import { createRoot } from "react-dom/client";
         import { App } from "./src/app/App";
         import { gameplayFixture } from "./src/core/tests/fixtures/GameplayFixture";
+        import { createEmptyDocument } from "./src/core/document/Document";
         import { serializeDocument } from "./src/core/document/Serializer";
         const doc = gameplayFixture();
         for (const node of doc.nodes.values()) delete node.spatial3d;
         doc.nodes.get("lever").name = "Gate";
         doc.nodes.get("lever").entity = {};
-        doc.assets3d = [{ id: "key", kind: "mesh", source: "models/key.glb", name: "Brass key" }];
+        doc.assets3d = [{ id: "key", kind: "mesh", source: "models/key.gltf", name: "Brass key" }];
         window.fixture = serializeDocument(doc);
+        const linked = createEmptyDocument();
+        linked.metadata.project_name = "Control panel";
+        const panel = { ...doc.nodes.get("lever"), id: "panel", name: "Panel" };
+        linked.nodes.set(panel.id, panel);
+        linked.rootNodeUuids.push(panel.id);
+        window.sourceVersion = 1;
+        window.modelReady = false;
         window.electronAPI = {
+            async projectSourceStamps(_, files) {
+                return files.map(file => file.endsWith(".vde") ? String(window.sourceVersion) :
+                    window.modelReady ? "present" : "unavailable");
+            },
+            async pickProjectScene() { return "scenes/panel.vde"; },
+            async readProjectScene() {
+                panel.style = { ...panel.style, opacity: window.sourceVersion / 10 };
+                window.lastRead = window.sourceVersion;
+                return { content: serializeDocument(linked), stamp: String(window.sourceVersion),
+                    digest: String(window.sourceVersion).repeat(64) };
+            },
             onMenuCommand(fn) { window.menu = fn; return () => {}; },
             onFileOpened(fn) { window.openProject = content => fn({filePath:"scene.vde", content}); return () => {}; },
             reportProjectOpened(path, ok, message) { if (!ok) throw Error(message); },
             onRequestSave() { return () => {}; },
             async saveFile(path, text) { window.saved = text; return true; },
-            async readProject3DFile() { throw Error("Source moved"); },
+            async readProject3DFile() {
+                if (!window.modelReady) throw Error("Source moved");
+                return "${fs.readFileSync(path.join(__dirname, "../src/core/tests/fixtures/triangle.gltf")).toString("base64")}";
+            },
             async readRecovery() { return null; }, async writeRecovery() {}, confirmDiscard() { return true; }
         };
         createRoot(document.getElementById("root")).render(<App/>);
@@ -51,7 +73,7 @@ function editorBundle() {
 async function exercise(page) {
     const run = source => page.executeJavaScript(source);
     const wait = async condition => {
-        const end = Date.now() + 5000;
+        const end = Date.now() + 8500;
         while (!await run("Boolean(" + condition + ")")) {
             if (Date.now() > end) throw new Error("Library check failed at " + condition + " in " +
                 await run("(document.querySelector('dialog')||document.body).innerText.slice(0,600)"));
@@ -84,7 +106,26 @@ async function exercise(page) {
     await wait('document.querySelector("dialog").innerText.includes("Brass key")');
     await act('enter(field("Search project assets"), "absent")');
     await wait('document.querySelector("dialog").innerText.includes("0 of 1 assets")');
+    await wait('button("Check now")');
+    await act("window.modelReady = true");
+    await wait('button("Assets")');
     await click("Scenes & prefabs");
+    await click("Link .vde…");
+    await wait('button("Sync now")');
+    await click("Place instance");
+    const panelId = await run('document.querySelector("#cf-scene-node").value');
+    await act("window.sourceVersion = 2");
+    await wait('window.lastRead === 2');
+    const synced = await save();
+    assert.equal(synced.nodes[panelId].style.opacity, 0.2);
+    await act('menu("edit.undo")');
+    await wait('document.querySelector("dialog").innerText.includes("Local snapshot retained")');
+    assert.equal((await save()).nodes[panelId].style.opacity, 0.1);
+    await click("Sync now");
+    assert.equal((await save()).nodes[panelId].style.opacity, 0.2);
+    await click("Unlink");
+    await click("Remove");
+    await click("Remove prefab");
     await select("lever");
     await act('enter(field("Prefab name"), "Vault door")');
     await click("Create prefab");
@@ -121,13 +162,37 @@ async function exercise(page) {
     const last = await save();
     assert.equal(last.prefabs[0].instances.length, 2);
     assert.equal(last.nodes[id].style.opacity, 0.35);
+    await select("camera");
+    await act('enter(field("Prefab name"), "Hinge")');
+    await click("Create prefab");
+    await act('enter(document.querySelector("#cf-place-parent"), "lever")');
+    await click("Nest in Vault door");
+    const nested = await save();
+    assert.equal(nested.prefabs[0].nested[0].prefabId, nested.prefabs[1].id);
+    assert.equal(nested.nodes.lever.children.length, 1);
+    assert.equal(nested.nodes[id].children.length, 1);
+    await click("Vault door");
+    await click("Place spawn template");
+    const prepared = await save();
+    const template = prepared.prefabs[0].instances.find(i => i.spawnTemplate);
+    assert.ok(template && prepared.nodes[template.rootId].hidden);
+    assert.equal(prepared.nodes[template.rootId].children.length, 1);
+    await act("openProject(window.saved)");
+    await wait("!document.querySelector('dialog')");
+    await act('field("Open Logic editor").click()');
+    await wait(`document.querySelector('[data-logic-item="action-spawn"]')`);
+    await act(`document.querySelector('[data-logic-item="action-spawn"]').click()`);
+    await wait('field("Behavior template ID")');
+    assert.match(await run('field("Behavior template ID").innerText'), /Spawn · Vault door · 2 nodes/);
+    await act('enter(field("Behavior template ID"), ' + JSON.stringify(template.rootId) + ')');
+    assert.equal(await run('field("Behavior template ID").value'), template.rootId);
 }
 
 app.whenReady().then(async () => {
     const win = new BrowserWindow({ width: 1280, height: 800, useContentSize: true, show: false, enableLargerThanScreen: true,
         webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, offscreen: true, backgroundThrottling: false } });
     try { await exercise(win.webContents); } finally { win.destroy(); }
-    console.log("Project library smoke passed. Tested failed asset search, prefab placement, inspector edits, propagation, save, reopen, property revert, detach and undo.");
+    console.log("Project library smoke passed. Tested failed asset search and automatic reimport, scene sync and undo, prefab placement, inspector edits, propagation, save, reopen, property revert, detach, undo, nested placement and selection of a saved spawn template in Logic.");
     clearTimeout(timeout);
     app.exit(0);
 }).catch(error => { clearTimeout(timeout); console.error(error); app.exit(1); });

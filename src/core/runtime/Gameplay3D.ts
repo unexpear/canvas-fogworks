@@ -1,6 +1,6 @@
 /** @module Gameplay3D @description Transient 3D authored commands, bounded template instances, interaction, checkpoint respawn and embedded sound cues. */
 import type { ReadonlyDocument } from "../document/Document";
-import type { Node } from "../document/Node";
+import { dropHidden } from "../document/Components";
 import type { GameplayRule } from "../document/Gameplay";
 import { Entity, playerEntityId } from "../document/Entity";
 import type { Body3D, World3DState } from "./World3D";
@@ -9,9 +9,10 @@ import { interactionTarget, Position } from "./Interaction";
 import { tickBehaviors, BehaviorEvent } from "./BehaviorRuntime";
 import { resolveBehavior } from "../document/BehaviorAssets";
 import { behaviorEvents } from "../document/BehaviorGraph";
-export interface Spawn3D { id: string; templateId: string; position: Position }
+import { planSpawn, projectSpawns, SpawnRecord, spawnTemplateForOwner } from "./SpawnHierarchy";
+export type Spawn3D = SpawnRecord;
+export { MAX_GAMEPLAY_SPAWNS } from "./SpawnHierarchy";
 export interface Checkpoint { playerId: string; position: Position }
-export const MAX_GAMEPLAY_SPAWNS = 256;
 /** Cues retained from one rules pass. The host plays them; the next step does not. */
 export const MAX_RULE_SOUNDS = 32;
 
@@ -22,9 +23,21 @@ export function hasAreaEvents3D(doc: ReadonlyDocument, entity?: Entity): boolean
     return !!entity.rules?.some(area) || behaviorEvents(resolveBehavior(doc, entity)).some(area);
 }
 
-function positionOf(world: World3DState, id: string): Position | undefined {
-    const body = world.bodies.get(id);
-    return body && bodyWorldPosition3D(world.bodies, body);
+/** A plain group has no transform of its own. Its interactions and Logic use the
+ * nearest spatial ancestor, just like the group's descendant colliders. */
+function positionOf(doc: ReadonlyDocument, world: World3DState, id: string): Position | undefined {
+    const direct = world.bodies.get(id);
+    if (direct) return bodyWorldPosition3D(world.bodies, direct);
+    const seen = new Set<string>();
+    let node = doc.nodes.get(id);
+    while (node?.parent && !node.spatial3d && !node.hidden && !world.despawned?.has(node.id)) {
+        if (seen.has(node.id)) break;
+        seen.add(node.id);
+        const parent = world.bodies.get(node.parent);
+        if (parent) return bodyWorldPosition3D(world.bodies, parent);
+        node = doc.nodes.get(node.parent);
+    }
+    return undefined;
 }
 
 interface RuleEvent3D {
@@ -38,24 +51,33 @@ interface RuleEvent3D {
 }
 
 export function materializeGameplay3D(doc: ReadonlyDocument, world: World3DState): ReadonlyDocument {
-    if (!world.spawns?.length && !world.despawned?.size) return doc;
-    const nodes = new Map(doc.nodes), roots = [...doc.rootNodeUuids];
-    for (const spawn of world.spawns ?? []) {
-        const template = doc.nodes.get(spawn.templateId);
-        if (!template?.spatial3d || nodes.has(spawn.id)) continue;
-        nodes.set(spawn.id, { ...template, id: spawn.id, parent: null, children: [], hidden: false,
-            entity: { ...template.entity, player: false }, spatial3d: { ...template.spatial3d,
-                transform: { ...template.spatial3d.transform, position: { ...spawn.position } } } } as Node);
-        roots.push(spawn.id);
+    const all = projectSpawns(doc, world.spawns ?? [], "3d");
+    if (!world.despawned?.size) return all;
+    const nodes = new Map(all.nodes);
+    for (const id of world.despawned) {
+        const node = nodes.get(id);
+        if (node) nodes.set(id, { ...node, hidden: true });
     }
-    for (const id of world.despawned ?? []) { const node = nodes.get(id); if (node) nodes.set(id, { ...node, hidden: true }); }
-    return { ...doc, nodes, rootNodeUuids: roots };
+    return { ...all, nodes };
+}
+
+/** The same body construction is used for new actors and restored checkpoints. */
+export function spawnBodies3D(doc: ReadonlyDocument, spawns: readonly Spawn3D[], bodies: Map<string, Body3D>) {
+    const active = dropHidden(doc);
+    for (const { id } of spawns) {
+        const node = active.nodes.get(id);
+        if (!node?.spatial3d) continue;
+        const { transform, collider } = node.spatial3d;
+        bodies.set(id, { nodeId: id, ...bodyGeometry3D(active, id),
+            transform: { position: { ...transform.position }, rotation: { ...transform.rotation }, scale: { ...transform.scale } },
+            collider: collider ?? null, dynamic: node.entity?.body === "dynamic", velocity: { x: 0, y: 0, z: 0 } });
+    }
 }
 
 export function applyRules3D(doc: ReadonlyDocument, initial: World3DState,
     events: readonly RuleEvent3D[], commandsOnly=false,lifecycle=false): World3DState {
     const controlled = playerEntityId(doc.nodes.values()); let world = initial;
-    const live = materializeGameplay3D(doc, initial), diagnostics = [...(initial.diagnostics ?? [])];
+    const live = projectSpawns(doc, initial.spawns ?? [], "3d"), diagnostics = [...(initial.diagnostics ?? [])];
     const sounds: { source: string; volume: number }[] = [...(initial.sounds ?? [])];
     for (const event of events.slice(0, 4096)) {
         if (world.despawned?.has(event.self)&&!event.allowRemoved) continue;
@@ -65,7 +87,7 @@ export function applyRules3D(doc: ReadonlyDocument, initial: World3DState,
             const id = rule.target === "self" ? event.self : event.other;
             const target = id ? world.bodies.get(id) : undefined, action = rule.action;
             if (event.event === "interact") {
-                const a = positionOf(world, event.self), b = event.other ? positionOf(world, event.other) : undefined;
+                const a = positionOf(live, world, event.self), b = event.other ? positionOf(live, world, event.other) : undefined;
                 if (!a || !b || Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z) > (rule.range ?? 2)) continue;
             }
             if (action.kind === "win" || action.kind === "lose") {
@@ -77,18 +99,20 @@ export function applyRules3D(doc: ReadonlyDocument, initial: World3DState,
                 const player = controlled ? world.bodies.get(controlled) : undefined;
                 if (player) world = { ...world, checkpoint: { playerId: controlled!, position: { ...player.transform.position } } };
             } else if (action.kind === "spawn") {
-                const template = doc.nodes.get(action.templateId), spawns = [...(world.spawns ?? [])];
-                if (!target || !template?.spatial3d || template.children.length || template.spatial3d.camera || template.spatial3d.light || template.spatial3d.environment) {
-                    diagnostics.push("Spawn requires a leaf 3D template and a live target."); continue;
+                const position = id && positionOf(live, world, id);
+                if (!position) { diagnostics.push("Spawn requires a live target."); continue; }
+                try {
+                    const spawns = world.spawns ?? [];
+                    const templateId = spawnTemplateForOwner(live, event.self, action.templateId);
+                    const actor = planSpawn(live, templateId, "3d", spawns.length, position);
+                    if (actor.records.some(s => world.bodies.has(s.id))) throw new Error("Spawn ID conflict.");
+                    const bodies = new Map(world.bodies);
+                    spawnBodies3D({ ...live, nodes: actor.nodes, rootNodeUuids: [actor.records[0].id] }, actor.records, bodies);
+                    world = { ...world, bodies, spawns: [...spawns, ...actor.records] };
+                } catch (error) {
+                    diagnostics.push(error instanceof Error ? error.message : "Invalid 3D spawn.");
                 }
-                const spawnId = `runtime-spawn-${spawns.length}`;
-                if (spawns.length >= MAX_GAMEPLAY_SPAWNS || live.nodes.has(spawnId) || world.bodies.has(spawnId)) { diagnostics.push("3D spawn limit or ID conflict."); continue; }
-                const position = bodyWorldPosition3D(world.bodies, target);
-                const body: Body3D = { nodeId: spawnId, ...bodyGeometry3D(doc,template.id),parentBodyId:null, transform: { ...template.spatial3d.transform, position },
-                    collider: template.spatial3d.collider ?? null, dynamic: template.entity?.body === "dynamic", velocity: { x: 0, y: 0, z: 0 } };
-                const bodies = new Map(world.bodies); bodies.set(spawnId, body); spawns.push({ id: spawnId, templateId: template.id, position });
-                world = { ...world, bodies, spawns };
-            } else if (action.kind === "despawn" && id && target) {
+            } else if (action.kind === "despawn" && id && (target || positionOf(live, world, id))) {
                 const removed = new Set<string>(), pending = [id];
                 while (pending.length) { const child = pending.pop()!; if (removed.has(child)) continue;
                     removed.add(child); pending.push(...(live.nodes.get(child)?.children ?? [])); }
@@ -138,7 +162,7 @@ export function stepRules3D(doc: ReadonlyDocument, previous: World3DState, world
 export function interact3D(doc: ReadonlyDocument, world: World3DState, controlled: string): World3DState {
     if (world.behaviorState?.debug.paused || world.outcome !== "running" || world.transitionTo) return world;
     const live = materializeGameplay3D(doc, world);
-    const target = interactionTarget(live, controlled, id => positionOf(world, id), 2);
+    const target = interactionTarget(live, controlled, id => positionOf(live, world, id), 2);
     return target ? applyRules3D(doc, world, [{ self: target, other: controlled, event: "interact" }]) : world;
 }
 export function checkpoint3D(world: World3DState, playerId: string): World3DState {
@@ -164,9 +188,9 @@ export function respawnCheckpoint3D(world: World3DState, doc?: ReadonlyDocument)
 export function advanceBehaviors3D(doc:ReadonlyDocument,world:World3DState,events:readonly BehaviorEvent[]=[],mode?:"step",lifecycle=false):World3DState {
     if(world.outcome!=="running"||world.transitionTo)return world;
     const live=materializeGameplay3D(doc,world);
-    const all=materializeGameplay3D(doc,{...world,despawned:new Set()});
+    const all=world.despawned?.size ? dropHidden(materializeGameplay3D(doc,{...world,despawned:new Set()})) : live;
     const retired=new Map([...(world.despawned??[])].flatMap(id=>{const node=all.nodes.get(id),graph=resolveBehavior(all,node?.entity);return node&&!node.hidden&&graph?[[id,graph] as const]:[];}));
     const result=tickBehaviors({doc:live,state:world.behaviorState,time:world.time,events,controlled:playerEntityId(live.nodes.values()),
-        position:id=>positionOf(world,id),tallies:world.tallies??new Map(),profile:"3d",mode,...(lifecycle?{lifecycle:{spawned:(world.spawns??[]).map(s=>s.id),retired}}:{})});
+        position:id=>positionOf(live, world,id),tallies:world.tallies??new Map(),profile:"3d",mode,...(lifecycle?{lifecycle:{spawned:(world.spawns??[]).map(s=>s.id),retired}}:{})});
     return applyRules3D(doc,{...world,behaviorState:result.state},result.requests.map(r=>({self:r.owner,other:r.other,event:"start",rules:[r.rule],allowRemoved:r.retired})),true);
 }

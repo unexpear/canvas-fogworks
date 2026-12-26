@@ -8,7 +8,7 @@ import { ReadonlyDocument } from "../document/Document";
 import { dropHidden } from "../document/Components";
 import { Collider3D, Transform3D, Vec3 } from "../document/Spatial3D";
 import { animateWorld3D } from "./AnimationWorld";
-import { bodiesOverlap3D, bodyContact3D,bodyGeometry3D,localDisplacement3D,worldDisplacement3D,parentMinimumScale3D } from "./BodyContact3D";
+import { bodyContact3D,bodyGeometry3D,localDisplacement3D,worldDisplacement3D,parentMinimumScale3D } from "./BodyContact3D";
 import { hasAreaEvents3D, materializeGameplay3D, stepRules3D, respawnCheckpoint3D, MAX_RULE_SOUNDS } from "./Gameplay3D";
 
 export const FIXED_STEP_3D = 1 / 60;
@@ -115,9 +115,8 @@ function axisExtent(body: Body3D, axis: keyof Vec3): number {
 
 function mayContact(a: Body3D, b: Body3D, sweep = false): boolean {
     if ((!a.collider && !a.solidParts?.length) || (!b.collider && !b.solidParts?.length)) return false;
-    // Primitive pairs use local coordinates. A nested solid pair needs the exact
-    // world transforms, since a parent can move or shear the shapes during a step.
-    if ((a.solidParts || b.solidParts) && (a.parentBodyId || b.parentBodyId)) return true;
+    // A parent can move, rotate or shear either shape during a step.
+    if (a.parentBodyId || b.parentBodyId) return true;
     // For straight walls and floors the longest dimension can span the whole
     // level. Use per-axis bounds to avoid limiting a fast move past a short wall.
     let bound: number | undefined;
@@ -140,11 +139,6 @@ function contact(bodies: ReadonlyMap<string, Body3D>, a: Body3D, b: Body3D) {
     return mayContact(a, b) ? bodyContact3D(bodies, a, b) : null;
 }
 
-/** Local broad-phase bounds can only reject an overlap when both actors are roots. */
-function overlaps(bodies: ReadonlyMap<string, Body3D>, a: Body3D, b: Body3D): boolean {
-    return a.parentBodyId || b.parentBodyId ? bodiesOverlap3D(bodies, a, b) : !!contact(bodies, a, b);
-}
-
 /** A pass without corrections leaves every tested position unchanged. Only a
  * correction on the final pass needs an extra check for unresolved contacts. */
 function resolveContacts(bodies: ReadonlyMap<string, Body3D>, body: Body3D, statics: Body3D[], restitution: number): boolean {
@@ -155,7 +149,7 @@ function resolveContacts(bodies: ReadonlyMap<string, Body3D>, body: Body3D, stat
             if (!hit) continue;
             corrected = true;
             const n = hit.normal;
-            const worldContact = !!(body.solidParts || other.solidParts);
+            const worldContact = !!body.parentBodyId;
             const push = { x: n[0] * hit.depth, y: n[1] * hit.depth, z: n[2] * hit.depth };
             const correction = worldContact ? localDisplacement3D(bodies, body, push) : push;
             body.transform.position.x += correction.x;
@@ -182,7 +176,7 @@ export function queryCollisions3D(world: World3DState, nodeId: string): string[]
     if (!body) return [];
     const hits: string[] = [];
     for (const other of world.bodies.values()) {
-        if (other.nodeId !== nodeId && overlaps(world.bodies, body, other)) hits.push(other.nodeId);
+        if (other.nodeId !== nodeId && contact(world.bodies, body, other)) hits.push(other.nodeId);
     }
     return hits.sort();
 }
@@ -208,7 +202,7 @@ export function stepWorld3D(doc: ReadonlyDocument, world: World3DState,
         // Area events need penetration to fire. Keep explicit static bodies solid.
         else if (!body.dynamic && (entity?.body || !hasAreaEvents3D(doc, entity))) statics.push(body);
     }
-    const staticSolids = statics.some(other => !!other.solidParts);
+    const worldStatics = statics.some(other => other.parentBodyId || other.solidParts);
     // Movement can translate a parent, but cannot change its scale in this step.
     // Reduce the static dimensions once per coordinate space, even on large maps.
     let localMinimum: number | undefined, worldMinimum: number | undefined;
@@ -227,19 +221,19 @@ export function stepWorld3D(doc: ReadonlyDocument, world: World3DState,
         const rigid = entity?.gravity3d !== undefined || entity?.restitution3d !== undefined;
         body.velocity = input ? { x: input.x * speed,
             y: rigid && input.y === 0 ? body.velocity.y : input.y * speed, z: input.z * speed } : body.velocity;
-        const solidContact = !!body.solidParts || staticSolids;
+        const worldContact = !!(body.solidParts || body.parentBodyId || worldStatics);
         if (rigid) body.velocity.y -= (entity?.gravity3d ?? 0) * FIXED_STEP_3D;
         // The axis solver can only shorten each component of its initial move.
         // Rigid contact responses can redirect movement, so recheck after each push.
         const candidates = rigid ? statics : statics.filter(other => mayContact(body, other, true));
         let required = 1;
         if (rigid || candidates.length) {
-            let minimum = extent(body, solidContact);
-            if (solidContact) minimum = Math.min(minimum, worldMinimum ??= staticMinimum(true));
+            let minimum = extent(body, worldContact);
+            if (worldContact) minimum = Math.min(minimum, worldMinimum ??= staticMinimum(true));
             else if (rigid) minimum = Math.max(.001, Math.min(minimum, localMinimum ??= staticMinimum(false)));
             // For primitive axis movement, use the body's own inscribed radius.
             // A thin static wall must not exhaust the movement budget.
-            const v = solidContact ? worldDisplacement3D(bodies, body, body.velocity) : body.velocity;
+            const v = worldContact ? worldDisplacement3D(bodies, body, body.velocity) : body.velocity;
             const distance = Math.hypot(v.x, v.y, v.z) * FIXED_STEP_3D;
             required = Math.max(1, Math.ceil(distance * 2 / Math.max(Number.MIN_VALUE, minimum)));
         }
@@ -282,7 +276,7 @@ export function stepWorld3D(doc: ReadonlyDocument, world: World3DState,
     for (const body of bodies.values()) {
         if (!body.dynamic || (!body.collider&&!body.solidParts?.length)) continue;
         for (const other of triggers) {
-            if (body === other || !overlaps(bodies, body, other)) continue;
+            if (body === other || !contact(bodies, body, other)) continue;
             const entity = doc.nodes.get(other.nodeId)?.entity;
             if (entity?.deadly) outcome = "lost";
             if (entity?.goal) {

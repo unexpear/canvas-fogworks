@@ -123,3 +123,17 @@ test("repeated relative images cannot expand beyond the Open limit during Save A
     await expect(files.save(join(destination, "entry.vde"), content, file)).rejects.toThrow(/64MB/);
     expect(fs.readdirSync(destination)).toEqual([]);
 });
+
+test("ordinary saves keep offline snapshots, while a pathless copy requires unlinking the file first", async () => {
+    const copy = join(folder, "recovered.vde");
+    const snapshot = JSON.stringify({ document: { nodes: {}, prefabs: [
+        { nodes: [], source: { path: "missing/box.vde", digest: "a".repeat(64) } }
+    ] } });
+    await expect(files.save(file, snapshot, file)).resolves.toBe(true);
+    expect(fs.readFileSync(file, "utf8")).toBe(snapshot);
+    await files.chooseDestination(copy);
+    await expect(files.save(copy, snapshot, null)).rejects.toThrow(/unlink/);
+    expect(fs.existsSync(copy)).toBe(false);
+    await expect(files.save(copy, edit, null)).resolves.toBe(true);
+    expect(fs.readFileSync(copy, "utf8")).toBe(edit);
+});

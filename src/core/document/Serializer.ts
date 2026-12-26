@@ -404,6 +404,9 @@ export function migrateIfNeeded(raw: any, currentSchema: string = SCHEMA_VERSION
     // 91 -> 92: existing scenes have no prefab library or bindings by default.
     if (version === "91") { raw = { ...raw, version: "92" }; version = "92"; }
 
+    // 92 -> 93: existing prefabs retain their concrete placements without new source links.
+    if (version === "92") { raw = { ...raw, version: "93" }; version = "93"; }
+
     // 4. Fully migrated?
     if (version === currentSchema) {
         return raw as SerializedDocument;

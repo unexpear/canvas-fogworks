@@ -39,7 +39,8 @@ import { ReadonlyDocument } from "../core/document/Document";
 import { TilePlacement } from "../core/actions/tileImport";
 import { Tileset } from "../core/document/Tileset";
 import { textLinesFor } from "../renderer/TextRaster";
-import { loadAsset3D, loadEnvironment3D, LoadedAsset3D } from "./Asset3DImportWorkflow";
+import { loadTrackedAsset3D } from "./TrackedAsset3D";
+import { loadEnvironment3D, LoadedAsset3D } from "./Asset3DImportWorkflow";
 import { HdrEnvironmentImage } from "../renderer/HdrEnvironment";
 
 /**
@@ -827,7 +828,7 @@ export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImpo
                                 if (!file) return;
                                 setBusy(true);
                                 try {
-                                    const loaded = await loadAsset3D(api, modelFolder, file.path);
+                                    const loaded = await loadTrackedAsset3D(api, modelFolder, file.path);
                                     if (!isProjectCurrent()) return;
                                     await onImport3D(file.path, file.name.replace(/\.(gltf|glb)$/i, ""), loaded);
                                     setImportNote(`Imported ${loaded.mesh.instances.length} primitive${loaded.mesh.instances.length === 1 ? "" : "s"}`

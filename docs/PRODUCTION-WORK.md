@@ -1,6 +1,6 @@
 # Production workflow programme
 
-<!-- describes: src/app/ProjectLibrary.tsx, src/app/ProjectAssets.tsx, src/app/ProjectAssetIndex.ts, src/app/ProjectAssetCache.ts, src/app/SceneTransfer.ts, src/app/SceneTransferButtons.tsx, src/core/actions/PrefabAction.ts, src/core/document/PrefabInstances.ts, src/core/document/Prefabs.ts -->
+<!-- describes: src/app/ProjectLibrary.tsx, src/app/SpawnTemplateField.tsx, src/app/AssetReimport.ts, src/app/ExternalScenes.ts, src/electron/projectSources.js, src/electron/projectDependencies.js, src/core/document/NestedPrefabs.ts, src/core/runtime/SpawnHierarchy.ts, src/app/ProjectAssets.tsx, src/app/ProjectAssetIndex.ts, src/app/ProjectAssetCache.ts, src/app/SceneTransfer.ts, src/app/SceneTransferButtons.tsx, src/core/actions/PrefabAction.ts, src/core/document/PrefabInstances.ts, src/core/document/Prefabs.ts -->
 
 ## Saving and sharing a project
 
@@ -18,9 +18,9 @@ images. An oversized edit stays in memory and leaves the last readable save and 
 recovery intact. Reduce the image data before closing. This limit is separate from
 the game packaging and linked-level budgets.
 
-**Project format 92** adds optional reusable scenes and prefab links to the 3D effects introduced in format 91. Opening an older project does not
+**Project format 93** adds nested prefabs, hidden spawn templates and links to scene files. Opening an older project does not
 rewrite it. The first in-place desktop upgrade offers a copy or **Back Up and Upgrade**.
-Upgrading `level.vde` saves the exact old file as `level.vde.pre-v92.bak` beside it,
+Upgrading `level.vde` saves the exact old file as `level.vde.pre-v93.bak` beside it,
 adding a number if needed. To reopen that version with an older editor, copy the backup
 to a fresh `.vde` name in the same folder. Keep its assets with it. A backup of the
 project file does not include external dependencies.
@@ -36,8 +36,7 @@ Gameplay follow-up (2026-09-12, schema 79): named input actions, interact rules,
 template spawning/despawning, checkpoint respawn and versioned current-level player progress
 are now implemented for 2D/3D, including a Controls panel that rebinds those named actions.
 See [Gameplay foundations](GAMEPLAY-FOUNDATIONS.md) for exact
-semantics and verification. The schema 78 baseline below is historical. Runtime hierarchy
-spawning, general scripting and complete 3D audio remain open. Visited-level game values are saved as player-progress v6.
+semantics and verification. The schema 78 baseline below is historical. General scripting and complete 3D audio remain open. Visited-level game values are saved as player-progress v6.
 Explicit cross-build adoption and `npm run test:progress-crash` cover listed content hashes and a killed progress writer. Power-loss testing remains open.
 
 ## Project library
@@ -51,6 +50,20 @@ Open **Library** beside **Logic** in the toolbar. Stop Play first. Choose **Asse
 - Save the project before using **Reload** or **Relink…** on a model or HDR environment. Reload rereads its source. A failed manual reload keeps the last good preview and shows a warning. Relink chooses a replacement under the project folder, validates it against the existing clip and material assignments and updates all records sharing that exact source. The scene and prefab references keep their IDs.
 - Rename changes the display name on a 3D record. Undo restores a rename, a relink or a cleanup. Reload only refreshes the decoded data. **Review all unused** lists records eligible for removal, including unused material slots. Removing records leaves source files on disk. Embedded 2D images live in their owners and leave the library when the last use is removed.
 
+### Keep models up to date
+
+**Auto reimport** starts enabled in the desktop editor. Save the project first. Replace a
+GLB, glTF, referenced buffer or image, or an HDR environment under the project folder.
+The editor checks for changes about every two seconds in batches of up to 128 sources.
+Use **Check now** to scan immediately. Play pauses monitoring. The switch lasts for this
+editor session. Embedded 2D images change only when you edit the project.
+
+A successful reload refreshes the preview for every record sharing the source. It keeps
+your authored IDs, material choices and undo history. A missing file, incomplete write
+or incompatible model leaves the last good preview available in this session. Check
+**Missing / failed** and fix the file or use **Relink…**. Exports read the on-disk files,
+so fix these warnings before shipping.
+
 ### Build a linked prefab
 
 1. Select a node such as a door with a sign and a switch underneath it. Choose **Create prefab…** in the Inspector or select the scene node in **Library → Scenes & prefabs**. Enter a name and choose **Create prefab**. The selected hierarchy becomes the first linked instance.
@@ -58,21 +71,71 @@ Open **Library** beside **Logic** in the toolbar. Stop Play first. Choose **Asse
 3. Choose **Edit in scene**. Change the sign color on one door. Edit the width of a different door and choose **Apply to all** on that instance. The width updates across the group. The sign keeps its color. Root position and player control stay local.
 4. Select any child to inspect its instance. **Revert** resets one field. **Revert all** restores the whole instance. **Detach** makes it independent. Removing a prefab unlinks all its placements and keeps their nodes. Undo reverses each operation, including propagation to other instances.
 
-Apply promotes every override on the chosen instance. A local edit on another instance wins a conflict on the same property. Ordered lists such as keyframes, graph nodes and rules update as a unit. A node can belong to one linked instance. Adding, reordering or reparenting children can prevent synchronization. Restore the hierarchy, or detach it and capture the revised group. Deleting a mapped node detaches that instance. The library keeps the template even after its last placement disappears.
+Apply promotes every override on the chosen instance. A local edit on another instance wins a conflict on the same property. Ordered lists such as keyframes, graph nodes and rules update as a unit. A node has one outermost instance and can also belong to nested prefabs. Manually adding, reordering or reparenting children can prevent synchronization. Restore the hierarchy, or detach it and capture the revised group. Deleting a mapped node detaches that instance. The library keeps the template even after its last placement disappears.
 
 Shared behavior graphs retain project links unless a graph spawns a node inside the group. Such a graph becomes local when captured. A function that spawns a node in the group requires moving that action into the actor graph or using **Place independent actor copy**. An ambiguous external reference stops Apply before changing the scene.
 
-The project stores up to 128 templates, 256 nodes per template, 4,096 template nodes and 1,024 linked instances. The normal project size limit still applies. In Play and exported games, placements are ordinary scene nodes. Both game exporters omit the editor library. Runtime spawning still uses the existing single-node templates.
+The project stores up to 128 templates, 256 nodes per template, 4,096 template nodes and 1,024 direct instance bindings. The normal project size limit still applies. In Play and exported games, placements are ordinary scene nodes. Both game exporters omit the editor library. A hidden spawn template is also a placed hierarchy and travels with the game.
+
+### Nest a prefab
+
+To reuse a hinge in several doors, select **Hinge** in the prefab list. Under **Place
+under**, choose a linked door node and choose **Nest in Door**. This adds a hinge to
+every copy of Door, including copies inside other prefabs. To start with an existing
+arrangement, capture an unlinked parent containing whole linked instances. The
+editor rejects cycles and chains deeper than 16 definitions.
+
+Select a hinge to work on Hinge. Choose its parent above the overrides to edit Door.
+Applying changes to Hinge updates its uses throughout the project. Door can keep its
+own hinge color, and individual doors can override it again. Use **Nested prefabs →
+Unlink…** on Door to keep that hinge as ordinary content in every door. **Detach** on
+one outer instance keeps its immediate child links. Each command can be undone.
+
+### Spawn a hierarchy in Play
+
+1. Select the prefab in **Library → Scenes & prefabs** and choose **Place spawn template**.
+   This adds a separate hidden root. Existing visible placements stay visible.
+2. In **Logic**, choose the actor that should trigger the spawn. Connect an event to
+   **Spawn actor**, choose the entry beginning with **Spawn ·** and pick the target.
+   The same template picker is available in rules and functions.
+3. Start Play. The root appears at the target and children retain their local offsets.
+   Hidden children stay hidden. Despawning a parent retires its subtree.
+
+Each level run has a budget of 256 spawned nodes, including hidden descendants.
+A hierarchy must fit in full. A 2D hierarchy requires translated parents without
+rotation, scaling or auto-layout. A 3D hierarchy needs a spatial root and must exclude
+cameras, lights and environments. See [gameplay limits](GAMEPLAY-FOUNDATIONS.md).
 
 ### Move a scene between projects
 
-Use a single-root `.vde` to share a reusable hierarchy. The file can also open as a normal project. Each imported prefab is an independent copy. Editing the source file later leaves existing imports unchanged.
+Use a single-root `.vde` to share a reusable hierarchy. The file can also open as a normal project. Choose **Import .vde** for an independent snapshot or **Link .vde…** to follow changes on disk.
 
 1. In the source project, select a prefab in the library and choose **Export .vde**. This downloads the saved template. Apply any instance edits you want to include before exporting.
 2. Copy any 3D source files and their sidecars alongside the receiving project. Preserve the folder structure. For example, a mesh recorded as `art/cart.glb` belongs under `art` next to the destination project file. Use **Assets** to relink missing files.
 3. In the receiving project, choose **Import .vde** and pick the file. The library selects the new prefab. Place it when ready. Undo removes the import and its newly added dependencies together.
 
 You can also import an existing project with one root and up to 256 nodes. Group multiple roots under one parent first. The destination keeps its own scene, active theme, lighting settings and save configuration. The import skips any separate prefab library stored in the source file.
+
+#### Follow a scene file
+
+In the desktop editor, save the host project and put the source under its folder,
+for example `scenes/door.vde`. Use **Link .vde…**. The editor stores the relative path,
+a content digest and the last good snapshot. A model at `art/door.glb` relative to that
+scene resolves to `scenes/art/door.glb` in the host. Save As carries the linked file and
+its project dependencies to the new folder. Keep the source file separate from the host.
+
+**Auto-sync scenes** checks while the editor is idle, about every 2.5 seconds. Each
+successful change updates the definition, its parents and their placements in one
+undoable edit. Save the host to persist that update. Overrides and placement survive.
+Undo keeps the previous snapshot for that revision in the open editor. **Sync now**
+reapplies the file. Turn off auto-sync to pause it for the session.
+
+**Relink…** selects another compatible file. **Unlink** keeps the current snapshot
+as an editable local prefab. Link updates run from the file into the host. To edit the
+definition, edit the source or unlink it first. A linked scene can be nested inside
+another prefab. The file contributes its resolved tree, without its own library.
+If node IDs, child order or parentage change, or a shared dependency conflicts, the
+last good snapshot remains. Resolve the warning or import the revised scene separately.
 
 #### What travels
 

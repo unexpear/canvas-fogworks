@@ -160,6 +160,7 @@ import { Entity } from "../document/Entity";
 import { behaviorEvents } from "../document/BehaviorGraph";
 import { resolveBehavior } from "../document/BehaviorAssets";
 import { animateWorld2D } from "./AnimationWorld";
+import { MAX_GAMEPLAY_SPAWNS, parentRefusal2D, planSpawn, projectSpawns, Spawn2D, SpawnRecord } from "./SpawnHierarchy";
 
 /** One tick, in seconds. 60Hz: the rate every measurement in this module's tests assumes. */
 export const FIXED_STEP = 1 / 60;
@@ -548,7 +549,7 @@ export interface WorldState {
      * IT DIES WITH THE RUN, like `cells` and `despawned`: Stop throws it away and the stored
      * document never had a coin in it.
      */
-    spawns: readonly { id: string; templateId: string; x: number; y: number }[];
+    spawns: readonly Spawn2D[];
     /**
      * When each cell's PAYOUT CLOCK started, in world seconds (M18 slice 35) — the state a
      * multi-coin brick needs and nothing else has: SMB1's coin brick pays from the first hit until
@@ -1034,13 +1035,8 @@ export function runtimeRefusal(doc: ReadonlyDocument, nodeId: string): string | 
         if (++guard > 64) return "sits deeper than 64 parents, or in a cycle";
         const parent = doc.nodes.get(at);
         if (!parent) return `names a parent (${at}) that is not in the document`;
-        const t = parent.transform;
-        if (t && ((t.rotation ?? 0) !== 0 || (t.scaleX ?? 1) !== 1 || (t.scaleY ?? 1) !== 1)) {
-            return `is inside "${parent.name ?? parent.id}", which is rotated or scaled`;
-        }
-        if (parent.layout && (parent.layout.container || parent.layout.grid)) {
-            return `is inside "${parent.name ?? parent.id}", an auto-layout container whose children have no stored position`;
-        }
+        const reason = parentRefusal2D(parent);
+        if (reason) return reason;
         at = parent.parent ?? null;
     }
     return null;
@@ -1053,13 +1049,15 @@ export function runtimeRefusal(doc: ReadonlyDocument, nodeId: string): string | 
  * reads goes through this, and everything it writes goes back through it, so the two directions
  * cannot drift apart.
  */
-export function worldOffsetOf(doc: ReadonlyDocument, nodeId: string): { dx: number; dy: number } | null {
+export function worldOffsetOf(doc: ReadonlyDocument, nodeId: string, world?: WorldState): { dx: number; dy: number } | null {
     if (runtimeRefusal(doc, nodeId) !== null) return null;
     let dx = 0, dy = 0;
     let at = doc.nodes.get(nodeId)?.parent ?? null;
     while (at !== null) {
         const parent = doc.nodes.get(at);
         if (!parent) return null;
+        const body = world?.bodies.get(at);
+        if (body) return { dx: dx + body.x, dy: dy + body.y };
         dx += parent.geometry.x;
         dy += parent.geometry.y;
         at = parent.parent ?? null;
@@ -1505,7 +1503,7 @@ export function applyWorld(doc: ReadonlyDocument, world: WorldState): ReadonlyDo
         // BACK INTO PARENT SPACE, which is the symmetric half of reading it out. Writing a world
         // position into a nested node's `geometry` would move it by the frame's offset a second
         // time — every frame, so it would accelerate away.
-        const at = worldOffsetOf(doc, id);
+        const at = worldOffsetOf(doc, id, world);
         if (!at) continue;
         const px = body.x - at.dx, py = body.y - at.dy;
         if (node.geometry.x === px && node.geometry.y === py) continue;
@@ -1611,7 +1609,7 @@ export type RuntimeCommand =
      * A TEMPLATE THAT IS NOT THERE SPAWNS NOTHING, inertly — the dangling-reference rule this schema
      * follows everywhere. A level whose template was deleted keeps playing.
      */
-    | { kind: "spawn"; templateId: string; x: number; y: number;
+    | { kind: "spawn"; templateId: string; x: number; y: number; parentId?: string;
         /**
          * The velocity to bring it into the world MOVING with, and the thing that makes it a BODY.
          *
@@ -1625,7 +1623,39 @@ export type RuntimeCommand =
          * and asks for a body or does not. The channel stays ignorant, exactly as it is about what
          * a stomp means.
          */
-        body?: { vx: number; vy: number } };
+        body?: { vx: number; vy: number; position?: {x: number; y: number} } };
+
+type SpawnCommand = Extract<RuntimeCommand, { kind: "spawn" }>;
+
+/** Convert parent-local spawn records to world-space dynamic bodies. Hidden children
+ * remain available as templates, without entering the simulation. */
+export function spawnCommands2D(doc: ReadonlyDocument, records: readonly SpawnRecord[]): SpawnCommand[] {
+    const active = dropHidden(doc);
+    return records.map(({ id, templateId, position: { x, y } }) => {
+        const node = doc.nodes.get(id)!;
+        const command: SpawnCommand = { kind: "spawn", templateId, x, y };
+        if (node.parent) command.parentId = node.parent;
+        if (active.nodes.has(id) && bodyTypeOf(node) === "dynamic") {
+            command.body = { vx: 0, vy: 0 };
+            if (node.parent) {
+                const { dx, dy } = worldOffsetOf(doc, id)!;
+                command.body.position = { x: x + dx, y: y + dy };
+            }
+        }
+        return command;
+    });
+}
+
+/** The command channel has no document, so resolve the entire batch at the rule boundary. */
+export function planSpawn2D(doc: ReadonlyDocument, templateId: string, index: number, x: number, y: number): SpawnCommand[] {
+    try {
+        const { nodes, records } = planSpawn(doc, templateId, "2d", index, { x, y, z: 0 });
+        return spawnCommands2D({ ...doc, nodes, rootNodeUuids: [records[0].id] }, records);
+    } catch {
+        // An edited or deleted template, a conflict or a full world leaves no partial actor.
+        return [];
+    }
+}
 
 /**
  * A world with the commands applied, in array order.
@@ -1647,7 +1677,7 @@ export function applyCommands(world: WorldState, commands: readonly RuntimeComma
     let cells: Map<string, number> | null = null;
     let clocks: Map<string, number> | null = null;
     let tallies: Map<string, number> | null = null;
-    let spawns: { id: string; templateId: string; x: number; y: number }[] | null = null;
+    let spawns: Spawn2D[] | null = null;
     let outcome: RunOutcome | null = null;
     let transitionTo: string | null = null;
     for (const c of commands) {
@@ -1670,14 +1700,15 @@ export function applyCommands(world: WorldState, commands: readonly RuntimeComma
         if (c.kind === "spawn") {
             // NAMES NO BODY EITHER, so it goes above the lookup with setCell. The id is the INDEX,
             // which is what makes a replayed run produce the same ids.
+            if ((spawns ?? world.spawns).length >= MAX_GAMEPLAY_SPAWNS) continue;
             if (!spawns) spawns = [...world.spawns];
             const id = c.templateId + "#" + spawns.length;
-            spawns.push({ id, templateId: c.templateId, x: c.x, y: c.y });
+            spawns.push({ id, templateId: c.templateId, x: c.x, y: c.y, ...(c.parentId ? { parentId: c.parentId } : {}) });
             // A SPAWN THAT ASKED TO MOVE BECOMES A BODY, minted with the same defaults `worldFrom`
             // gives every other one — at the position the spawn named, on nothing, with grip.
             if (c.body) {
                 if (!bodies) bodies = new Map(world.bodies);
-                bodies.set(id, { x: c.x, y: c.y, vx: c.body.vx, vy: c.body.vy,
+                bodies.set(id, { x: c.body.position?.x ?? c.x, y: c.body.position?.y ?? c.y, vx: c.body.vx, vy: c.body.vy,
                     onGround: false, groundFriction: 1, blockedX: false,
                     facing: c.body.vx < 0 ? -1 : 1, travelled: 0, power: 0, star: 0 });
             }
@@ -1710,11 +1741,17 @@ export function applyCommands(world: WorldState, commands: readonly RuntimeComma
             // attempt to take one away, and a coin could be made and never collected. Despawn is
             // about a NODE leaving the run, and only some nodes are bodies.
             if (!despawned) despawned = new Set(world.despawned);
-            despawned.add(c.bodyId);
-            const had = (bodies ?? world.bodies).get(c.bodyId);
-            if (had) {
-                if (!bodies) bodies = new Map(world.bodies);
-                bodies.delete(c.bodyId);
+            // Parent-first records make a single pass sufficient even at maximum depth.
+            const removed = new Set([c.bodyId]);
+            for (const spawn of spawns ?? world.spawns) {
+                if (spawn.parentId && removed.has(spawn.parentId)) removed.add(spawn.id);
+            }
+            for (const id of removed) {
+                despawned.add(id);
+                if ((bodies ?? world.bodies).has(id)) {
+                    if (!bodies) bodies = new Map(world.bodies);
+                    bodies.delete(id);
+                }
             }
             continue;
         }
@@ -1808,51 +1845,22 @@ export function applyCommands(world: WorldState, commands: readonly RuntimeComma
  * solid, not a region, not collidable — because the step reads the document it is given, and that
  * document would not contain it. So the caller steps against `applySpawns(base, world)`.
  *
- * AND NOTHING CACHES, which is what makes that affordable: `stepWorld` re-derives its solids and
- * regions from the document every step, so a node that appears between two steps takes part in the
- * next one with no invalidation to arrange.
- *
- * A COPY OF A TEMPLATE, placed. The template keeps its own type, style, source rect and everything
- * else the schema grows later; only the id and the position are the run's. It is COPIED BY SPREAD
- * rather than rebuilt field by field — the sixth instance of that bug in this codebase was a
- * document that lost its tilesets, and a spawner that enumerated would drop whatever was added next.
- *
- * A MISSING TEMPLATE SPAWNS NOTHING, inertly, and so does one that is itself spawned: a template
- * naming a template would let one bump fill the level.
+ * A retired child must disappear from its surviving parent's child list. Build every
+ * actor before filtering so later copies of a retired child still have a source.
  */
 export function applySpawns(doc: ReadonlyDocument, world: WorldState): ReadonlyDocument {
-    if (world.spawns.length === 0) return doc;
-    let nodes: Map<string, Node> | null = null;
-    const roots: string[] = [];
+    const all = projectSpawns(doc, world.spawns, "2d");
+    if (all === doc || !world.despawned.size) return all;
+    const nodes = new Map(doc.nodes), roots = [...doc.rootNodeUuids];
     for (const s of world.spawns) {
-        const template = doc.nodes.get(s.templateId) as Node | undefined;
-        // A DESPAWNED SPAWN IS NOT MATERIALISED, which is how a collected coin goes away. Stamping
-        // `hidden` the way `applyWorld` does would leave it in the scene as an invisible region,
-        // still reporting enters; never making it is the honest removal.
         if (world.despawned.has(s.id)) continue;
-        if (!template || (nodes ?? doc.nodes).has(s.id)) continue;
-        if (!nodes) nodes = new Map(doc.nodes as ReadonlyMap<string, Node>);
-        nodes.set(s.id, {
-            ...template,
-            id: s.id,
-            // A SPAWNED THING IS A ROOT. Keeping the template's parent would put it inside a frame
-            // whose offset it was never positioned against, and `worldOffsetOf` would then compose
-            // that offset a second time — the exact defect slice 6 was written to fix.
-            parent: null,
-            children: [],
-            // A TEMPLATE IS HIDDEN BECAUSE IT IS A TEMPLATE, and its instances are not. Copying the
-            // flag through made every spawn invisible — `dropHidden` takes a hidden node out of the
-            // scene entirely — so the one way to keep a template out of the picture also stopped
-            // anything it spawned from appearing. Measured, not assumed: the spread copies every
-            // field, which is exactly what it is for, and this is the one field that must not be.
-            hidden: undefined,
-            geometry: { ...template.geometry, x: s.x, y: s.y }
-        } as Node);
-        roots.push(s.id);
+        const node = all.nodes.get(s.id);
+        if (!node || nodes.has(s.id)) continue;
+        const children = node.children.filter(id => !world.despawned.has(id));
+        nodes.set(s.id, children.length === node.children.length ? node : { ...node, children });
+        if (!node.parent) roots.push(s.id);
     }
-    if (!nodes) return doc;
-    return { ...(doc as ProjectDocument), nodes,
-             rootNodeUuids: [...doc.rootNodeUuids, ...roots] } as ReadonlyDocument;
+    return nodes.size === doc.nodes.size ? doc : { ...doc, nodes, rootNodeUuids: roots };
 }
 
 export function applyCells(doc: ReadonlyDocument, world: WorldState): ReadonlyDocument {
@@ -2016,16 +2024,16 @@ export function movedIds(doc: ReadonlyDocument, world: WorldState,
                          previous?: WorldState): Set<string> {
     const live = applySpawns(doc, world);
     const out = new Set<string>();
-    const differs = (id: string, body: Body) => {
+    const differs = (id: string, body: Body, frame: WorldState) => {
         const node = live.nodes.get(id);
         if (!node) return false;
-        const at = worldOffsetOf(live, id);
+        const at = worldOffsetOf(live, id, frame);
         if (!at) return false;
         return node.geometry.x !== body.x - at.dx || node.geometry.y !== body.y - at.dy;
     };
-    for (const [id, body] of world.bodies) if (differs(id, body)) out.add(id);
+    for (const [id, body] of world.bodies) if (differs(id, body, world)) out.add(id);
     if (previous) {
-        for (const [id, body] of previous.bodies) if (differs(id, body)) out.add(id);
+        for (const [id, body] of previous.bodies) if (differs(id, body, previous)) out.add(id);
     }
     return out;
 }

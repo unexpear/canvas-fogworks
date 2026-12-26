@@ -147,8 +147,8 @@ convex parts from the same generator as rendering. Saved progress contains no hu
 Contact queries and gameplay contact events resolve those parts using current ancestor transforms,
 including reflection/nonuniform scale. Box operands use transformed hulls; spheres remain spherical
 with a conservative product-of-maximum-scales radius under parent transforms (not an ellipsoid).
-Primitive-only pairs retain their pre-existing local-space behavior; general hierarchy parity for
-those pairs is not claimed by this slice.
+Primitive pairs now resolve parent transforms in world space as well. Spawned
+hierarchies use the same contact path. Response is converted back to local motion.
 
 Gravity/restitution movement converts world contact corrections and velocity responses back through
 the moving body's parent. Solid movement uses bounded substeps; ordinary non-gravity movement

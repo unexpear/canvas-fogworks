@@ -184,3 +184,35 @@ test("a function cannot spawn by a template-local ID", () => {
     ];
     expect(() => new ImportSceneAction(createEmptyDocument(), serializeDocument(source))).toThrow(/spawn/i);
 });
+
+test("linked scenes rebase 3D dependencies and reject stale reads or changed shared definitions", () => {
+    const scene = fixture();
+    const dispatcher = new ActionDispatcher(createEmptyDocument());
+    const previous = { path: "scenes/props/cart.vde", digest: "a".repeat(64) };
+    const link = new ImportSceneAction(dispatcher.getDocument(), serializeDocument(scene), { source: previous });
+    expect(dispatcher.dispatchAction(link).success).toBe(true);
+    expect(dispatcher.getDocument().assets3d?.map(asset => asset.source)).toEqual([
+        "scenes/props/art/cart.glb", "scenes/props/art/donor.glb#material-0", "scenes/props/art/donor.glb"
+    ]);
+    const before = serializeDocument(dispatcher.getDocument());
+    const source = { path: previous.path, digest: "b".repeat(64) };
+    const replace = { prefabId: link.prefabId, previous };
+    const stale = new ImportSceneAction(dispatcher.getDocument(), serializeDocument(scene), {
+        source, replace: { ...replace, previous: source }
+    });
+    expect(dispatcher.dispatchAction(stale).success).toBe(false);
+    expect(stale.error).toMatch(/link changed/);
+    scene.nodes.get("cart")!.geometry.width = 48;
+    scene.variables.night.value = "#ccc";
+    const conflict = new ImportSceneAction(dispatcher.getDocument(), serializeDocument(scene), { source, replace });
+    expect(dispatcher.dispatchAction(conflict).success).toBe(false);
+    expect(conflict.error).toMatch(/Conflicting design token/);
+    expect(serializeDocument(dispatcher.getDocument())).toBe(before);
+    scene.variables.night.value = "#d00";
+    const refresh = new ImportSceneAction(dispatcher.getDocument(), serializeDocument(scene), { source, replace });
+    expect(dispatcher.dispatchAction(refresh).success).toBe(true);
+    expect(dispatcher.getDocument().prefabs![0].nodes[0].geometry.width).toBe(48);
+    expect(dispatcher.getDocument().assets3d).toHaveLength(3);
+    dispatcher.undo();
+    expect(serializeDocument(dispatcher.getDocument())).toBe(before);
+});

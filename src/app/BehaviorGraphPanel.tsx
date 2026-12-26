@@ -1,4 +1,5 @@
 /** @module BehaviorGraphPanel @description Visual entity graph authoring with validated connections and existing entity Action ownership. */
+import { SpawnOptions, SpawnTemplateField } from "./SpawnTemplateField";
 import React, { useId, useState } from "react";
 import { Entity } from "../core/document/Entity";
 import { BehaviorAction, BehaviorGraph, BehaviorNode, behaviorGraphError, behaviorLinks, starterBehaviorGraph } from "../core/document/BehaviorGraph";
@@ -11,7 +12,7 @@ import {behaviorDataBindingsError} from "../core/document/BehaviorDataBindings";
 import {BehaviorFunction} from "../core/document/BehaviorFunctions";
 import {FunctionCallEditor} from "./FunctionCallEditor";
 import { addLogicNode, logicCatalog, logicTitle, logicVersion, playerEventIssue, removeLogicNode } from "./LogicModel";
-export interface BehaviorAssetProps { functions?:readonly BehaviorFunction[]; variables?:readonly GameplayVariable[]; assets?:readonly BehaviorAsset[]; onAssetsChange?:(assets:BehaviorAsset[],binding?:Entity)=>void; }
+export interface BehaviorAssetProps extends SpawnOptions { functions?:readonly BehaviorFunction[]; variables?:readonly GameplayVariable[]; assets?:readonly BehaviorAsset[]; onAssetsChange?:(assets:BehaviorAsset[],binding?:Entity)=>void; }
 function caption(node: BehaviorNode): string {
     if (node.kind === "event") return `On ${node.event} (${node.other})`;
     if (node.kind === "branch") return node.condition.kind === "player" ? "Other actor is Player?" : `${node.condition.key} ≥ ${node.condition.atLeast}?`;
@@ -23,7 +24,7 @@ function caption(node: BehaviorNode): string {
     if(node.kind==="call")return `Call ${node.functionId}`;
     return `${node.action.kind} → ${node.target}`;
 }
-export function BehaviorGraphPanel({entity,onChange,assets=[],onAssetsChange,variables=[],functions=[]}:{entity:Entity;onChange:(entity:Entity)=>void}&BehaviorAssetProps) {
+export function BehaviorGraphPanel({objects,entity,onChange,assets=[],onAssetsChange,variables=[],functions=[]}:{entity:Entity;onChange:(entity:Entity)=>void}&BehaviorAssetProps) {
     const [selected,setSelected] = useState(""), [error,setError] = useState("");
     const arrowId = useId();
     const asset=assets.find(a=>a.id===entity.behaviorAssetId);
@@ -84,7 +85,7 @@ export function BehaviorGraphPanel({entity,onChange,assets=[],onAssetsChange,var
             disabled={!!item.disabled || graph.nodes.length>=64 || (item.kind==="event" && graph.nodes.filter(n=>n.kind==="event").length>=16)}
             onClick={()=>{const next=addLogicNode(graph,item);save(next.graph);setSelected(next.id);}}>Add {item.kind} node</button>)}
         {node && <fieldset><legend>{node.id}</legend>
-            <BehaviorNodeFields {...{graph,node,functions,variables,replace}} />
+            <BehaviorNodeFields {...{graph,node,functions,variables,replace,objects}} />
             <button onClick={remove}>Remove selected behavior node</button>
         </fieldset>}
         <p>Unconnected nodes stay available for editing. Graphs run after existing rules; cycles are refused. Scores earlier in a graph are visible to its later branches.</p>
@@ -99,7 +100,7 @@ export function BehaviorNodeFields({ graph, node, replace, functions, variables,
     replace: (next: BehaviorNode) => void;
     functions: readonly BehaviorFunction[];
     variables: readonly GameplayVariable[];
-    objects?: ReadonlyMap<string, string>;
+    objects?: SpawnOptions["objects"];
 }) {
     const destinations = graph.nodes.filter(n=>n.kind!=="event" && n.id!==node.id);
     const linkControl = (label:string,value:string|null,change:(id:string|null)=>void) => {
@@ -143,10 +144,8 @@ export function BehaviorNodeFields({ graph, node, replace, functions, variables,
                 <label>Target <select aria-label="Behavior target" value={node.target} onChange={e=>replace({...node,target:e.target.value as "self"|"other"})}><option>self</option><option>other</option></select></label>
                 {node.action.kind==="score" && <label>Counter <input aria-label="Behavior score key" value={node.action.key} onChange={e=>setAction({kind:"score",key:e.target.value})}/></label>}
                 {node.action.kind==="spawn" && <label>Spawn template
-                    {objects ? <select aria-label="Behavior template ID" value={node.action.templateId} onChange={e=>setAction({kind:"spawn",templateId:e.target.value})}>
-                        {!objects.has(node.action.templateId) && <option value={node.action.templateId}>Choose a template…</option>}
-                        {[...objects].map(([id,label])=><option key={id} value={id}>{label}</option>)}
-                    </select> : <input aria-label="Behavior template ID" value={node.action.templateId} onChange={e=>setAction({kind:"spawn",templateId:e.target.value})}/>}
+                    <SpawnTemplateField label="Behavior template ID" objects={objects} value={node.action.templateId}
+                        onChange={templateId => setAction({ kind: "spawn", templateId })}/>
                 </label>}
                 {node.action.kind==="velocity" && (["x","y"] as const).map(axis=><label key={axis}>Velocity {axis.toUpperCase()} <input aria-label={`Behavior velocity ${axis}`} type="number" value={node.action.kind==="velocity"?node.action[axis]:0}
                     onChange={e=>{if(node.action.kind==="velocity")setAction({...node.action,[axis]:Number(e.target.value)});}}/></label>)}

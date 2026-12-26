@@ -2,6 +2,7 @@
  * @module GameplayPanel
  * @description Reachable typed event/command authoring and interactions; sound remains 2D-only, all edits return through the entity Action.
  */
+import { SpawnTemplateField } from "./SpawnTemplateField";
 import React, { useEffect, useRef, useState } from "react";
 import { Entity } from "../core/document/Entity";
 import { GameplayAction, GameplayRule, gameplayRulesError } from "../core/document/Gameplay";
@@ -11,7 +12,7 @@ import {BehaviorFunction} from "../core/document/BehaviorFunctions";
 import {BehaviorFunctionsPanel} from "./BehaviorFunctionsPanel";
 import { BehaviorGraphPanel, BehaviorAssetProps } from "./BehaviorGraphPanel";
 
-export function GameplayPanel({ entity, onChange, assets, onAssetsChange, variables=[],onVariablesChange,functions=[],onFunctionsChange }: { entity: Entity; onChange: (entity: Entity) => void } & BehaviorAssetProps & {onVariablesChange?:(variables:GameplayVariable[])=>boolean;onFunctionsChange?:(functions:BehaviorFunction[])=>boolean}) {
+export function GameplayPanel({ objects, entity, onChange, assets, onAssetsChange, variables=[],onVariablesChange,functions=[],onFunctionsChange }: { entity: Entity; onChange: (entity: Entity) => void } & BehaviorAssetProps & {onVariablesChange?:(variables:GameplayVariable[])=>boolean;onFunctionsChange?:(functions:BehaviorFunction[])=>boolean}) {
     const [error, setError] = useState("");
     const rules = entity.rules ?? [];
     const currentRules = useRef(rules); currentRules.current = rules;
@@ -45,8 +46,8 @@ export function GameplayPanel({ entity, onChange, assets, onAssetsChange, variab
                 if (kind === "sound") { setError("Choose an audio file with the Sound file control below."); return; }
                 replace(index, { action: kind === "velocity" ? { kind, x: 0, y: 0 } : kind === "score" ? { kind, key: "score" } : kind === "spawn" ? { kind, templateId: "template" } : { kind } });
             }}>{["win", "lose", "despawn", "velocity", "score", "sound", "spawn", "checkpoint"].map(v => <option key={v}>{v}</option>)}</select>
-            {rule.action.kind === "spawn" && <input aria-label={`Rule ${index + 1} template ID`} value={rule.action.templateId}
-                onChange={e => replace(index, { action: { kind: "spawn", templateId: e.target.value } })} />}
+            {rule.action.kind === "spawn" && <SpawnTemplateField objects={objects} label={`Rule ${index + 1} template ID`} value={rule.action.templateId}
+                onChange={templateId => replace(index, { action: { kind: "spawn", templateId } })} />}
             {rule.action.kind === "velocity" && (["x", "y"] as const).map(axis => <input key={axis} type="number"
                 aria-label={`Rule ${index + 1} velocity ${axis}`} value={rule.action.kind === "velocity" ? rule.action[axis] : 0}
                 onChange={e => replace(index, { action: { ...rule.action, [axis]: Number(e.target.value) } as GameplayAction })} />)}
@@ -70,10 +71,10 @@ export function GameplayPanel({ entity, onChange, assets, onAssetsChange, variab
             <button onClick={() => save(rules.filter((_, i) => i !== index))}>Remove rule {index + 1}</button>
         </div>)}
         <button disabled={rules.length >= 32} onClick={() => save([...rules, { event: "enter", other: "player", target: "self", action: { kind: "win" } }])}>Add gameplay rule</button>
-        <p>F interacts with the nearest target in range. Spawn copies one leaf template at the selected target (256 per run). Checkpoints record the player position. Sound playback is currently 2D-only.</p>
+        <p>F interacts with the nearest target in range. Spawn copies a node and its children at the target. Each run allows 256 spawned nodes per level. Checkpoints record the player position. Sound playback is currently 2D-only.</p>
         {error && <p role="alert">{error}</p>}
         {onVariablesChange&&<GameplayVariablesPanel variables={variables} onChange={onVariablesChange}/>}
-        {onFunctionsChange&&<BehaviorFunctionsPanel functions={functions} variables={variables} onChange={onFunctionsChange}/>}
-        <BehaviorGraphPanel functions={functions} variables={variables} entity={entity} onChange={onChange} assets={assets} onAssetsChange={onAssetsChange}/>
+        {onFunctionsChange&&<BehaviorFunctionsPanel objects={objects} functions={functions} variables={variables} onChange={onFunctionsChange}/>}
+        <BehaviorGraphPanel objects={objects} functions={functions} variables={variables} entity={entity} onChange={onChange} assets={assets} onAssetsChange={onAssetsChange}/>
     </fieldset>;
 }

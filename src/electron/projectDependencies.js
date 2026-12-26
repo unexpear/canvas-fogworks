@@ -1,6 +1,6 @@
 /**
  * @module projectDependencies
- * @description Relocates bounded linked-level graphs, relative images and 3D sidecars without copying unreferenced packs or overwriting conflicting files.
+ * @description Relocates linked levels, external scenes, relative images and 3D sidecars without copying unreferenced packs or overwriting conflicting files.
  * Recovery only unlinks unchanged copies still linked to this transaction's private staging files. Legacy journals cannot establish ownership.
  * The checksummed journal records filesSynced after payload flushes return. That record keeps
  * destination copies and allows cleanup of staging links. Directory durability still depends
@@ -10,6 +10,8 @@ const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const { resolveConfined } = require("./confine");
+const { sceneTarget } = require("./projectSources");
+const { readBounded } = require("./readBounded");
 const atomic = require("./atomicWrite");
 
 const DEPENDENCY_JOURNAL_NAME = ".fogworks-dependency-journal.json";
@@ -201,12 +203,17 @@ async function flushCreatedDependencies(destinationRoot, created) {
 /** Discover all dependencies before creating destination directories or files. */
 async function copyProjectDependencies(sourceProject, destinationProject, content) {
     const sourceRoot = path.dirname(sourceProject), destinationRoot = path.dirname(destinationProject);
-    if (fs.realpathSync.native(sourceRoot) === fs.realpathSync.native(destinationRoot)) return;
-    await rollbackDependencyJournal(destinationRoot);
+    // An ordinary Save must still work with an offline linked source.
+    if (path.resolve(sourceProject) === path.resolve(destinationProject)) return;
+    const sameFolder = fs.realpathSync.native(sourceRoot) === fs.realpathSync.native(destinationRoot);
+    if (!sameFolder) await rollbackDependencyJournal(destinationRoot);
     // The opened spelling need not match the directory entry's spelling on Windows.
     // Resolve identity without lowercasing source paths: case-sensitive folders can contain both.
     const sourceEntry = resolveConfined(sourceRoot, sourceRoot, path.basename(sourceProject), "the source project");
     const destinationEntry = resolveConfined(destinationRoot, destinationRoot, path.basename(destinationProject), "the destination project");
+    const conflictsWithEntry = confined => confined === destinationEntry || (process.platform === "win32"
+        && confined.toLowerCase() === destinationEntry.toLowerCase());
+    const destinationStat = await inspect(destinationEntry);
     const files = new Map();
     const projects = new Set([path.resolve(sourceProject)]);
     let total = 0;
@@ -222,15 +229,45 @@ async function copyProjectDependencies(sourceProject, destinationProject, conten
         const stat = await fs.promises.stat(file);
         if (!stat.isFile() || stat.size > 64 * 1024 * 1024) throw new Error("Invalid or oversized project dependency.");
         if (total + stat.size > 256 * 1024 * 1024 || files.size >= 4096) throw new Error("Project dependency copy exceeds its bounded batch.");
-        const data = await fs.promises.readFile(file);
+        const data = await readBounded(file, 64 * 1024 * 1024, "Invalid or oversized project dependency.");
         total += data.length;
         if (data.length > 64 * 1024 * 1024 || total > 256 * 1024 * 1024) throw new Error("Project dependency changed beyond its bounded batch.");
         files.set(logical, { file, data });
         return data;
     }
+    // A scene link carries one opaque source file. Its reachable assets already
+    // appear in the host tables with rebased paths. Do not chase links in its
+    // own library or silently rewrite the file as a renamed return level.
+    async function linkedScenes(project, doc) {
+        if (!Array.isArray(doc?.prefabs)) return;
+        const base = path.dirname(project);
+        for (const prefab of doc.prefabs) {
+            if (prefab?.source === undefined) continue;
+            const relative = prefab.source?.path;
+            const conflict = "A linked scene conflicts with the project filename. Choose a different project name.";
+            if (typeof relative === "string" && conflictsWithEntry(path.resolve(base, relative))) throw new Error(conflict);
+            try {
+                const before = await sceneTarget(project, relative);
+                const sourceStat = destinationStat && await inspect(before.target);
+                if (conflictsWithEntry(before.target) || (sourceStat && identity(sourceStat) === identity(destinationStat))) {
+                    throw new Error(conflict);
+                }
+                if (sameFolder) continue;
+                await add(base, relative);
+                const after = await sceneTarget(project, relative);
+                const item = files.get(path.resolve(base, relative));
+                if (before.stamp !== after.stamp || item.file !== after.target) throw new Error("Scene changed during copy. Please retry.");
+                if (item.rewritten) throw new Error("A linked scene cannot also be a level that needs renaming.");
+                item.scene = true;
+            } catch (error) {
+                throw new Error(`Cannot relocate linked scene “${relative}”. ${error.message} Restore the file or unlink it in Reusable scenes.`);
+            }
+        }
+    }
     async function visit(project, raw) {
       const base = path.dirname(project), parsed = JSON.parse(raw), doc = parsed?.document;
       if (!doc || typeof doc !== "object") throw new Error("Invalid linked project document.");
+      await linkedScenes(project, doc);
       const assets = doc.assets3d ?? [];
       if (!Array.isArray(assets) || assets.length > 4096) throw new Error("Invalid project asset table.");
       // Image fields also occur in animation states, instance overrides and tilesets.
@@ -298,14 +335,18 @@ async function copyProjectDependencies(sourceProject, destinationProject, conten
           if (bytes.length > 20_000_000) throw new Error("The level project is larger than 20 MB.");
           await visit(logical, bytes.toString("utf8"));
       }
-      if (changed) files.get(project).data = Buffer.from(JSON.stringify(parsed));
+      if (changed) {
+          const item = files.get(project);
+          if (item.scene) throw new Error("A linked scene cannot also be a level that needs renaming.");
+          item.data = Buffer.from(JSON.stringify(parsed));
+          item.rewritten = true;
+      }
     }
+    if (sameFolder) return linkedScenes(sourceProject, JSON.parse(content)?.document);
     await visit(path.resolve(sourceProject), content);
     const planned = [];
     const directories = [];
     const seenDirs = new Set();
-    const conflictsWithEntry = confined => confined === destinationEntry || (process.platform === "win32"
-        && confined.toLowerCase() === destinationEntry.toLowerCase());
     for (const [logical, { data }] of files) {
         const relative = path.relative(path.resolve(sourceRoot), logical);
         if (!relative || relative.startsWith(`..${path.sep}`) || relative === ".." || path.isAbsolute(relative)) {

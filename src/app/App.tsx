@@ -161,6 +161,8 @@ import { SetSpatial3DAction } from "../core/actions/SetSpatial3DAction";
 import { dollyCamera3D, orbitCamera3D, panCamera3D } from "../renderer/CameraOrbit3D";
 import { RuntimeControls, Workspace, WorkspaceControls, WORKSPACES } from "./AppShellControls";
 import { findPrefabInstance } from "../core/document/PrefabInstances";
+import { useAssetReimport } from "./AssetReimport";
+import { useExternalScenes } from "./ExternalScenes";
 import { ProjectLibrary } from "./ProjectLibrary";
 import { ProjectAssetCache } from "./ProjectAssetCache";
 import { meshPlacementActions } from "./ProjectAssetIndex";
@@ -733,6 +735,14 @@ export function App() {
             .catch(error => setFileStatus("Could not load project assets. " + String(error)));
     }, [assetCache, assetProject, assetTable, projectGeneration, refresh]);
     useEffect(() => () => assetCache.clear(), [assetCache]);
+
+    const sourcesCurrent = () => projectGeneration === projectGenerationRef.current &&
+        currentFilePathRef.current === assetProject && !es.playing && !projectSession.busy;
+    const reimport = useAssetReimport({ dispatcher, cache: assetCache, project: assetProject,
+        generation: projectGeneration, playing: es.playing, refresh, isCurrent: sourcesCurrent });
+    const externalScenes = useExternalScenes({ dispatcher, path: assetProject, generation: projectGeneration,
+        enabled: !es.playing, refresh, isProjectCurrent: () => sourcesCurrent() && !es.isDragging &&
+            !cameraDrag3dRef.current && !gizmoDrag3dRef.current && !editingTextId });
 
     const selectedNodeId = ui.selectedNodeId;
     // THE BRUSH'S TARGET, resolved here only to say so in the toolbar. `RasterTool` decides for
@@ -2614,7 +2624,7 @@ export function App() {
             {libraryOpen && <ProjectLibrary initialScenes={libraryOpen === "scenes"} key={projectGeneration} dispatcher={dispatcher} selectedId={selectedNodeId}
                 getProjectPath={() => currentFilePathRef.current}
                 isProjectCurrent={() => projectGeneration === projectGenerationRef.current}
-                failures={assetCache.failures}
+                failures={assetCache.failures} reimport={reimport} externalScenes={externalScenes}
                 loaded={new Set([...assetCache.meshes.keys(), ...assetCache.environments.keys()])}
                 onSelect={id => {
                     es.selectedNodeIds = [id];
@@ -2688,6 +2698,7 @@ export function App() {
                         <path d="M2 2v12M5 2v12M9 2l4 12" />
                     </svg>Library
                     {!!assetCache.failures.size && <span style={{color:"#ffb18e"}}>{assetCache.failures.size} failed</span>}
+                    {!!externalScenes.problems && <span style={{color:"#ffb18e"}}>{externalScenes.problems} scene {externalScenes.problems === 1 ? "issue" : "issues"}</span>}
                 </button>
                 <button aria-label="Open Logic editor" title={es.playing ? "Stop Play to edit logic" : "Logic · Visual scripting"}
                     disabled={es.playing} onClick={openLogic}

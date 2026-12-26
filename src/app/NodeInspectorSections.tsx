@@ -363,7 +363,7 @@ function MetadataSection({ node, dispatcher, refresh }: { node: Node; dispatcher
                 </div>
             ))}
             <ActorPlacementPanel key={`actor-${node.id}`} nodeId={node.id} dispatcher={dispatcher} onPlaced={refresh}/>
-            <GameplayPanel key={node.id} entity={node.entity ?? {}} onChange={entity => write({ entity })}
+            <GameplayPanel key={node.id} objects={dispatcher.getDocument()} entity={node.entity ?? {}} onChange={entity => write({ entity })}
                 assets={dispatcher.getDocument().behaviorAssets}
                 variables={dispatcher.getDocument().gameplayVariables}
                 functions={dispatcher.getDocument().behaviorFunctions}

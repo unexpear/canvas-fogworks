@@ -83,7 +83,7 @@ not a hardware budget. Workloads, limits and measured budgets are in [PRODUCTION
 <!-- re-read 2026-09-03 for the Canvas Fogworks rename: test behavior, compatibility identifiers,
      suite count and verification contract remain unchanged. -->
 
-> 🔒 Frozen contract · schema v92 (app v0.0.5) · current through file savepoints/recovery, dependency relocation, multi-animation imports, authored gameplay, offline 2D export, native mesh motion and oriented 3D collision tests. Jest reports the exact current count.
+> 🔒 Frozen contract · schema v93 (app v0.0.5) · current through file savepoints/recovery, dependency relocation, multi-animation imports, authored gameplay, offline 2D export, native mesh motion and oriented 3D collision tests. Jest reports the exact current count.
 
 `npm run smoke:authoring` checks exported PNG pixels and offline-game victory in real Electron Chromium. `npm run benchmark:authoring` reports owned 250/1000-node CPU/load measurements, exact history retention, a longer mixed soak, noisy 2048 raster work and larger textured scenes. `benchmark:gpu` adds those textured scenes when a display is available and labels the renderer hardware, software, unavailable, or unknown. `node scripts/record-benchmark-sample.js` stores that JSON beside the frozen budgets. `node scripts/preview-hardware-admission.js` prints a physical-GPU admission for a stored sample and leaves the frozen budgets unchanged. Software GL stays ineligible. These are informational, not hardware-dependent CI thresholds. See [Production workflows](PRODUCTION-WORK.md).
 
@@ -107,12 +107,19 @@ The GPU smoke switches between two cells of an owned atlas and checks actual red
 - `npm run smoke:library` mounts the editor in Electron with a temporary project and
   a simulated desktop file bridge. It searches for a missing asset, creates a linked
   instance, edits opacity through the Inspector, applies it to all instances, reopens
-  the project, reverts one property, detaches and undoes. Set `FOGWORKS_SMOKE_ARTIFACTS`
+  the project, reverts one property, detaches and undoes. It also restores a missing
+  model, syncs and undoes a file revision, nests a hinge in multiple doors and chooses
+  a saved hidden spawn template in Logic. Set `FOGWORKS_SMOKE_ARTIFACTS`
   to capture `library.png`. The normal `npm run ci` includes this smoke.
 - `PrefabAction.test.ts` exercises both Play runtimes, reference remapping, local
   overrides and history. The asset cache tests cover stale reads during a project
   switch, Save As, relink, undo and reimport. Scene transfer tests check dependency
   resolution, import conflicts and the browser picker.
+- `NestedPrefabs.test.ts` covers repeated and shared children, cycles and overrides.
+  `SpawnHierarchy.test.ts` exercises both gameplay profiles and saved continuations.
+  `PrefabGameExport.test.ts` takes the authoring commands through offline 2D and 3D
+  export and player restoration. `AssetReimport.test.ts`, `ExternalScenes.test.ts`
+  and `projectSources.test.ts` cover file replacement, failed reads and confinement.
 
 - `ProjectSwitch.test.tsx` mounts the editor to verify discard and save guards, exercise
   recovery and Save As. Switching projects during a gesture, import, path lookup

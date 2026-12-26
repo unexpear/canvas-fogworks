@@ -55,7 +55,7 @@ function scene() {
 }
 
 test("schema 91 upgrades without adding templates or modifying the scene", () => {
-    expect(SCHEMA_VERSION).toBe("92");
+    expect(SCHEMA_VERSION).toBe("93");
     const doc = scene();
     delete doc.prefabs;
     const original = JSON.parse(serializeDocument(doc));

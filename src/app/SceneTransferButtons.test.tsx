@@ -6,6 +6,8 @@ import { ActionDispatcher } from "../core/actions/ActionDispatcher";
 import { createEmptyDocument } from "../core/document/Document";
 import { MAX_PROJECT_CHARS } from "../core/document/projectSize";
 import { serializeDocument } from "../core/document/Serializer";
+import { ElectronAPI } from "./ElectronAPI";
+import { useExternalScenes } from "./ExternalScenes";
 import { SceneTransferButtons } from "./SceneTransferButtons";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -85,5 +87,70 @@ test("a valid picker result selects the imported prefab, then downloads and rele
         URL.createObjectURL = create;
         URL.revokeObjectURL = revoke;
         await act(async () => root.unmount());
+    }
+});
+
+test("desktop links expose pause, automatic checks, recovery and offline unlink without changing plain import", async () => {
+    const host = document.createElement("div"), root = createRoot(host);
+    const dispatcher = new ActionDispatcher(createEmptyDocument());
+    const onMessage = jest.fn();
+    const content = await file().text();
+    const read = jest.fn(async () => ({ content, stamp: "s1", digest: "a".repeat(64) }));
+    const stamps = jest.fn(async () => ["s2"]);
+    const api: Partial<ElectronAPI> = {
+        pickProjectScene: async () => "Props/Box.vde", projectSourceStamps: stamps, readProjectScene: read
+    };
+    function TestEditor({ enabled = true }: { enabled?: boolean }) {
+        const [id, setId] = React.useState<string | null>(null);
+        const [, refresh] = React.useReducer(value => value + 1, 0);
+        const externalScenes = useExternalScenes({ dispatcher, generation: 1, path: "/game.vde", enabled, refresh });
+        return <SceneTransferButtons dispatcher={dispatcher} prefabId={id} isProjectCurrent={() => true}
+            externalScenes={externalScenes} onImported={setId} onMessage={onMessage} />;
+    }
+    const click = (name: string) => act(async () => {
+        [...host.querySelectorAll("button")].find(button => button.textContent === name)!.click();
+    });
+    const tick = () => act(async () => { jest.advanceTimersByTime(2500); });
+    const previous = window.electronAPI;
+    const draft = document.createElement("textarea");
+    try {
+        jest.useFakeTimers();
+        window.electronAPI = api as ElectronAPI;
+        await act(async () => root.render(<TestEditor />));
+        await click("Link .vde…");
+        expect(host.textContent).toContain("Props/Box.vde");
+        const automatic = host.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+        expect(automatic.checked).toBe(true);
+        document.body.appendChild(draft);
+        draft.focus();
+        await tick();
+        draft.blur();
+        window.dispatchEvent(new Event("pointerdown"));
+        await tick();
+        window.dispatchEvent(new Event("pointerup"));
+        expect(stamps).not.toHaveBeenCalled();
+        await act(async () => automatic.click());
+        await tick();
+        expect(stamps).not.toHaveBeenCalled();
+        read.mockRejectedValueOnce(new Error("Restore the missing file."));
+        await act(async () => automatic.click());
+        expect(host.querySelector('[role="alert"]')!.textContent).toMatch(/missing/);
+        await click("Sync now");
+        expect(host.textContent).toContain("Up to date");
+        expect(host.querySelector('[role="alert"]')).toBeNull();
+        await act(async () => root.render(<TestEditor enabled={false} />));
+        await tick();
+        expect(stamps).toHaveBeenCalledTimes(1);
+        delete window.electronAPI;
+        await act(async () => root.render(<TestEditor />));
+        await click("Unlink");
+        expect(dispatcher.getDocument().prefabs![0].source).toBeUndefined();
+        expect(host.textContent).not.toContain("Props/Box.vde");
+        expect(host.textContent).toContain("Import .vde");
+    } finally {
+        await act(async () => root.unmount());
+        draft.remove();
+        window.electronAPI = previous;
+        jest.useRealTimers();
     }
 });

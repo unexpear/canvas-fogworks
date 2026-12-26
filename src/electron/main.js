@@ -11,6 +11,7 @@ const path = require("path");
 // THE SECURITY BOUNDARY, in its own module because this file cannot be required by a test —
 // it is an Electron entry point. See src/electron/confine.js and its junction test.
 const { resolveConfined } = require("./confine");
+const { readBounded } = require("./readBounded");
 const { atomicWrite } = require("./atomicWrite");
 const { ProjectFiles } = require("./projectFiles");
 const projectFiles = new ProjectFiles();
@@ -18,6 +19,7 @@ const {
     parseRecoverySnapshot, readDesktopRecovery, recoveryChoiceFromDialog, scriptedRecoveryChoice, RECOVERY_PROMPT
 } = require("../app/RecoveryRestore");
 const { gameHtml } = require("../core/export/GameExport");
+const { projectSource, projectSourceStamps, selectedProjectScene, readProjectScene, modelSidecar } = require("./projectSources");
 const { linkedLevelPath, readLinkedLevel } = require("./linkedLevel");
 const { collectGameLevels, publishGameHtml } = require("./GameHtmlExport");
 const { collectGamePackage, fontPayloadsFromJson, game3DHtml, gameProvenance } = require("./GamePackageExport");
@@ -1136,9 +1138,8 @@ ipcMain.handle("read-3d-file", async (event, folder, filePath) => {
 
 ipcMain.handle("read-3d-sidecar", async (event, folder, modelPath, relative) => {
     const model = resolveConfined(folder, folder, modelPath, "a 3D model");
-    const target = resolveConfined(folder, path.dirname(model), relative, "a 3D buffer");
-    if (fs.statSync(target).size > INFLATE_MAX_BYTES) throw new Error("3D buffer exceeds the 64MB input limit.");
-    return fs.readFileSync(target).toString("base64");
+    const target = modelSidecar(folder, model, relative);
+    return readAssetBytes(target, "3D buffer");
 });
 
 /** The saved project is the authority for persisted 3D paths, not a remembered import folder. */
@@ -1148,6 +1149,31 @@ function approvedProjectRoot(projectFilePath) {
     if (!approvedSavePaths.has(project)) throw new Error("The project path has not been approved by Open or Save As.");
     return path.dirname(project);
 }
+
+function approvedSourceRoot(event, project) {
+    if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("Untrusted renderer.");
+    return approvedProjectRoot(project);
+}
+
+// Scene links are read-only. Picking or reading a source never grants permission to save over it.
+ipcMain.handle("pick-project-scene", async (event, project) => {
+    const folder = approvedSourceRoot(event, project);
+    const result = await dialog.showOpenDialog(mainWindow, {
+        title: "Link a scene under the project folder", defaultPath: folder,
+        properties: ["openFile"], filters: [{ name: "Canvas Fogworks scenes", extensions: ["vde"] }]
+    });
+    if (result.canceled || !result.filePaths.length) return null;
+    approvedSourceRoot(event, project);
+    return selectedProjectScene(path.resolve(project), result.filePaths[0]);
+});
+
+ipcMain.handle("read-project-scene", async (event, project, source) => {
+    approvedSourceRoot(event, project);
+    return readProjectScene(path.resolve(project), source);
+});
+
+ipcMain.handle("project-source-stamps", (event, project, sources, modelSource) =>
+    projectSourceStamps(approvedSourceRoot(event, project), sources, modelSource));
 
 ipcMain.handle("project-3d-source", async (event, projectFilePath, modelPath) => {
     const root = approvedProjectRoot(projectFilePath);
@@ -1163,28 +1189,29 @@ ipcMain.handle("project-environment-source", async (event, projectFilePath, file
     return path.relative(root, target).replace(/\\/g, "/");
 });
 
+// A missing file or an in-progress exporter write is recoverable on the next poll.
+async function readAssetBytes(target, label) {
+    if (!(await fs.promises.stat(target)).isFile()) throw new Error(label + " must be a regular file.");
+    return (await readBounded(target, INFLATE_MAX_BYTES, label + " exceeds the 64MB input limit.")).toString("base64");
+}
+
 ipcMain.handle("read-project-environment-file", async (event, projectFilePath, source) => {
-    const root = approvedProjectRoot(projectFilePath);
-    const target = resolveConfined(root, root, source, "an HDR environment");
-    if (!ENVIRONMENT_3D_EXT.test(target)) throw new Error("Only Radiance .hdr environments are supported.");
-    if (fs.statSync(target).size > INFLATE_MAX_BYTES) throw new Error("HDR environment exceeds the 64MB input limit.");
-    return fs.readFileSync(target).toString("base64");
+    const root = approvedSourceRoot(event, projectFilePath);
+    const target = projectSource(root, source, ENVIRONMENT_3D_EXT);
+    return readAssetBytes(target, "HDR environment");
 });
 
 ipcMain.handle("read-project-3d-file", async (event, projectFilePath, source) => {
-    const root = approvedProjectRoot(projectFilePath);
-    const target = resolveConfined(root, root, source, "a 3D model");
-    if (!MODEL_3D_EXT.test(target)) throw new Error("Only .gltf and .glb models are supported.");
-    if (fs.statSync(target).size > INFLATE_MAX_BYTES) throw new Error("3D model exceeds the 64MB input limit.");
-    return fs.readFileSync(target).toString("base64");
+    const root = approvedSourceRoot(event, projectFilePath);
+    const target = projectSource(root, source, MODEL_3D_EXT);
+    return readAssetBytes(target, "3D model");
 });
 
 ipcMain.handle("read-project-3d-sidecar", async (event, projectFilePath, modelSource, relative) => {
-    const root = approvedProjectRoot(projectFilePath);
-    const model = resolveConfined(root, root, modelSource, "a 3D model");
-    const target = resolveConfined(root, path.dirname(model), relative, "a 3D buffer");
-    if (fs.statSync(target).size > INFLATE_MAX_BYTES) throw new Error("3D buffer exceeds the 64MB input limit.");
-    return fs.readFileSync(target).toString("base64");
+    const root = approvedSourceRoot(event, projectFilePath);
+    const model = projectSource(root, modelSource, MODEL_3D_EXT);
+    const target = modelSidecar(root, model, relative);
+    return readAssetBytes(target, "3D buffer");
 });
 
 // A level may name a sibling project, but it cannot turn authored data into an arbitrary file read.

@@ -6,7 +6,8 @@ import type { DeepReadonly, ReadonlyDocument } from "../document/Document";
 import type { Node } from "../document/Node";
 import { dropHidden } from "../document/Components";
 import { GameplayRule } from "../document/Gameplay";
-import { applyCells, applySpawns, applyCommands, stepWorld, worldOffsetOf, WorldState, RuntimeCommand } from "./World";
+import { projectSpawns, spawnTemplateForOwner } from "./SpawnHierarchy";
+import { applyCells, applySpawns, applyCommands, applyWorld, planSpawn2D, stepWorld, worldOffsetOf, WorldState, RuntimeCommand } from "./World";
 import { marioRules, RuleContext } from "./Rules";
 import { animateWorld2D } from "./AnimationWorld";
 import { interactionTarget } from "./Interaction";
@@ -37,6 +38,7 @@ export function authoredCommands(doc: ReadonlyDocument, world: WorldState, contr
 function commandsForActors(doc: ReadonlyDocument, active: ReadonlyDocument, world: WorldState,
     controlled: string | null, start: boolean, interaction?: string, requests?: readonly BehaviorRequest[]) {
     const commands: RuntimeCommand[] = [], sounds: SoundRequest[] = [];
+    let spawnIndex = world.spawns.length;
     const run = (rule: GameplayRule, self: string, other: string | null) => {
         if (rule.other === "player" && other !== controlled) return;
         const bodyId = rule.target === "self" ? self : other;
@@ -50,15 +52,15 @@ function commandsForActors(doc: ReadonlyDocument, active: ReadonlyDocument, worl
             case "sound": sounds.push({ source: action.source, volume: action.volume }); break;
             case "checkpoint": if (controlled) commands.push({ kind: "checkpoint", playerId: controlled }); break;
             case "spawn": {
-                const template = doc.nodes.get(action.templateId), target = bodyId ? doc.nodes.get(bodyId) : undefined;
-                const offset = bodyId ? worldOffsetOf(doc, bodyId) : null;
-                const body = bodyId ? world.bodies.get(bodyId) : undefined;
-                if (template && !template.children.length && !template.spatial3d && target && offset
-                    && world.spawns.length + commands.filter(c => c.kind === "spawn").length < 256
-                    && !doc.nodes.has(`${template.id}#${world.spawns.length + commands.filter(c => c.kind === "spawn").length}`)) {
-                    commands.push({ kind: "spawn", templateId: template.id, x: body?.x ?? target.geometry.x + offset.dx,
-                        y: body?.y ?? target.geometry.y + offset.dy, ...(template.entity?.body === "dynamic" ? { body: { vx: 0, vy: 0 } } : {}) });
-                }
+                if (!bodyId || world.despawned.has(bodyId)) break;
+                const target = doc.nodes.get(bodyId), offset = worldOffsetOf(doc, bodyId, world);
+                if (!target || !offset) break;
+                const body = world.bodies.get(bodyId);
+                const templateId = spawnTemplateForOwner(doc, self, action.templateId);
+                const batch = planSpawn2D(doc, templateId, spawnIndex,
+                    body?.x ?? target.geometry.x + offset.dx, body?.y ?? target.geometry.y + offset.dy);
+                spawnIndex += batch.length;
+                commands.push(...batch);
                 break;
             }
         }
@@ -90,16 +92,17 @@ function commandsForActors(doc: ReadonlyDocument, active: ReadonlyDocument, worl
 
 function position2D(doc: ReadonlyDocument, world: WorldState, id: string) {
     if (world.despawned.has(id)) return undefined;
-    const node = doc.nodes.get(id), offset = worldOffsetOf(doc, id), body = world.bodies.get(id);
+    const node = doc.nodes.get(id), offset = worldOffsetOf(doc, id, world), body = world.bodies.get(id);
     return node && offset ? { x: (body?.x ?? node.geometry.x + offset.dx) + node.geometry.width / 2,
         y: (body?.y ?? node.geometry.y + offset.dy) + node.geometry.height / 2, z: 0 } : undefined;
 }
 export function interactGameplay2D(doc: ReadonlyDocument, world: WorldState, controlled: string | null) {
     if (world.behaviorState?.debug.paused || !controlled || world.outcome !== "running" || world.transitionTo) return { world, sounds: [] as SoundRequest[] };
-    const live = hideDespawned(applyCells(applySpawns(doc, world), world), world);
+    const templates = projectSpawns(doc, world.spawns, "2d");
+    const live = hideDespawned(applyCells(templates, world), world);
     const target = interactionTarget(live, controlled, id => position2D(live, world, id), 96);
     if (!target) return { world, sounds: [] as SoundRequest[] };
-    const result = authoredCommands(live, world, controlled, false, target);
+    const result = commandsForActors(templates, dropHidden(live), world, controlled, false, target);
     const graph = advanceBehaviors2D(doc, applyCommands(world, result.commands), controlled, [{owner:target,other:controlled,event:"interact"}]);
     return { world:graph.world, sounds:[...result.sounds,...graph.sounds] };
 }
@@ -124,11 +127,17 @@ export function stepGameplay(doc: ReadonlyDocument, previous: WorldState, contex
     const live = applyCells(applySpawns(doc, previous), previous);
     // Platforms, regions and tile colliders are derived from the document, so
     // removing a dynamic body alone cannot remove their physical effects.
-    const active = dropHidden(hideDespawned(live, previous));
+    // Descendant platforms and regions inherit a moving parent's live position.
+    const projected = previous.spawns.some(s => s.parentId) ? applyWorld(live, previous) : live;
+    const active = dropHidden(hideDespawned(projected, previous));
     let world = stepWorld(active, previous, { input: context.input, controlled: context.controlled });
-    const authored = commandsForActors(live, active, world, context.controlled, previous.time === 0);
+    // Despawning part of an instance changes visibility, never the template used
+    // by a later spawn. Save replay reconstructs that same complete hierarchy.
+    const templates = previous.despawned.size ? projectSpawns(doc, previous.spawns, "2d") : live;
+    const authored = commandsForActors(templates, active, world, context.controlled, previous.time === 0);
     const policy = context.controlled ? live.nodes.get(context.controlled)?.entity?.rulePolicy : undefined;
-    const commands = [...authored.commands, ...(policy === "authored" ? [] : marioRules(live, world, context))];
+    const spawnIndex = world.spawns.length + authored.commands.filter(c => c.kind === "spawn").length;
+    const commands = [...authored.commands, ...(policy === "authored" ? [] : marioRules(live, world, context, spawnIndex))];
     world = animateWorld2D(active, applyCommands(world, commands));
     if (!needsBehaviorTick(doc, world)) return { world, commands, sounds: authored.sounds };
     const events: BehaviorEvent[] = world.events.flatMap(e=>e.kind==="bump"?[]:[{owner:e.nodeId,other:e.bodyId,event:e.kind}]);
@@ -140,11 +149,12 @@ export function stepGameplay(doc: ReadonlyDocument, previous: WorldState, contex
 /** Resume graph fibers without advancing physics; step mode executes one instruction. */
 export function advanceBehaviors2D(doc:ReadonlyDocument,world:WorldState,controlled:string|null,events:readonly BehaviorEvent[]=[],mode?:"step",lifecycle=false) {
     if(world.outcome!=="running"||world.transitionTo) return {world,commands:[] as RuntimeCommand[],sounds:[] as SoundRequest[]};
-    const live = hideDespawned(applyCells(applySpawns(doc, world), world), world);
-    const all=applySpawns(doc,{...world,despawned:new Set()});
+    const templates = projectSpawns(doc, world.spawns, "2d");
+    const live = hideDespawned(applyCells(templates, world), world);
+    const all = world.despawned.size ? dropHidden(templates) : templates;
     const retired=new Map([...world.despawned].flatMap(id=>{const node=all.nodes.get(id),graph=resolveBehavior(all,node?.entity);return node&&!node.hidden&&graph?[[id,graph] as const]:[];}));
     const result=tickBehaviors({doc:live,state:world.behaviorState,time:world.time,events,controlled,
         position:id=>position2D(live,world,id),tallies:world.tallies,profile:"2d",mode,...(lifecycle?{lifecycle:{spawned:world.spawns.map(s=>s.id),retired}}:{})});
-    const authored=authoredCommands(live,world,controlled,false,undefined,result.requests);
+    const authored=authoredCommands(templates,world,controlled,false,undefined,result.requests);
     return {world:applyCommands({...world,behaviorState:result.state},authored.commands),...authored};
 }
