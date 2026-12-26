@@ -119,9 +119,17 @@ The GPU smoke switches between two cells of an owned atlas and checks actual red
   output under `release/`. On Windows or Linux it opens both reference games, exports
   branded players through the preload and launches each standalone executable.
   The 2D player saves and restores progress. The 3D player streams a mesh buffer.
+  The smoke compares both build IDs with their exported HTML and produces a host
+  installer. It leaves the installer unexecuted.
+- `GameInstaller.test.ts` checks Linux install and uninstall in private data
+  directories, damaged downloads, quoted paths, preservation of unrelated files
+  and version coexistence. `SaveCompatibility.test.ts` checks previous builds and
+  actual restores, including migrated levels, campaign state and streamed assets.
+  `ExportPresetCli.test.ts` gates a streamed export on multiple previous files.
 - `DesktopExport` tests check Windows resources, runtime file selection, exclusive
   creation and failed-build cleanup. `CookMesh` covers triangle boundaries, attributes,
-  GLB and sidecars. `CookBc3` and the WebGL texture tests check block contents, mip
+  GLB, sidecars and camera travel through all three detail levels with picking.
+  `CookBc3` and the WebGL texture tests check BC1, BC3 and ETC1 block contents, mip
   dimensions, package limits, upload calls and fallback on unsupported devices.
 - `ConflictPanel.test.tsx` and the nested prefab and scene suites exercise multi-page
   review, protected removals, successive decisions, stale reads and undo. The export

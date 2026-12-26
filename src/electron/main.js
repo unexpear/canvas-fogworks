@@ -20,6 +20,8 @@ const {
 } = require("../app/RecoveryRestore");
 const { gameHtml } = require("../core/export/GameExport");
 const { validateGameBranding } = require("./GameBranding");
+const { checkSaveFile, gameBuildId } = require("./SaveCompatibility");
+const { publishGameInstaller } = require("./GameInstaller");
 const { publishDesktopGame } = require("./DesktopExport");
 const { parseGameExportOptions } = require("../core/export/ExportPresets");
 const { projectSource, projectSourceStamps, selectedProjectScene, readProjectScene, modelSidecar } = require("./projectSources");
@@ -1002,48 +1004,69 @@ function gameBuild(options) {
         branding: validateGameBranding(parsed.branding),
         sources: { cache, cook: parsed.cook, onCook: report => { summary = report; } },
         // Older renderer callers expect just a filename.
-        result: file => options == null ? file : {
-            path: file, cache: cache?.summary() ?? "Build cache disabled", ...(summary && { cook: summary })
+        result: (file, gameId) => options == null ? file : {
+            path: file, gameId, cache: cache?.summary() ?? "Build cache disabled", ...(summary && { cook: summary })
         }
     };
 }
 
-async function exportPlayer(event, folder, content, sourceProjectPath, options, { mode, fonts, desktop = false, stream = false }) {
+async function exportPlayer(event, folder, content, sourceProjectPath, options,
+    { mode, fonts, desktop = false, stream = false, installer = false, review = false }) {
     if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error("Unapproved game export sender.");
-    if (!approvedExportFolders.has(folder)) throw new Error("Choose an export folder first.");
+    if (!review && !approvedExportFolders.has(folder)) throw new Error("Choose an export folder first.");
     if (sourceProjectPath && !approvedSavePaths.has(sourceProjectPath)) throw new Error("Unapproved game project path.");
     if (mode !== "3d" && mode !== "2d") throw new Error("Choose a 2D or 3D game.");
     if (typeof stream !== "boolean" || (stream && mode !== "3d")) throw new Error("Only 3D desktop assets can stream.");
+    if (typeof installer !== "boolean") throw new Error("Invalid desktop installer option.");
     const { sources, branding, result } = gameBuild(options);
     if (desktop) {
         const host = process.platform === "win32" ? "windows" : process.platform;
         if (host !== "windows" && host !== "linux") throw new Error("Desktop export requires Windows or Linux.");
         if (sources.cook && sources.cook.target !== host) throw new Error("Choose the " + host + " target or Original assets.");
     }
-    let html, chunks;
+    let previous;
+    if (review) {
+        const selection = await dialog.showOpenDialog(mainWindow, {
+            title: "Check save compatibility", properties: ["openFile"],
+            filters: [{ name: "Player save or previous game", extensions: ["json", "html"] }]
+        });
+        if (selection.canceled || !selection.filePaths.length) return null;
+        previous = selection.filePaths[0];
+    }
+    let html, chunks, gameId;
     if (mode === "2d") {
         const game = await collectGameLevels(sourceProjectPath, content, sources.cache, sources.cook, sources.onCook);
+        if (review) return checkSaveFile({ mode, game }, previous);
+        if (options != null) gameId = gameBuildId({ mode, game });
         const bundle = await fs.promises.readFile(path.join(__dirname, "..", "app", "player.js"));
         html = gameHtml(game, bundle.toString("base64"), branding);
     } else {
         if (!sourceProjectPath) throw new Error("Save the project before exporting a 3D game.");
         let serialized = await collectGamePackage(sourceProjectPath, content, { ...sources, fontPayloads: fontPayloadsFromJson(fonts) });
         if (stream) ({ serialized, chunks } = externalizePackageStreams(serialized));
+        if (review) return checkSaveFile({ mode, serialized, chunks }, previous);
         const bundle = await fs.promises.readFile(path.join(__dirname, "..", "app", "player3d.js"));
         const provenance = await buildGameProvenance(serialized, { appVersion: pkg.version, sourceRevision: null }, sources.cache);
+        gameId = provenance.manifestSha256;
         html = game3DHtml(serialized, bundle, provenance, branding);
     }
-    if (desktop) return result(await publishDesktopGame(folder, { html, mode, branding, chunks }));
+    if (desktop) {
+        const game = { html, mode, branding, chunks };
+        const tools = path.join(app.isPackaged ? process.resourcesPath : path.dirname(__dirname), "game-installer");
+        return result(installer ? await publishGameInstaller(folder, game, tools) : await publishDesktopGame(folder, game), gameId);
+    }
     const destination = resolveInsideFolder(folder, mode === "3d" ? "game-3d.html" : "game.html");
-    return result(await publishGameHtml(destination, html));
+    return result(await publishGameHtml(destination, html), gameId);
 }
 
 ipcMain.handle("export-game", (event, folder, content, project, options) =>
     exportPlayer(event, folder, content, project, options, { mode: "2d" }));
 ipcMain.handle("export-game-3d", (event, folder, content, project, fonts, options) =>
     exportPlayer(event, folder, content, project, options, { mode: "3d", fonts }));
-ipcMain.handle("export-desktop-game", (event, folder, content, project, options, mode, fonts, stream) =>
-    exportPlayer(event, folder, content, project, options, { mode, fonts, desktop: true, stream }));
+ipcMain.handle("export-desktop-game", (event, folder, content, project, options, mode, fonts, stream, installer) =>
+    exportPlayer(event, folder, content, project, options, { mode, fonts, desktop: true, stream, installer }));
+ipcMain.handle("check-game-save", (event, content, project, options, mode, fonts, stream) =>
+    exportPlayer(event, null, content, project, options, { mode, fonts, stream, review: true }));
 
 ipcMain.on("confirm-discard", event => {
     event.returnValue = !!mainWindow && dialog.showMessageBoxSync(mainWindow, {

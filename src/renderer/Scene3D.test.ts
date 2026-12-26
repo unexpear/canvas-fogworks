@@ -32,6 +32,37 @@ function node(id: string, z: number, camera = false): Node {
 }
 
 describe("3D viewport frame", () => {
+    test("cooked LODs follow projected size per instance, including scale, resolution and orthographic zoom", () => {
+        const doc = createEmptyDocument(), mesh = node("mesh", 0), camera = node("camera", 5, true);
+        doc.nodes.set(mesh.id, mesh); doc.nodes.set(camera.id, camera);
+        doc.rootNodeUuids = [mesh.id, camera.id];
+        const base: MeshPrimitive = {
+            positions: new Float32Array([-1,-1,0, 1,-1,0, 1,1,0, -1,1,0, 0,0,0]),
+            normals: null, uvs: null, material: null,
+            indices: new Uint32Array([0,1,4, 1,2,4, 2,3,4, 3,0,4]),
+            lods: [new Uint32Array([0,1,2, 0,2,3]), new Uint32Array([0,1,2])]
+        };
+        const instances = [0, -7, -25].map(z => {
+            const matrix = [...MESH_IDENTITY]; matrix[14] = z;
+            return { matrix, name: "patch", primitive: base };
+        });
+        const meshes: MeshLibrary3D = new Map([["mesh", { instances }]]);
+        const lengths = (height = 500) => buildFrame3D(doc, meshes, 500, height)
+            .draws.map(draw => draw.primitive.indices.length);
+        expect(lengths()).toEqual([12, 6, 3]);
+        expect(lengths(1000)).toEqual([12, 12, 6]);
+        mesh.spatial3d!.transform.scale.x = 2;
+        expect(lengths()).toEqual([12, 12, 6]);
+        mesh.spatial3d!.transform.scale.x = 1;
+        camera.spatial3d!.camera = { kind: "orthographic", near: 0.1, far: 100, verticalSize: 14 };
+        expect(lengths()).toEqual([6, 6, 6]);
+        camera.spatial3d!.camera.verticalSize = 30;
+        expect(lengths()).toEqual([3, 3, 3]);
+        camera.spatial3d!.transform.position.z = 1;
+        expect(lengths()).toEqual([12, 3, 3]);
+        expect(base.indices).toHaveLength(12);
+    });
+
     test("hidden templates and hidden subtrees never draw or cast shadows", () => {
         const doc = createEmptyDocument(), parent = node("parent",0), child = node("mesh",0), visible = node("visible",0);
         parent.hidden=true;parent.children=["mesh"];child.parent="parent";

@@ -87,3 +87,23 @@ test("a portable preset produces optimized, streamed game data without leaking a
     expect(Buffer.from(model.data, "base64").length).toBeLessThan(readFileSync(resolve(__dirname, "../../reference-projects/triangle.gltf")).length);
     expect(readdirSync(join(output, "app", "streams"))).toContain("file1.bin");
 }, 60000);
+
+test("installer flags override saved choices and save gates are repeatable", () => {
+    const parse = (...args: string[]) => parsePackageArgs([project, output, ...args]);
+    writeFileSync(file, JSON.stringify({ ...BUILTIN_PRESETS.linux, installer: true }));
+    expect(parse("--installer")).toMatchObject({ desktop: true, installer: true });
+    expect(parse("--preset", file)).toMatchObject({ desktop: true, installer: true });
+    expect(parse("--unpacked", "--preset", file)).toEqual(parse("--preset", "linux", "--desktop"));
+    expect(parse("--check-save", "a.json", "--check-save", "b.html").checkSaves).toEqual(["a.json", "b.html"]);
+    expect(() => parse("--check-save", "--desktop")).toThrow(/Missing save/);
+});
+
+test("save gates use final streamed bytes and refuse incompatible builds before writing game files", async () => {
+    const prior = join(dir, "previous");
+    await packageGame(project, prior, { stream: true });
+    const checkSaves = [join(prior, "app", "game.html"), join(prior, "game.cfgame.json"), join(prior, "game.provenance.json")];
+    await expect(packageGame(project, output, { checkSaves })).rejects.toThrow(/compatibility/);
+    expect(readdirSync(dir)).toEqual(["previous"]);
+    await packageGame(project, output, { checkSaves, stream: true });
+    expect(readFileSync(join(output, "game.cfgame.json"))).toEqual(readFileSync(checkSaves[1]));
+}, 60000);

@@ -17,7 +17,7 @@ import { HdrEnvironmentImage } from "./HdrEnvironment";
 import { EnvironmentIbl3D, preparedEnvironment3D } from "./EnvironmentIbl3D";
 import {generateBlockout,BlockoutShape} from "../core/geometry/Blockout3D";
 import {solidTreeGeometry3D} from "../core/geometry/SolidTree3D";
-import { MAX_DRAW_LIGHTS_3D, MAX_SCENE_LIGHTS_3D, selectDrawLights3D } from "./LightSelection3D";
+import { drawBoundingSphere3D, MAX_DRAW_LIGHTS_3D, MAX_SCENE_LIGHTS_3D, selectDrawLights3D } from "./LightSelection3D";
 import { buildLightClusters3D, clusterLightsAt3D } from "./LightClusters3D";
 import type { Fog3D } from "../core/document/Effects3D";
 import { LIGHT_STRING_BULBS_MAX, SCENE_PARTICLES_MAX } from "../core/document/Effects3D";
@@ -266,6 +266,22 @@ export function projectionMatrix3D(camera: Camera3D, aspect: number): Mat4 {
 const DEFAULT_CAMERA: Camera3D = { kind: "perspective", near: 0.1, far: 1000, verticalFovDegrees: 60 };
 const DEFAULT_CAMERA_WORLD = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 5, 1];
 
+/** Select once per instance so color, picking and shadows use identical triangles.
+ * Project the cached local sphere in camera space to account for parent scale,
+ * import transforms, zoom and resolution. Keep close or clipped meshes intact. */
+function selectMeshLod(instance: MeshInstance, model: Mat4, view: Mat4, camera: Camera3D, verticalPixels: number) {
+    const base = instance.primitive;
+    if (!base.lods?.length || instance.skin || !(verticalPixels > 0)) return base;
+    const bounds = drawBoundingSphere3D(base.positions, multiplyMat4(view, model));
+    if (!bounds || !bounds.radius) return base;
+    const depth = -bounds.center[2];
+    if (depth - bounds.radius <= camera.near) return base;
+    const diameter = bounds.radius * verticalPixels / (camera.kind === "perspective" ? depth : 1);
+    if (diameter > 160) return base;
+    const indices = diameter <= 64 && base.lods[1] ? base.lods[1] : base.lods[0];
+    return { ...base, indices };
+}
+
 export function buildFrame3D(doc: ReadonlyDocument, meshes: MeshLibrary3D, width: number, height: number,
                              environments: EnvironmentLibrary3D = new Map(), animationSeconds = (doc.frame ?? 0) / (doc.timeline?.fps ?? 24)): Frame3D {
     doc = dropHidden(applyFrame(doc, doc.frame));
@@ -292,6 +308,8 @@ export function buildFrame3D(doc: ReadonlyDocument, meshes: MeshLibrary3D, width
         break;
     }
 
+    const view = invertMat4(cameraWorld) ?? [...MAT4_IDENTITY];
+    const projection = projectionMatrix3D(camera, Math.max(1, width) / Math.max(1, height));
     const assetRecords = new Map((doc.assets3d ?? []).map(asset => [asset.id, asset]));
     let environment: Frame3D["environment"] = null;
     for (const node of doc.nodes.values()) {
@@ -426,7 +444,8 @@ export function buildFrame3D(doc: ReadonlyDocument, meshes: MeshLibrary3D, width
             const slot = typeof instance.primitive.material === "number" ? instance.primitive.material : -1;
             const assigned = materialSource(renderable?.materialAssetIds?.[slot]);
             const material = assigned?.mesh.materials?.[assigned.slot] ?? asset.materials?.[slot];
-            draws.push({ nodeId: id, model: multiplyMat4(nodeWorld, instance.matrix), primitive: instance.primitive,
+            const model = multiplyMat4(nodeWorld, instance.matrix);
+            draws.push({ nodeId: id, model, primitive: selectMeshLod(instance, model, view, camera, height * projection[5]),
                 color: material?.baseColor ?? assigned?.mesh.materialColors?.[assigned.slot] ??
                     asset.materialColors?.[slot] ?? VIEWPORT_3D_COLOR,
                 unlit: material?.unlit ?? assigned?.mesh.materialUnlit?.[assigned.slot] ??
@@ -465,9 +484,9 @@ export function buildFrame3D(doc: ReadonlyDocument, meshes: MeshLibrary3D, width
     return {
         fog,
         particles,
-        view: invertMat4(cameraWorld) ?? [...MAT4_IDENTITY],
+        view,
         diagnostics,
-        projection: projectionMatrix3D(camera, Math.max(1, width) / Math.max(1, height)),
+        projection,
         draws,
         lights,
         cameraNodeId,

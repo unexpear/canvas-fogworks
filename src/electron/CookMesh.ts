@@ -1,8 +1,9 @@
 /**
  * @module CookMesh
- * @description Bounded, border-locked glTF triangle reduction and lossless index packing for game exports.
+ * @description Bounded, border-locked glTF triangle reduction, LOD generation and index packing.
  */
-import { readAccessor, type GltfJson } from "../core/import/Gltf";
+import { GLTF_LOD_MAX_INDICES as MAX_INDICES, GLTF_LOD_MAX_VERTICES as MAX_VERTICES,
+    readAccessor, type GltfJson } from "../core/import/Gltf";
 import type { CookOptions } from "../core/export/ExportPresets";
 import type { CookStats } from "./CookTextures";
 
@@ -18,8 +19,7 @@ export async function prepareMeshCook() {
 }
 
 const MAX_ERROR = 0.01;
-const MAX_VERTICES = 131_072;
-const MAX_INDICES = 786_432;
+const LOD_TARGETS = [{ ratio: 50, error: 0.02 }, { ratio: 25, error: 0.04 }];
 
 /** Reducing a shared index accessor could modify another primitive, animation
  * or skin. Sharing the vertex data itself is fine, since it never changes. */
@@ -37,16 +37,22 @@ function indexOwners(json: GltfJson) {
         for (const target of prim.targets ?? []) for (const attr of Object.values(target)) reserved.add(attr);
         const index = prim.indices;
         if (index === undefined) continue;
-        const fixed = (prim.mode ?? 4) !== 4 || prim.targets || mesh.weights || skinned.has(id);
+        const lods = prim.extras?.canvasFogworksLods;
+        if (Array.isArray(lods)) {
+            if (lods.length > LOD_TARGETS.length) return new Map<number, Primitive | null>();
+            for (const accessor of lods) reserved.add(accessor);
+        }
+        const fixed = (prim.mode ?? 4) !== 4 || prim.targets || mesh.weights || skinned.has(id) || lods !== undefined;
         selected.set(index, fixed || selected.has(index) ? null : prim);
     }
     // JSON keys can otherwise turn a malformed string "0" into an alias
     // of index 0 even though the two values use different Map entries.
+    const valid = (index: number) => Number.isSafeInteger(index) && index >= 0 && index < (json.accessors?.length ?? 0);
     for (const index of reserved) {
-        if (!Number.isSafeInteger(index)) return new Map<number, Primitive | null>();
+        if (!valid(index)) return new Map<number, Primitive | null>();
         selected.delete(index);
     }
-    for (const index of selected.keys()) if (!Number.isSafeInteger(index)) return new Map<number, Primitive | null>();
+    for (const index of selected.keys()) if (!valid(index)) return new Map<number, Primitive | null>();
     return selected;
 }
 
@@ -70,7 +76,7 @@ function vector(json: GltfJson, bin: Buffer, id: number, count: number, size: nu
     return Float32Array.from(data);
 }
 
-function reduce(json: GltfJson, prim: Primitive, bin: Buffer, indices: Uint32Array, count: number, ratio: number) {
+function reducer(json: GltfJson, prim: Primitive, bin: Buffer, count: number) {
     const attributes = prim.attributes;
     const positions = vector(json, bin, attributes.POSITION, count, 3, false);
     if (!positions) return;
@@ -91,23 +97,60 @@ function reduce(json: GltfJson, prim: Primitive, bin: Buffer, indices: Uint32Arr
         channels.push({ data, size });
         for (let c = 0; c < size; c++) weights.push(name === "NORMAL" || name === "TANGENT" ? 0.5 : 1);
     }
-    const target = Math.ceil((indices.length / 3) * ratio / 100) * 3;
     const tool = simplifier();
-    // Lock boundaries between materials, and never prune whole components to hit a target.
-    if (!weights.length) return tool.simplify(indices, positions, 3, target, MAX_ERROR, ["LockBorder"]);
     const packed = new Float32Array(count * weights.length);
     let at = 0;
     for (let v = 0; v < count; v++) for (const { data, size } of channels) {
         for (let c = 0; c < size; c++) packed[at++] = data[v * size + c];
     }
-    return tool.simplifyWithAttributes(indices, positions, 3, packed, weights.length, weights, null, target, MAX_ERROR, ["LockBorder"]);
+    // Reuse the attribute metric across levels. Each reduction locks material boundaries.
+    return (indices: Uint32Array, ratio: number, error = MAX_ERROR) => {
+        const target = Math.ceil((indices.length / 3) * ratio / 100) * 3;
+        const [result, actual] = weights.length
+            ? tool.simplifyWithAttributes(indices, positions, 3, packed, weights.length, weights, null, target, error, ["LockBorder"])
+            : tool.simplify(indices, positions, 3, target, error, ["LockBorder"]);
+        if (actual <= error && result.length && result.length < indices.length) return result;
+    };
+}
+
+function bestWidth(max: number, options: CookOptions) {
+    // Reserve the all-ones restart index at each width.
+    return max < 255 && options.target !== "windows" ? 1 : max < 65535 ? 2 : 4;
+}
+
+/** Additional levels share every vertex attribute. Ordinary glTF clients
+ * ignore the extras and draw the base primitive exactly once. */
+function appendLods(json: GltfJson, prim: Primitive, base: Uint32Array, reduce: NonNullable<ReturnType<typeof reducer>>,
+                    options: CookOptions, appended: Buffer[], stats: CookStats) {
+    if (prim.extras !== undefined && (!prim.extras || typeof prim.extras !== "object" || Array.isArray(prim.extras))) return;
+    const lods: number[] = [];
+    let previous = base.length;
+    for (const { ratio, error } of LOD_TARGETS) {
+        if (previous <= 3 || json.bufferViews!.length >= 65536) break;
+        const level = reduce(base, ratio, error);
+        if (!level || level.length >= previous) break;
+        previous = level.length;
+        const width = bestWidth(level.reduce((a, b) => Math.max(a, b), 0), options);
+        const packed = Buffer.alloc(level.length * width);
+        for (let i = 0; i < level.length; i++) packed.writeUIntLE(level[i], i * width, width);
+        appended.push(packed);
+        lods.push(json.accessors!.length);
+        json.accessors!.push({ type: "SCALAR", count: level.length, bufferView: json.bufferViews!.length,
+            componentType: width === 1 ? 5121 : width === 2 ? 5123 : 5125 });
+        json.bufferViews!.push({ buffer: 0, byteLength: packed.length });
+    }
+    if (lods.length) {
+        prim.extras = { ...prim.extras, canvasFogworksLods: lods };
+        stats.lodLevels = (stats.lodLevels ?? 0) + lods.length;
+    }
 }
 
 /** The caller has ruled out overlapping views, sparse indices and unsupported
  * extensions. Never reinterpret a view shared with another accessor or image. */
 export function packIndices(json: GltfJson, options: CookOptions, bin: Buffer, changes: Map<number, Buffer>, stats: CookStats) {
     const ratio = options.meshRatio ?? 100;
-    if (ratio === 100 && !options.optimize) return;
+    const appended: Buffer[] = [];
+    if (ratio === 100 && !options.optimize && !options.autoLod) return appended;
     const users = new Map<number, number>();
     for (const { bufferView } of [...(json.accessors ?? []), ...(json.images ?? [])]) {
         if (bufferView !== undefined) users.set(bufferView, (users.get(bufferView) ?? 0) + 1);
@@ -125,7 +168,8 @@ export function packIndices(json: GltfJson, options: CookOptions, bin: Buffer, c
         const start = view.byteOffset ?? 0;
         let reduced: Uint32Array | undefined;
         const count = json.accessors?.[prim?.attributes?.POSITION ?? -1]?.count;
-        if (ratio < 100 && prim && count && Number.isSafeInteger(count) && count >= 4 && count <= Math.min(MAX_VERTICES, verticesLeft)
+        if ((ratio < 100 || options.autoLod) && prim && count && Number.isSafeInteger(count)
+            && count >= 4 && count <= Math.min(MAX_VERTICES, verticesLeft) && start % stride === 0
             && a.count % 3 === 0 && a.count >= 6 && a.count <= Math.min(MAX_INDICES, indicesLeft)) {
             verticesLeft -= count;
             indicesLeft -= a.count;
@@ -133,12 +177,13 @@ export function packIndices(json: GltfJson, options: CookOptions, bin: Buffer, c
             for (let i = 0; i < a.count; i++) indices[i] = bin.readUIntLE(start + i * stride, stride);
             const limit = Math.min(count, 2 ** (8 * stride) - 1);
             if (indices.some(index => index >= limit)) continue;
-            const result = reduce(json, prim, bin, indices, count, ratio);
-            if (result && result[1] <= MAX_ERROR && result[0].length && result[0].length < a.count) {
-                reduced = result[0];
+            const reduce = reducer(json, prim, bin, count);
+            if (reduce && ratio < 100) reduced = reduce(indices, ratio);
+            if (reduced) {
                 stats.trianglesRemoved = (stats.trianglesRemoved ?? 0) + (a.count - reduced.length) / 3;
                 a.count = reduced.length;
             }
+            if (reduce && options.autoLod) appendLods(json, prim, reduced ?? indices, reduce, options, appended, stats);
         }
         if (!reduced && (!options.optimize || stride === 1)) continue;
         const read = (i: number) => reduced ? reduced[i] : bin.readUIntLE(start + i * stride, stride);
@@ -150,9 +195,7 @@ export function packIndices(json: GltfJson, options: CookOptions, bin: Buffer, c
         }
         if (reduced && "min" in a) a.min = [min];
         if (reduced && "max" in a) a.max = [max];
-        // Reserve the all-ones restart index at each width.
-        const best = max < 255 && options.target !== "windows" ? 1 : max < 65535 ? 2 : 4;
-        const width = options.optimize ? Math.min(best, stride) : stride;
+        const width = options.optimize ? Math.min(bestWidth(max, options), stride) : stride;
         if (!reduced && stride === width) continue;
         const packed = Buffer.alloc(width * a.count);
         for (let i = 0; i < a.count; i++) packed.writeUIntLE(read(i), i * width, width);
@@ -162,4 +205,5 @@ export function packIndices(json: GltfJson, options: CookOptions, bin: Buffer, c
         }
         changes.set(slot, packed);
     }
+    return appended;
 }

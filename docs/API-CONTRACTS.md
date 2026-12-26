@@ -34,6 +34,10 @@ writes or removes `Node.animation`.
 `AnimationPlayers`. `applyAnimations(doc, players)` derives scoped node playheads without
 mutation. `animateWorld2D(doc, world)` must run after gameplay commands on each fixed step;
 `World3D` steps its adapter internally. Runtime worlds optionally carry `animations`.
+`MeshPrimitive.lods?: readonly Uint32Array[]` holds up to two additional index
+sets over the same positions and attributes. `buildFrame3D` supplies the chosen
+indices to every pass for each instance.
+
 `Draw3D.baseColorSourceRect` is a transient pixel crop; GPU texture dimensions normalize it
 after decoding. See [ANIMATION.md](ANIMATION.md) for behavior and limits.
 > Signatures here are the contract; changing one is a versioned, documented change.
@@ -2741,7 +2745,8 @@ type CookOptions = {
   target: "web" | "windows" | "linux";
   maxTextureSize: 0 | 512 | 1024 | 2048 | 4096;
   optimize: boolean;
-  textureCompression?: "none" | "bc3";
+  textureCompression?: "none" | "bc1" | "bc3" | "etc1";
+  autoLod?: boolean;
   meshRatio?: 100 | 75 | 50 | 25;
 };
 type GameExportOptions = {
@@ -2749,11 +2754,18 @@ type GameExportOptions = {
   cook?: CookOptions;
   branding?: { title: string; version: string; icon?: string };
 };
-type GameExportResult = string | { path: string; cache: string; cook?: string };
+type GameExportResult = string | { path: string; cache: string; cook?: string; gameId?: string };
+type SaveCheckResult = {
+  compatible: boolean; kind: "save" | "build"; gameId: string; fromGameId: string;
+  version?: number; messages: string[];
+};
 interface ElectronAPI {
   desktopTarget: "linux" | "windows" | null;
   exportDesktopGame(folder: string, content: string, project: string | null, options: GameExportOptions,
-                    mode: "2d" | "3d", fonts?: { data: string }[], stream?: boolean): Promise<GameExportResult>;
+                    mode: "2d" | "3d", fonts?: { data: string }[], stream?: boolean,
+                    installer?: boolean): Promise<GameExportResult>;
+  checkGameSave(content: string, project: string | null, options: GameExportOptions, mode: "2d" | "3d",
+                fonts?: { data: string }[], stream?: boolean): Promise<SaveCheckResult | null>;
   exportGame(folder: string, content: string, project: string | null,
              options?: GameExportOptions): Promise<GameExportResult>;
   exportGame3D(folder: string, content: string, project: string | null,
@@ -2778,7 +2790,11 @@ interface ElectronAPI {
 undefined (browser build). Main process (`electron/main.js`) owns the window, menu,
 Open/Save dialogs, and the `"save-file"` IPC handler. Game exports require a selected output folder. HTML publishing creates a fresh file.
 Desktop builds claim a new directory and copy an allowlist of runtime files. The
-launcher is written last. Project saves and the design export writers use
+launcher is written last. Installer exports stage this directory privately and
+publish a single setup file. The optional `installer` preset field is separate
+from `GameExportOptions`. `checkGameSave` opens a native input picker and returns
+`null` on cancellation. It needs no export folder and never returns save contents.
+Project saves and the design export writers use
 `electron/atomicWrite`: a sibling exclusive-create temporary file is written, synced and closed
 before a rename replaces the destination, then the parent directory is synced when the platform
 allows it. A failed write before that rename leaves the previous file intact. The directory
@@ -2788,6 +2804,8 @@ file left by an unclean shutdown.
 ## Build (`scripts/build.js`)
 
 Seven esbuild entries produce the editor and offline players in `dist/`.
+On Windows the build also stages NSIS under `dist/game-installer`. The Windows
+packaging hook ships the compiler under `resources/game-installer` outside the ASAR.
 
 | Entry | Output | Format/platform |
 |-------|--------|-----------------|

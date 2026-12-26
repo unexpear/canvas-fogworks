@@ -1,7 +1,9 @@
 /**
  * @module CookBc3
- * @description Encode RGBA texels into 4×4 BC3 blocks for direct compressedTexImage2D upload.
+ * @description Encode BC1 and BC3 colour endpoints and selectors and tile native texture mip levels.
  */
+import type { BlockFormat } from "../renderer/Bc3Texture";
+import { writeEtc1Block } from "./CookEtc1";
 
 // Quantize the two colour endpoints to RGB565 before fitting selectors.
 function rgb565(r: number, g: number, b: number) {
@@ -15,7 +17,7 @@ function unpack(color: number, palette: Uint8Array, at: number) {
     palette[at + 2] = (b << 3) | (b >> 2);
 }
 
-function encodeBlock(pixels: Uint8Array, palette: Uint8Array, output: Buffer, offset: number) {
+function encodeBlock(pixels: Uint8Array, palette: Uint8Array, output: Buffer, offset: number, bc3: boolean) {
     let low = 255, high = 0;
     let r = 0, g = 0, b = 0, weight = 0;
     for (let i = 0; i < 64; i += 4) {
@@ -24,15 +26,18 @@ function encodeBlock(pixels: Uint8Array, palette: Uint8Array, output: Buffer, of
         r += a * pixels[i]; g += a * pixels[i + 1]; b += a * pixels[i + 2]; weight += a;
     }
 
-    // Alpha uses two exact endpoints and six equally spaced interpolants.
-    output[offset] = high;
-    output[offset + 1] = low;
-    let alpha = 0;
-    if (high !== low) for (let i = 63; i >= 3; i -= 4) {
-        const step = Math.round(7 * (high - pixels[i]) / (high - low));
-        alpha = alpha * 8 + (step === 0 ? 0 : step === 7 ? 1 : step + 1);
+    if (bc3) {
+        // Alpha uses two exact endpoints and six equally spaced interpolants.
+        output[offset] = high;
+        output[offset + 1] = low;
+        let alpha = 0;
+        if (high !== low) for (let i = 63; i >= 3; i -= 4) {
+            const step = Math.round(7 * (high - pixels[i]) / (high - low));
+            alpha = alpha * 8 + (step === 0 ? 0 : step === 7 ? 1 : step + 1);
+        }
+        output.writeUIntLE(alpha, offset + 2, 6);
+        offset += 8;
     }
-    output.writeUIntLE(alpha, offset + 2, 6);
     if (!weight) return; // Fully transparent. The output buffer is zero-filled.
     r /= weight; g /= weight; b /= weight;
 
@@ -55,6 +60,12 @@ function encodeBlock(pixels: Uint8Array, palette: Uint8Array, output: Buffer, of
     let color1 = rgb565(pixels[last], pixels[last + 1], pixels[last + 2]);
     let best = Infinity;
     for (let pass = 0; pass < 2; pass++) {
+        // BC1 only uses the four-colour palette with strictly descending endpoints.
+        if (!bc3 && color0 <= color1) {
+            if (color0 < color1) [color0, color1] = [color1, color0];
+            else if (color0 === 0xffff) color1--;
+            else color0++;
+        }
         unpack(color0, palette, 0);
         unpack(color1, palette, 3);
         for (let c = 0; c < 3; c++) {
@@ -80,9 +91,9 @@ function encodeBlock(pixels: Uint8Array, palette: Uint8Array, output: Buffer, of
         }
         if (error >= best) break;
         best = error;
-        output.writeUInt16LE(color0, offset + 8);
-        output.writeUInt16LE(color1, offset + 10);
-        output.writeUInt32LE(selectors >>> 0, offset + 12);
+        output.writeUInt16LE(color0, offset);
+        output.writeUInt16LE(color1, offset + 2);
+        output.writeUInt32LE(selectors >>> 0, offset + 4);
 
         // One weighted least-squares refinement with the chosen selectors.
         const det = uu * vv - uv * uv;
@@ -93,7 +104,7 @@ function encodeBlock(pixels: Uint8Array, palette: Uint8Array, output: Buffer, of
 }
 
 /** The final mip levels can be smaller than one block. Replicate edge texels. */
-export function writeBc3Mip(data: Uint8Array, width: number, height: number, output: Buffer, offset: number) {
+export function writeBlockMip(data: Uint8Array, width: number, height: number, output: Buffer, offset: number, format: BlockFormat) {
     const pixels = new Uint8Array(64), palette = new Uint8Array(12);
     for (let y = 0; y < height; y += 4) for (let x = 0; x < width; x += 4) {
         let dest = 0;
@@ -101,7 +112,8 @@ export function writeBc3Mip(data: Uint8Array, width: number, height: number, out
             const at = 4 * (Math.min(height - 1, y + j) * width + Math.min(width - 1, x + i));
             for (let c = 0; c < 4; c++) pixels[dest++] = data[at + c];
         }
-        encodeBlock(pixels, palette, output, offset);
-        offset += 16;
+        if (format === "etc1") writeEtc1Block(pixels, palette, output, offset);
+        else encodeBlock(pixels, palette, output, offset, format === "bc3");
+        offset += format === "bc3" ? 16 : 8;
     }
 }

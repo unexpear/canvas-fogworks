@@ -3359,6 +3359,7 @@ export function App() {
                         <div style={PANEL_HEADING}>Folders</div>
                         <FoldersDrawer
                             key={projectGeneration}
+                            revision={dispatcher.getHistoryCheckpoint()}
                             isProjectCurrent={() => projectGeneration === projectGenerationRef.current}
                             getProjectPath={() => currentFilePathRef.current}
                             onPlaceImage={placeAsset}

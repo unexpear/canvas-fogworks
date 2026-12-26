@@ -7,7 +7,7 @@ import type { PackageFile, PackageFileKind } from "../runtime/GamePackage";
 import { GAME_PACKAGE_LIMITS } from "../runtime/GamePackage";
 import type { GameBuildCache } from "./GameBuildCache";
 import { prepareMeshCook } from "./CookMesh";
-import { cookModel } from "./CookModel";
+import { cookFallbacks, cookModel } from "./CookModel";
 import { cookEnvironment, cookPng, type CookStats } from "./CookTextures";
 
 const MAX_PIXELS = 128 * 1024 * 1024;
@@ -21,7 +21,7 @@ export class GameAssetCook {
     private readonly buffers = new Map<PackageFile, PackageFile | null>();
     private readonly owners = new Map<PackageFile, PackageFile | null>();
     private readonly linear = new Set<PackageFile>();
-    private readonly stats = { before: 0, after: 0, changed: 0, resized: 0, skipped: 0, indices: 0, pixels: 0, compressed: 0, compressionSkipped: 0, trianglesRemoved: 0 };
+    private readonly stats = { before: 0, after: 0, changed: 0, resized: 0, skipped: 0, indices: 0, pixels: 0, compressed: 0, compressionSkipped: 0, trianglesRemoved: 0, lodLevels: 0, lodSkipped: 0 };
     constructor(options: CookOptions, private readonly cache?: GameBuildCache) {
         this.options = parseCookOptions(options);
     }
@@ -80,7 +80,7 @@ export class GameAssetCook {
         for (const file of list) {
             const binary = this.buffers.get(file);
             const exclusive = binary && this.owners.get(binary) === file ? binary : undefined;
-            // Mips can fit a single file and still crowd other files or fonts
+            // Mips and LODs can fit a single file and still crowd other files or fonts
             // out of the manifest. Retry just this model + sidecar or image.
             const before = { ...this.stats };
             const original = file.data;
@@ -93,15 +93,16 @@ export class GameAssetCook {
                 file.bytes = Buffer.byteLength(file.data, "base64");
             };
             await apply(this.options);
-            if (this.stats.compressed > before.compressed &&
-                (bytes() - initialSize > room || encoded() - initialText > jsonRoom)) {
-                const { compressed, pixels, skipped, compressionSkipped } = this.stats;
-                if (exclusive && sidecar) Object.assign(exclusive, sidecar);
-                Object.assign(this.stats, before);
-                await apply({ ...this.options, textureCompression: "none" });
-                this.stats.compressionSkipped = compressionSkipped + compressed - before.compressed;
-                this.stats.pixels = Math.max(pixels, this.stats.pixels);
-                this.stats.skipped = Math.max(skipped, this.stats.skipped);
+            const fits = () => bytes() - initialSize <= room && encoded() - initialText <= jsonRoom;
+            if (!fits()) {
+                const { variants, account } = cookFallbacks(this.options, before, { ...this.stats });
+                for (const variant of variants) {
+                    if (exclusive && sidecar) Object.assign(exclusive, sidecar);
+                    Object.assign(this.stats, before);
+                    await apply(variant);
+                    account(variant, this.stats);
+                    if (fits()) break;
+                }
             }
             room -= bytes() - initialSize;
             jsonRoom -= encoded() - initialText;
@@ -116,8 +117,8 @@ export class GameAssetCook {
                           linear: boolean, options: CookOptions): Promise<string> {
         if (kind === "font" || kind === "buffer") return source;
         const model = kind === "glb" || kind === "gltf";
-        const simplify = model && (options.meshRatio ?? 100) < 100;
-        if (!options.maxTextureSize && !options.optimize && !simplify && options.textureCompression !== "bc3") return source;
+        const simplify = model && (options.autoLod || (options.meshRatio ?? 100) < 100);
+        if (!options.maxTextureSize && !options.optimize && !simplify && (!options.textureCompression || options.textureCompression === "none")) return source;
         if (simplify) await prepareMeshCook();
         if (kind === "hdr" && !options.maxTextureSize) return source;
         const build = (): Product => {
@@ -156,15 +157,20 @@ export class GameAssetCook {
         this.stats.compressionSkipped += result.compressionSkipped ?? 0;
         this.stats.compressed += result.compressed ?? 0;
         this.stats.trianglesRemoved += result.trianglesRemoved ?? 0;
+        this.stats.lodLevels += result.lodLevels ?? 0;
+        this.stats.lodSkipped += result.lodSkipped ?? 0;
         this.stats.skipped += result.skipped;
         return output;
     }
 
     summary() {
         const { before, after, changed, resized, skipped, indices, compressed, trianglesRemoved } = this.stats;
+        const format = this.options.textureCompression;
         const name = { windows: "Windows", linux: "Linux", web: "Web" }[this.options.target];
         return [name + " cook", changed + " changed", resized + " resized",
-            ...(this.options.textureCompression === "bc3" ? [compressed + (compressed === 1 ? " BC3 texture" : " BC3 textures")] : []),
+            ...(format && format !== "none" ? [compressed + " " + format.toUpperCase() + (compressed === 1 ? " texture" : " textures")] : []),
+            ...(this.options.autoLod ? [this.stats.lodLevels + " mesh LODs"] : []),
+            ...(this.stats.lodSkipped ? [this.stats.lodSkipped + " LODs skipped for size"] : []),
             ...((this.options.meshRatio ?? 100) < 100 ? [trianglesRemoved + " triangles removed"] : []),
             ...(this.stats.compressionSkipped ? [this.stats.compressionSkipped + " kept as PNG"] : []),
             ...(indices ? [indices + " index buffers packed"] : []),

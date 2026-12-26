@@ -203,7 +203,8 @@ explicitly called the full gate. Every slice also obeys section 7's common defin
 ### ENG-01 — Standalone runtime and game distribution
 
 **State:** partial; 2D/3D HTML export, editor packaging, branded Windows and Linux 2D and 3D desktop
-builds from the editor, custom font embedding, profile diagnostics, unsigned provenance, a clean-profile
+builds and per-user installers from the editor, save checks against previous releases,
+custom font embedding, profile diagnostics, unsigned provenance, a clean-profile
 acceptance smoke, on-demand buffer/image/HDR chunks and `check:player-exe-evidence` exist. The
 checker does not record a clean-machine pass. `check:package-signature` rejects a missing
 certificate or publisher. A world-partition cell session can load streamed payloads around a
@@ -216,7 +217,7 @@ real publisher remain open. See [Standalone player](STANDALONE-PLAYER.md).
   Preserve the existing HTML export. Reuse the current host technology initially unless the
   extraction spike demonstrates a blocker; native player replacement is a separate decision.
 - **Expansion:** debug/release configurations, additional GPU texture formats, content chunks,
-  patch/rollback, launcher settings, error reports, custom fonts and compatibility checks.
+  patch/rollback, launcher settings, error reports and automated upgrade testing.
 - **Depends:** ENG-02 minimal manifest, ENG-03 host lifecycle, ENG-18 security and ENG-19 QA.
   These minimum contracts can land together; do not wait for their full programmes.
 - **Acceptance:** export an owned two-level scene with animated mesh, material textures,
@@ -235,10 +236,10 @@ manual reload, missing-source diagnostics and unused record cleanup. Desktop pol
 models, sidecars and HDR environments. Schema 94 adds per-source model and HDR
 settings. Game exports reuse level analysis, model dependency lists and package
 provenance. Shared export presets now select platform-specific PNG compression,
-3D texture and HDR resizing and glTF index packing. Optional BC3 mipmaps and
-automatic simplification of static indexed meshes are available in the
-[export presets](PRODUCTION-WORK.md#cook-assets-and-save-export-presets).
-Additional GPU formats, distance-based mesh detail and platform certification remain open.
+3D texture and HDR resizing and glTF index packing. The [export presets](PRODUCTION-WORK.md#cook-assets-and-save-export-presets)
+offer BC1, BC3 and ETC1 mipmaps and automatic simplification of static indexed
+meshes. The player selects up to two extra detail levels by projected size.
+Artist-authored thresholds, deforming mesh LODs and platform certification remain open.
 **Phases:** minimal F1; F4/F5. **Role:** tools/asset engineering.
 
 - **First slice:** explicit reachable-dependency manifest with asset ID, kind, source,

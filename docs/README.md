@@ -14,7 +14,9 @@ The [scene transfer guide](PRODUCTION-WORK.md#move-a-scene-between-projects) exp
 
 Use **Folders → Export** to [prepare assets](PRODUCTION-WORK.md#cook-assets-and-save-export-presets)
 or [build a branded game](PRODUCTION-WORK.md#brand-and-export-a-desktop-game) on Windows or Linux.
-The [rendering tests](TESTING.md#engine-regressions) include BC3 upload and fallback checks.
+Generate mesh LODs, select BC1, BC3 or ETC1, [check player saves](GAMEPLAY-FOUNDATIONS.md#checking-save-compatibility)
+and [create a game installer](STANDALONE-PLAYER.md#build-a-game-installer).
+The [rendering tests](TESTING.md#engine-regressions) cover detail selection and texture fallback.
 
 Current workflow scope, limits, commands and measured budgets: [Production workflows](PRODUCTION-WORK.md).
 [Build a no-code game behavior](BEHAVIOR-GRAPHS.md#build-your-first-graph) with

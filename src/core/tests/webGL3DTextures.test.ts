@@ -49,22 +49,33 @@ function viewport() {
 
 afterEach(() => jest.restoreAllMocks());
 
-function compressedViewport() {
+function compressedViewport(textureCompression: "bc1" | "bc3" | "etc1" = "bc3") {
     const view = viewport();
     const native = jest.fn(), generateMipmap = jest.fn();
     const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAYAAACzzX7wAAAAE0lEQVR4nGP4z8DwHxljgbRWAABhBD/BffB2WwAAAABJRU5ErkJggg==", "base64");
     const source = "data:image/png;base64," + cookPng(png, { maxTextureSize: 0, optimize: false, target: "web",
-        textureCompression: "bc3" }, { pixels: 0, resized: 0, indices: 0, skipped: 0 }).toString("base64");
+        textureCompression }, { pixels: 0, resized: 0, indices: 0, skipped: 0 }).toString("base64");
     Object.assign(view.calls, {
         compressedTexImage2D: native, generateMipmap,
         getParameter: () => 8192, NO_ERROR: 0, getError: () => 0,
-        getExtension: (name: string) => name === "WEBGL_compressed_texture_s3tc" ? { COMPRESSED_RGBA_S3TC_DXT5_EXT: 0x83f3 } : null
+        getExtension: (name: string) => {
+            if (name === "WEBGL_compressed_texture_s3tc") return { COMPRESSED_RGBA_S3TC_DXT5_EXT: 0x83f3, COMPRESSED_RGB_S3TC_DXT1_EXT: 0x83f0 };
+            if (name === "WEBGL_compressed_texture_etc1") return { COMPRESSED_RGB_ETC1_WEBGL: 0x8d64 };
+            return null;
+        }
     });
     return { ...view, native, generateMipmap, source };
 }
 
-test("the renderer uploads prefiltered BC3 levels once per sampler, without decoding PNGs or generating GPU mips", () => {
-    const { canvas, native, generateMipmap, source, tick, images } = compressedViewport();
+test.each([
+    { name: "bc3", code: 0x83f3, size: 16 },
+    { name: "bc1", code: 0x83f0, size: 8 },
+    { name: "etc1", code: 0x8d64, size: 8 },
+    { name: "etc1", code: 0x9274, size: 8 }
+] as const)("the renderer uploads native $name levels with format $code once per sampler", ({ name, code, size }) => {
+    const { canvas, native, generateMipmap, source, tick, images, calls } = compressedViewport(name);
+    if (code === 0x9274) calls.getExtension = (ext: string) =>
+        ext === "WEBGL_compressed_texture_etc" ? { COMPRESSED_RGB8_ETC2: code } : null;
     const scene = frame([source, source, source]);
     scene.draws[2].baseColorTextureInfo = { texCoord: 0, transform: { offset: [0,0], scale: [1,1], rotation: 0 },
         sampler: { minFilter: 9729, magFilter: 9729, wrapS: 33071, wrapT: 33071 } };
@@ -72,7 +83,7 @@ test("the renderer uploads prefiltered BC3 levels once per sampler, without deco
     expect(native).not.toHaveBeenCalled();
     tick();
     expect(native.mock.calls.map(([, level, format, width, height, , bytes]) => [level, format, width, height, bytes.length]))
-        .toEqual([[0,0x83f3,8,4,32], [1,0x83f3,4,2,16], [2,0x83f3,2,1,16], [3,0x83f3,1,1,16], [0,0x83f3,8,4,32]]);
+        .toEqual([[0,code,8,4,2 * size], [1,code,4,2,size], [2,code,2,1,size], [3,code,1,1,size], [0,code,8,4,2 * size]]);
     expect(generateMipmap).not.toHaveBeenCalled();
     expect(images).toHaveLength(0);
     invalidateWebGL3DSource(canvas, source);
@@ -82,8 +93,14 @@ test("the renderer uploads prefiltered BC3 levels once per sampler, without deco
     expect(native).toHaveBeenCalledTimes(5);
 });
 
-test.each(["missing extension", "GPU error", "exception"])("BC3 falls back to PNG after %s", failure => {
-    const { canvas, native, calls, source, tick, images, uploaded, generateMipmap } = compressedViewport();
+test.each([
+    { name: "bc1", failure: "missing extension" },
+    { name: "etc1", failure: "missing extension" },
+    { name: "bc3", failure: "missing extension" },
+    { name: "bc3", failure: "GPU error" },
+    { name: "bc3", failure: "exception" }
+] as const)("$name falls back to PNG after $failure", ({ name, failure }) => {
+    const { canvas, native, calls, source, tick, images, uploaded, generateMipmap } = compressedViewport(name);
     if (failure === "missing extension") calls.getExtension = () => null;
     if (failure === "GPU error") calls.getError = () => 0x0502;
     if (failure === "exception") native.mockImplementation(() => { throw new Error("driver error"); });

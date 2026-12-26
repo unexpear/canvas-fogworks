@@ -8,6 +8,11 @@ locally overridden tracks. Spawned roots carry the placed copy’s animation dat
 positions on the 2D root, its states, keyframes and channels. Relative motion handles
 retain their shape. A local change to a keyframe list overrides that list as a unit.
 
+[Automatic mesh LODs](3D-FOUNDATION.md#asset-cooking-for-games) reuse vertex
+attributes for eligible static geometry. Skinned and morphing primitives keep
+their original indices. After changing a clip, repeat the [save check](GAMEPLAY-FOUNDATIONS.md#checking-save-compatibility)
+against the edited revision before shipping it.
+
 <!-- describes: src/core/document/AnimationController.ts, src/core/runtime/AnimationPlayback.ts, src/core/runtime/AnimationWorld.ts, src/core/import/Aseprite.ts, src/core/actions/asepriteImport.ts, src/app/ImportPlacement.ts, src/app/AnimationPanel.tsx, src/app/TimelineTransport.tsx, src/app/App.tsx -->
 <!-- re-read 2026-10-20: inspector extraction and the 3D effects panel do not change animation authoring. -->
 <!-- re-read 2026-10-04: the inspector shows the document save-migration editor. Animation authoring is unchanged. -->

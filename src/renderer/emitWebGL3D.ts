@@ -14,7 +14,7 @@ import { preparedEnvironment3D } from "./EnvironmentIbl3D";
 import { GPU_SKIN_JOINTS } from "../core/import/GltfMotion";
 import { FOG_GLSL_3D, FOG_MODE_CODE_3D, fogBackground3D } from "./Fog3D";
 import { fogGlowBatch3D, type ParticleBatch3D } from "./Particles3D";
-import { hasBc3Chunk, readBc3 } from "./Bc3Texture";
+import { blockFormat, readTextureBlocks } from "./Bc3Texture";
 
 /** Constant-index joint lookup. WebGL 1 rejects a dynamic index into a uniform array. */
 function skinShaderSource(): { declarations: string; functions: string } {
@@ -757,6 +757,18 @@ export function normalizeTextureSampler3D(info: TextureInfo3D | null): TextureIn
     };
 }
 
+function nativeTextureFormat(gl: WebGLRenderingContext, source: string) {
+    const format = blockFormat(source);
+    if (!format) return null;
+    if (format === "etc1") {
+        // Every ETC1 block is also a valid ETC2 RGB8 block.
+        return gl.getExtension("WEBGL_compressed_texture_etc1")?.COMPRESSED_RGB_ETC1_WEBGL
+            ?? gl.getExtension("WEBGL_compressed_texture_etc")?.COMPRESSED_RGB8_ETC2;
+    }
+    const s3tc = gl.getExtension("WEBGL_compressed_texture_s3tc");
+    return format === "bc1" ? s3tc?.COMPRESSED_RGB_S3TC_DXT1_EXT : s3tc?.COMPRESSED_RGBA_S3TC_DXT5_EXT;
+}
+
 function textureFor(state: State3D, source: string, info: TextureInfo3D | null): WebGLTexture | null {
     const sampler = normalizeTextureSampler3D(info);
     const key = `${source}\n${sampler.magFilter},${sampler.minFilter},${sampler.wrapS},${sampler.wrapT}`;
@@ -831,20 +843,20 @@ function textureFor(state: State3D, source: string, info: TextureInfo3D | null):
         };
         image.src = source;
     };
-    const s3tc = hasBc3Chunk(source) && gl.getExtension("WEBGL_compressed_texture_s3tc");
-    if (s3tc) {
+    const format = nativeTextureFormat(gl, source);
+    if (format) {
         // Defer validation and uploads through the same bounded queue as PNGs.
         // Compressed levels are prefiltered offline. WebGL cannot generate them.
         state.uploads.set(key, () => {
             if (state.disposed || state.textures.get(key) !== texture) return;
-            const mip = readBc3(source, state.textureLimit);
+            const mip = readTextureBlocks(source, state.textureLimit);
             if (!mip) return decodeImage();
             beginUpload();
             try {
                 const count = sampler.minFilter >= 9984 ? mip.levels.length : 1;
                 for (let i = 0; i < count; i++) {
                     const level = mip.levels[i];
-                    gl.compressedTexImage2D(gl.TEXTURE_2D, i, s3tc.COMPRESSED_RGBA_S3TC_DXT5_EXT,
+                    gl.compressedTexImage2D(gl.TEXTURE_2D, i, format,
                         level.width, level.height, 0, level.blocks);
                 }
                 if (gl.getError() === gl.NO_ERROR) return finishUpload(mip.width, mip.height);

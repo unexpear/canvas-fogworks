@@ -14,6 +14,9 @@ module.exports = async function afterPack({ electronPlatformName, appOutDir, pac
     // An explicit company would also be written into the NSIS installer.
     const { productFilename, companyName } = packager.appInfo;
     if (companyName) throw new Error("Windows packaging requires an unset company name.");
+    if (packager.config) {
+        await require("./gameInstallerTools.cjs")(path.join(appOutDir, "resources", "game-installer"));
+    }
     const file = path.join(appOutDir, `${productFilename}.exe`);
     // The default parser rejects signed files, so this cannot strip a signature.
     const executable = NtExecutable.from(await readFile(file));

@@ -6,7 +6,7 @@ player as ordinary authored nodes. The exporter omits the template library and i
 travel with the game. The offline player reconstructs their runtime copies from ordered
 progress records without reading scene source files. The package format is unchanged.
 
-<!-- describes: src/core/export/PlayerBranding.ts, src/electron/DesktopExport.ts, src/electron/GameBranding.ts, src/electron/GamePackager.ts, src/player, scripts/smoke-desktop.js, src/core/export/ExportPresets.ts, src/app/ExportPresetPanel.tsx, src/electron/GameAssetCook.ts, src/electron/GamePackageExport.ts, src/player3d, src/runtime/PackageProfile.ts, src/app/ElectronAPI.ts, scripts/package-game.js, scripts/playerExeEvidence.js, scripts/check-player-exe-evidence.js, scripts/packageSignature.js, scripts/check-package-signature.js, scripts/check-world-partition.js, scripts/smoke-player.js, scripts/smoke-player-blockout.js, scripts/smoke-player-acceptance.js, scripts/smoke-player-startup.js, package.json -->
+<!-- describes: src/electron/GameInstaller.ts, build/gameInstallerTools.cjs, src/electron/SaveCompatibility.ts, src/core/export/PlayerBranding.ts, src/electron/DesktopExport.ts, src/electron/GameBranding.ts, src/electron/GamePackager.ts, src/player, scripts/smoke-desktop.js, src/core/export/ExportPresets.ts, src/app/ExportPresetPanel.tsx, src/electron/GameAssetCook.ts, src/electron/GamePackageExport.ts, src/player3d, src/runtime/PackageProfile.ts, src/app/ElectronAPI.ts, scripts/package-game.js, scripts/playerExeEvidence.js, scripts/check-player-exe-evidence.js, scripts/packageSignature.js, scripts/check-package-signature.js, scripts/check-world-partition.js, scripts/smoke-player.js, scripts/smoke-player-blockout.js, scripts/smoke-player-acceptance.js, scripts/smoke-player-startup.js, package.json -->
 <!-- Reviewed 2026-12-19. Version tags now package the editor. Standalone game packaging and its Windows acceptance requirements are unchanged. -->
 <!-- re-read 2026-10-20: the 3D player draws schema 91 fog, particle emitters and light strings through the same buildFrame3D and emitWebGL3D path as the editor. Package version 1 and the EXE evidence gate are unchanged. F1 stays open. -->
 <!-- re-read 2026-10-04: the editor can author save migrations on the document. Provenance stamps null publisher, signature and certificate. check:package-signature fail-closes when any of those are missing. --world-partition attaches a caller-supplied cell table after --stream. The packaged player does not page those cells from the camera. Package version 1 and the EXE evidence gate are unchanged. F1 stays open. -->
@@ -93,10 +93,11 @@ An example `Fogworks-Compact.json` uses the Linux target with a smaller texture 
   "name": "Compact",
   "cache": true,
   "stream": true,
+  "installer": false,
   "branding": { "title": "Copper Sky", "version": "1.2.0" },
   "cook": {
     "target": "linux", "maxTextureSize": 512, "optimize": true,
-    "textureCompression": "bc3", "meshRatio": 50
+    "textureCompression": "bc3", "meshRatio": 50, "autoLod": true
   }
 }
 ```
@@ -110,8 +111,9 @@ player header. The icon supplies the favicon and desktop window icon. Windows al
 uses the game icon and version in the executable. Branding leaves the manifest
 hash and player progress identity intact.
 
-`textureCompression` accepts `"none"` (default) or `"bc3"`. `meshRatio` accepts 100
-(default), 75, 50 or 25 percent of triangles to keep. Both are lossy and optional.
+`textureCompression` accepts `"none"` (default), `"bc1"`, `"bc3"` or `"etc1"`. `meshRatio`
+accepts 100 (default), 75, 50 or 25 percent of triangles to keep for the near mesh.
+`autoLod` defaults to false. Enable it for up to two lighter meshes at smaller screen sizes.
 See [3D asset cooking](3D-FOUNDATION.md#asset-cooking-for-games) for eligibility.
 
 Omit `cook` to keep original assets. Set `maxTextureSize` to 0 for full size or
@@ -119,6 +121,22 @@ choose 512, 1024, 2048 or 4096. Turning off `optimize` leaves the size limit act
 The parser rejects unknown fields. Supply paths for fonts, output and cache storage
 on the command line. Explicit `--stream` or `--inline` and `--cache` or `--no-cache`
 override the preset in either argument order.
+
+## Check a game update
+
+Use [Check save compatibility…](GAMEPLAY-FOUNDATIONS.md#checking-save-compatibility)
+in **Folders → Export** or pass one `--check-save FILE` per fixture to the 3D CLI.
+The check uses the final manifest after cooking, streaming and world partition
+settings. An incompatible file stops the build before it writes game files.
+
+```sh
+npm run package:game -- game.vde next-build --preset linux --stream --check-save previous/app/game.html --check-save previous-save.json
+```
+
+A previous game HTML or `game.cfgame.json` checks identity, migration coverage,
+level keys and player IDs. Provenance alone supplies a claimed build ID. Check
+real save JSON to verify that active and visited levels can restore. Preserve
+the HTML or manifest with each release for future comparisons.
 
 ## Game build cache
 
@@ -139,6 +157,34 @@ The cache checks each record before reuse. Damaged records are rebuilt and unava
 storage falls back to uncached work. Entries over 8 MiB are skipped. After publishing
 a record, the exporter trims the cache to 512 records and 64 MiB. Delete the cache
 folder between builds to reclaim space. Keep the cache private and out of distribution.
+
+## Build a game installer
+
+Choose **Build desktop installer** in the editor preset settings for a single
+setup file. The CLI's `--installer` flag also keeps the unpacked build. It
+implies `--desktop`. A preset with `"installer": true` does the same. Override
+it with `--unpacked` for just the unpacked desktop build and regular CLI outputs.
+Use the matching host platform, a unique title and a fresh version per release.
+
+```sh
+npm run package:game -- game.vde release-1 --preset Fogworks-Compact.json --installer
+```
+
+- On Windows, run the unsigned `.exe`. It installs under the current user's
+  Local AppData Programs folder and adds a Start Menu shortcut. Remove it
+  through Windows **Installed apps**. NSIS supports `/S` for silent installation.
+- On Linux, run `bash copper-sky-3d-1.2.0-setup-linux-x64.run`. Use `--yes` to
+  skip confirmation. The installer requires Bash, GNU core utilities, sed,
+  grep, tar and gzip. It checks the payload digest, extracts into `XDG_DATA_HOME`
+  (default `~/.local/share`) and creates an application menu entry. Run
+  `uninstall.sh` in the printed game directory or run the installer again with
+  `--uninstall` to remove it. The destination must allow execution.
+
+Each version can coexist with earlier versions. Reinstalling the same version
+requires removing it first. Uninstallation preserves player progress. Test
+migrations before relying on saves from a previous release. These installers
+are unsigned. The Linux payload checksum detects damage and provides no
+publisher authentication.
 
 ## Build a standalone Windows or Linux player
 
@@ -194,7 +240,7 @@ The launcher names above apply to unbranded presets. A custom title supplies
 the Windows executable name and a lowercase Linux name. If the title contains
 no ASCII letters or numbers, Linux uses `fogworks-game`.
 
-Distribute the **entire `win-unpacked` or `linux-unpacked` directory**, including
+For unpacked builds, distribute the **entire `win-unpacked` or `linux-unpacked` directory**, including
 its libraries, resources and license notices. On Linux, preserve executable
 permissions. Players can run the included executable without installing Node.
 These are unsigned, unpacked apps. The command leaves distribution to you and

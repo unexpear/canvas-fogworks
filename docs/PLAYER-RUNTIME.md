@@ -9,7 +9,7 @@ The editor [asset cache](../src/app/ProjectAssetCache.ts) uses the shared reader
 tracks changes of project path, asset source and ID. A late load cannot overwrite a
 reimport or repopulate a closed project. The player still reads its own packaged data.
 
-<!-- describes: src/runtime, src/app/Asset3DImportWorkflow.ts, src/app/LevelTransitionWorkflow.ts, scripts/smoke-level-transition.js -->
+<!-- describes: src/runtime, src/electron/SaveCompatibility.ts, src/app/Asset3DImportWorkflow.ts, src/app/LevelTransitionWorkflow.ts, scripts/smoke-level-transition.js -->
 <!-- re-read 2026-10-04: packaged games can take their save-migration list from the entry document. Session loading still does not write the new slot. An optional world-partition table is validated with the package. Cell residency is a separate caller-driven session. Loading and PlayerSession3D staging are otherwise unchanged. -->
 <!-- re-read 2026-10-02: PlayerSession3D accepts an explicit save-migration list. Loading and session staging are otherwise unchanged. -->
 
@@ -181,6 +181,23 @@ Player progress encoding and staged restore now live in the session; a separate 
 owns persistence and the standalone host supplies checkpoint/respawn/save/load controls.
 The standalone host follow-up owns event/render
 integration and render-device teardown; these responsibilities do not move into the session.
+
+### Save checks during export
+
+The [compatibility checker](../src/electron/SaveCompatibility.ts) runs in the build
+host. It uses the same ID the player uses for storage. In 2D this is SHA-256 over
+the parsed and reserialized game after stripping editor libraries. In 3D it is
+SHA-256 over the exact packaged manifest bytes. Reformatting a 3D manifest changes
+its identity.
+
+For an actual progress file, `adoptProgress` validates the profile, version,
+build migration and campaign records. The checker restores each saved level
+against the new package. In 3D each restore uses an isolated `PlayerSession3D`
+and the package reader verifies the length and hash of requested streams. No
+simulation frames run and no player storage is opened. Checking previous HTML
+extracts the payload without executing the embedded player or following paths
+to sibling files. See [checking save compatibility](GAMEPLAY-FOUNDATIONS.md#checking-save-compatibility)
+for supported inputs and the limits of build-only reports.
 
 ## Verification and next work
 

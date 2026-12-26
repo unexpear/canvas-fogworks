@@ -6,7 +6,7 @@ import { constants, promises as fs } from "node:fs";
 import { dirname, join } from "node:path";
 import { desktopIdentity, type GameBranding } from "../core/export/ExportPresets";
 
-interface DesktopGame {
+export interface DesktopGame {
     html: string;
     mode: "2d" | "3d";
     branding?: GameBranding;

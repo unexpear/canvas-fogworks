@@ -32,11 +32,18 @@ The 2D shell calls the adapter after rules on every fixed step; `World3D` calls 
 inside each fixed step. `applyAnimations` stamps only derived node playheads, which timeline
 sampling consumes in both 2D and composed 3D surfaces. See [ANIMATION.md](ANIMATION.md).
 
-Game exports operate on copies of the level graph. The optional mesh simplifier
-and BC3 encoder run in the exporter. `renderer/Bc3Texture` validates embedded mip
-blocks and `emitWebGL3D` schedules their upload through its texture queue. The
-normal PNG decoder remains available on devices without S3TC. No compressed
-blocks or simplified indices enter document history.
+Game exports operate on copies of the level graph. The exporter can generate
+two additional glTF index buffers per eligible primitive. `Scene3D` selects
+indices for each instance using its projected size so color, shadow and picking
+passes agree. `renderer/Bc3Texture` validates embedded BC1, BC3 and ETC1 mip
+blocks before `emitWebGL3D` queues the upload. The PNG decoder handles unsupported
+devices. The additional data stays out of document history.
+
+Save checks collect the same graph and optional streams as an export. The native
+process reads a user-selected file and runs player restoration in memory. Installer
+exports stage the dedicated player, then package its folder with the host's tar
+or the bundled Windows NSIS toolchain. The editor and its compiler stay outside
+the game payload.
 
 ## 1. The five invariants
 

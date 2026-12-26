@@ -6,6 +6,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { GameExportResult } from "./ElectronAPI";
+import { SaveCheckPanel } from "./SaveCheckPanel";
 import { ExportPresetPanel, useExportPresets } from "./ExportPresetPanel";
 import { exportCanvasPng } from "./CanvasExport";
 import { prepareSequenceImport } from "./AssetImportWorkflow";
@@ -188,7 +189,8 @@ const UNITY_IMAGE = /\.(png|jpg|jpeg|gif|webp|svg)$/i;
 export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImportTrack, onSetRegion, onImportSvg,
     editContentFont, onImportTiles, paintColour, onPickColour, selectedRasterId, onQuantize,
     onImportSequence, onImportAseprite, onImport3D, onImportEnvironment3D, getProjectPath,
-    isProjectCurrent = () => true }: {
+    revision, isProjectCurrent = () => true }: {
+    revision?: string;
     /** Called after an asynchronous read or folder picker, before using the live document. */
     isProjectCurrent?: () => boolean;
     getProjectPath: () => string | null;
@@ -327,17 +329,19 @@ export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImpo
     const exporting = busy || presets.reading || !!presets.error;
     const host = api.desktopTarget === "windows" ? "Windows" : "Linux";
     const incompatible = !!presets.options.cook && presets.options.cook.target !== api.desktopTarget;
+    const installer = !!presets.draft.installer;
     const gameResult = (result: GameExportResult, skipped = 0) => {
         const written = typeof result === "string" ? result : result.path;
         const omitted = skipped ? ` · Skipped ${skipped} unused 3D asset${skipped === 1 ? "" : "s"} in the entry level.` : "";
-        return written + omitted + (typeof result === "string" ? "" : " · " + result.cache + (result.cook ? " · " + result.cook : ""));
+        return written + omitted + (typeof result === "string" ? "" : " · " + result.cache + (result.cook ? " · " + result.cook : "")
+            + (result.gameId ? " · Game ID " + result.gameId : ""));
     };
 
     const desktopGame = (mode: "2d" | "3d") => runExport("Desktop game", async folder => {
         const doc = getDocument();
         const spatial = mode === "3d";
         const written = await api.exportDesktopGame(folder, serializeDocument(doc), getProjectPath(), presets.options,
-            mode, spatial ? registeredFontPayloads() : undefined, spatial && presets.draft.stream);
+            mode, spatial ? registeredFontPayloads() : undefined, spatial && presets.draft.stream, installer);
         return gameResult(written, spatial ? (doc.assets3d?.length ?? 0) - gameAssetOwners(doc).size : 0);
     });
 
@@ -1103,13 +1107,18 @@ export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImpo
                     })}>Export offline 3D game (HTML)…</button>
                     {api.desktopTarget && <>
                         <button disabled={exporting || incompatible} style={DRAWER_BUTTON} data-export-desktop="2d"
-                            onClick={() => desktopGame("2d")}>Export 2D game for {host}…</button>
+                            onClick={() => desktopGame("2d")}>Export 2D game {installer ? "installer " : ""}for {host}…</button>
                         <button disabled={exporting || incompatible} style={DRAWER_BUTTON} data-export-desktop="3d"
-                            onClick={() => desktopGame("3d")}>Export 3D game for {host}…</button>
+                            onClick={() => desktopGame("3d")}>Export 3D game {installer ? "installer " : ""}for {host}…</button>
                         <small style={{ color: incompatible ? "#ffd48c" : "#b0b4cc" }}>{incompatible
                             ? "For desktop export, choose " + host + " or Original assets."
+                            : installer ? "Creates an unsigned, per-user " + (host === "Linux" ? ".run" : ".exe") + " installer."
                             : "Creates a new folder with an unsigned player. Share the whole folder."}</small>
                     </>}
+                    <SaveCheckPanel
+                        key={JSON.stringify([revision, getProjectPath(), presets.library.selected, presets.draft.cook, presets.draft.stream])}
+                        api={api} options={presets.options} stream={presets.draft.stream} disabled={exporting} setBusy={setBusy}
+                        content={() => serializeDocument(getDocument())} project={getProjectPath} current={isProjectCurrent} />
                     <small>3D export includes referenced assets only. Check their redistribution and credit requirements before sharing.</small>
 
                     {/* A MAP CAN LEAVE AGAIN (2026-08-10). Canvas Fogworks reads a Tiled map, turns each layer
@@ -1141,7 +1150,7 @@ export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImpo
                         style={{ width: "100%", boxSizing: "border-box", fontSize: 11, padding: "3px 5px", background: UI.raised, color: UI.text, border: `1px solid ${UI.line}`, borderRadius: 3, marginBottom: 6 }}
                     />
                     {exportResult && ("written" in exportResult
-                        ? <div role="status" style={{ color: "#6a9", wordBreak: "break-all" }}>Wrote {exportResult.written}</div>
+                        ? <div role="status" style={{ color: "#6a9", wordBreak: "break-all", userSelect: "text" }}>Wrote {exportResult.written}</div>
                         : <div role="alert" style={{ color: "#f99", wordBreak: "break-word" }}>{exportResult.error}</div>)}
                     {/* PREVIEW: the same `exportSVG` output, without writing a file. Worth having
                         on its own — you can read what you are about to hand someone — and it is

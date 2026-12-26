@@ -5,7 +5,7 @@
 
 import type { GameExportOptions } from "../core/export/ExportPresets";
 
-export type GameExportResult = string | { path: string; cache: string; cook?: string };
+export type GameExportResult = string | { path: string; cache: string; cook?: string; gameId?: string };
 
 export interface ElectronAPI {
     onMenuCommand: (cb: (command: string) => void) => () => void;
@@ -18,7 +18,9 @@ export interface ElectronAPI {
     writeRecovery: (snapshot: import("./ProjectSession").RecoverySnapshot | null) => Promise<void>;
     desktopTarget: "linux" | "windows" | null;
     exportDesktopGame: (folder: string, content: string, sourceProjectPath: string | null, options: GameExportOptions,
-        mode: "2d" | "3d", fonts?: { data: string }[], stream?: boolean) => Promise<GameExportResult>;
+        mode: "2d" | "3d", fonts?: { data: string }[], stream?: boolean, installer?: boolean) => Promise<GameExportResult>;
+    checkGameSave: (content: string, project: string | null, options: GameExportOptions, mode: "2d" | "3d",
+        fonts?: { data: string }[], stream?: boolean) => Promise<import("../electron/SaveCompatibility").SaveCheckResult | null>;
     exportGame: (folder: string, content: string, sourceProjectPath: string | null, options?: GameExportOptions) => Promise<GameExportResult>;
     exportGame3D: (folder: string, content: string, sourceProjectPath: string | null, fonts?: { data: string }[], options?: GameExportOptions) => Promise<GameExportResult>;
     readLevelFile: (currentFilePath: string, target: string) => Promise<{ filePath: string; content: string }>;

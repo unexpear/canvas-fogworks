@@ -40,8 +40,8 @@ function editorBundle() {
         window.electronAPI = {
             desktopTarget: "linux",
             async pickFolder() { return "output"; },
-            async exportDesktopGame(folder, doc, file, options, mode, fonts, stream) {
-                window.desktopOptions = { options, mode, stream };
+            async exportDesktopGame(folder, doc, file, options, mode, fonts, stream, installer) {
+                window.desktopOptions = { options, mode, stream, installer };
                 return { path: "output/Copper", cache: "Build cache", cook: "Linux cook" };
             },
             async exportGame3D(folder, doc, file, fonts, options) {
@@ -274,7 +274,9 @@ async function exercise(page) {
     await act('enter(field("Game export preset"), "linux")');
     await act('document.querySelector("[data-export-preset-settings] summary").click()');
     await act('enter(field("3D texture limit"), "512")');
-    await act('enter(field("GPU texture compression"), "bc3")');
+    await act('enter(field("GPU texture compression"), "etc1")');
+    await act('field("Automatic mesh LODs").click()');
+    await act('field("Build desktop installer").click()');
     await act('enter(field("Mesh simplification"), "50")');
     await act('field("Stream 3D assets in desktop and CLI").click()');
     await act('field("Custom game branding").click()');
@@ -310,12 +312,12 @@ async function exercise(page) {
     await wait("window.exportOptions");
     const { branding, ...settings } = await run("window.exportOptions");
     assert.deepEqual(settings, { cache: true, cook: { target: "linux", maxTextureSize: 512, optimize: true,
-        textureCompression: "bc3", meshRatio: 50 } });
+        textureCompression: "etc1", meshRatio: 50, autoLod: true } });
     assert.equal(branding.title, "Copper");
     assert.match(branding.icon, /^iVBORw0KGgoAAAANSUhEUgAAAQAAAAEA/);
     await act(`document.querySelector('[data-export-desktop="3d"]').click()`);
     await wait("window.desktopOptions");
-    assert.deepEqual(await run("window.desktopOptions"), { options: { ...settings, branding }, mode: "3d", stream: true });
+    assert.deepEqual(await run("window.desktopOptions"), { options: { ...settings, branding }, mode: "3d", stream: true, installer: true });
     await act('menu("dev.folders")');
     await act('field("Open Logic editor").click()');
     await wait(`document.querySelector('[data-logic-item="action-spawn"]')`);

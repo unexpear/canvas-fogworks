@@ -10,7 +10,7 @@ const root = path.resolve(__dirname, "..");
 
 function launch(executable, args, cwd) {
     const run = spawnSync(executable, args, {
-        cwd: root, encoding: "utf8", windowsHide: true, timeout: 90000,
+        cwd: root, encoding: "utf8", windowsHide: true, timeout: 180000,
         env: { ...process.env, TMPDIR: cwd, TMP: cwd, TEMP: cwd }
     });
     if (run.error) throw run.error;
@@ -31,7 +31,7 @@ function verify() {
             const output = launch(process.execPath, [path.join(__dirname, "smoke-player-startup.js"), executable], folder);
             assert.match(output, /Packaged player startup passed/);
         }
-        console.log("Desktop export passed. Launched branded 2D and streamed 3D games, including 2D progress save and restore.");
+        console.log("Desktop installer build and save checks passed. Launched branded 2D and streamed 3D games, including 2D progress save and restore.");
     } finally {
         fs.rmSync(folder, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 });
     }
@@ -44,9 +44,9 @@ function editor() {
     fs.mkdirSync(profile);
     app.setPath("userData", profile);
     app.setPath("sessionData", profile);
-    let source;
+    let source, previous;
     dialog.showOpenDialog = async (_, options) => ({
-        canceled: false, filePaths: [options.title === "Open Project" ? source : base]
+        canceled: false, filePaths: [options.title === "Open Project" ? source : options.title === "Check save compatibility" ? previous : base]
     });
     dialog.showErrorBox = (title, text) => { console.error(title, text); app.exit(1); };
     app.once("browser-window-created", (_, window) => {
@@ -79,9 +79,12 @@ function editor() {
                 const api = window.electronAPI;
                 const options = { cache: true, branding: { title: "Copper & Sky", version: "2.1.3",
                     icon: canvas.toDataURL().split(",")[1] }, cook: { target: api.desktopTarget,
-                    optimize: true, meshRatio: 50, textureCompression: "bc3", maxTextureSize: 1024 } };
-                return api.exportDesktopGame(await api.pickFolder(), ${JSON.stringify(game)}, ${JSON.stringify(source)},
-                    options, "${mode}", [], ${mode === "3d"});
+                    optimize: true, meshRatio: 50, autoLod: true, textureCompression: "bc1", maxTextureSize: 1024 } };
+                const args = [${JSON.stringify(game)}, ${JSON.stringify(source)}, options, "${mode}", [], ${mode === "3d"}];
+                window.checkSave = () => api.checkGameSave(...args);
+                const folder = await api.pickFolder();
+                window.installGame = () => api.exportDesktopGame(folder, ...args, true);
+                return api.exportDesktopGame(folder, ...args);
             })()`);
             const appFolder = path.join(path.dirname(result.path), "resources", "app");
             const metadata = JSON.parse(fs.readFileSync(path.join(appFolder, "package.json"), "utf8"));
@@ -92,6 +95,19 @@ function editor() {
             assert.ok(fs.statSync(path.join(appFolder, "icon.png")).size > 0);
             if (mode === "3d") assert.ok(fs.readdirSync(path.join(appFolder, "streams")).length > 0);
             assert.equal(fs.readFileSync(source, "utf8"), game);
+            previous = path.join(appFolder, "game.html");
+            const check = await run("window.checkSave()");
+            assert.equal(check.compatible, true, check.messages.join(" "));
+            assert.match(result.gameId, /^[a-f0-9]{64}$/);
+            assert.equal(check.gameId, result.gameId);
+            assert.equal(check.fromGameId, result.gameId);
+            if (mode === "3d") {
+                const installer = await run("window.installGame()");
+                assert.equal(installer.gameId, result.gameId);
+                assert.equal(path.extname(installer.path), host === "linux" ? ".run" : ".exe");
+                assert.ok(fs.statSync(installer.path).size > 1024 * 1024);
+                assert.ok(!fs.readdirSync(base).some(file => file.startsWith(".fogworks-")));
+            }
             files.push(result.path);
         }
         fs.writeFileSync(path.join(base, "players.json"), JSON.stringify(files));

@@ -39,6 +39,9 @@ import { MeshPrimitive, MeshInstance } from "./MeshData";
 export const GLTF_MAX_VERTICES = 4_000_000;
 export const GLTF_MAX_PRIMITIVES = 8_192;
 export const GLTF_MAX_NODE_DEPTH = 64;
+/** The cooker and reader share the same bounds on generated levels. */
+export const GLTF_LOD_MAX_VERTICES = 131_072;
+export const GLTF_LOD_MAX_INDICES = 786_432;
 
 /** The GLB container's magic and its two chunk types, as four-byte little-endian words. */
 const GLB_MAGIC = 0x46546c67;    // "glTF"
@@ -112,6 +115,7 @@ export interface GltfNode {
 
 interface GltfPrimitiveJson {
     attributes: Record<string, number>;
+    extras?: Record<string, unknown>;
     indices?: number;
     material?: number;
     mode?: number;
@@ -503,6 +507,33 @@ export function nodeMatrix(node: GltfNode): number[] {
     ];
 }
 
+/** Optional export metadata can only name tightly packed, smaller triangle
+ * sets in the same buffer. A malformed chain never replaces the base indices. */
+function readLods(json: GltfJson, ids: unknown, buffer: Uint8Array, vertices: number, previous: number) {
+    if (!Array.isArray(ids) || !ids.length || ids.length > 2 || previous % 3 || previous > GLTF_LOD_MAX_INDICES
+        || !Number.isInteger(vertices) || vertices < 4 || vertices > GLTF_LOD_MAX_VERTICES) return;
+    const levels: Uint32Array[] = [];
+    for (const id of ids) {
+        if (!Number.isSafeInteger(id) || id < 0) return;
+        const a = json.accessors?.[id];
+        if (!a || a.type !== "SCALAR" || a.sparse !== undefined || a.normalized || (a.byteOffset ?? 0) !== 0
+            || !Number.isSafeInteger(a.count) || a.count <= 0 || a.count % 3 || a.count >= previous
+            || a.bufferView === undefined || !Number.isSafeInteger(a.bufferView) || a.bufferView < 0) return;
+        const view = json.bufferViews?.[a.bufferView];
+        const width = a.componentType === 5121 ? 1 : a.componentType === 5123 ? 2 : a.componentType === 5125 ? 4 : 0;
+        const at = view?.byteOffset ?? 0;
+        if (!view || !width || view.buffer !== 0 || view.byteStride !== undefined || !Number.isSafeInteger(at)
+            || at < 0 || at % 4 || a.count * width !== view.byteLength || at + view.byteLength > buffer.length
+            || at + view.byteLength > (json.buffers?.[0]?.byteLength ?? 0)) return;
+        const raw = readAccessor(json, id, buffer);
+        const limit = Math.min(vertices, 2 ** (8 * width) - 1);
+        if (!raw || raw.some(index => index >= limit)) return;
+        levels.push(Uint32Array.from(raw));
+        previous = a.count;
+    }
+    return levels;
+}
+
 /** One primitive's arrays, or null when it cannot be read exactly. */
 function readPrimitive(
     json: GltfJson, prim: GltfPrimitiveJson, buffer: Uint8Array, notes: string[]
@@ -541,12 +572,18 @@ function readPrimitive(
         indices = Uint32Array.from(raw);
     }
 
+    const ids = prim.extras?.canvasFogworksLods;
+    const lods = ids !== undefined && prim.indices !== undefined && !prim.targets
+        && prim.attributes.JOINTS_0 === undefined && prim.attributes.WEIGHTS_0 === undefined
+        ? readLods(json, ids, buffer, positions.length / 3, indices.length) : undefined;
+    if (ids !== undefined && !lods) notes.push("a primitive has invalid LODs; using its base triangles");
     return {
         positions: Float32Array.from(positions),
         normals: normals ? Float32Array.from(normals) : null,
         uvs: uvs ? Float32Array.from(uvs) : null,
         uvs1: uvs1 ? Float32Array.from(uvs1) : null,
         indices,
+        ...(lods && { lods }),
         material: prim.material ?? null
     };
 }
@@ -572,6 +609,9 @@ export function parseGltf(json: GltfJson, buffer: Uint8Array): GltfResult {
     const roots = scene?.nodes ?? nodes.map((_, i) => i);
 
     const seen = new Set<number>();
+    // Multiple nodes can place one cooked primitive. The draw picks its own
+    // level, so all placements can use the same decoded arrays.
+    const cooked = new Map<GltfPrimitiveJson, GltfPrimitive>();
     const walk = (index: number, parent: number[], depth: number): void => {
         if (depth > GLTF_MAX_NODE_DEPTH) { notes.push("node hierarchy is deeper than this walks"); return; }
         // A CYCLE would otherwise recur until the stack gives out. The format forbids one; a
@@ -584,7 +624,8 @@ export function parseGltf(json: GltfJson, buffer: Uint8Array): GltfResult {
         const mesh = node.mesh === undefined ? undefined : meshes[node.mesh];
         if (mesh) {
             for (const [primitiveIndex, prim] of (mesh.primitives ?? []).entries()) {
-                const read = readPrimitive(json, prim, buffer, notes);
+                const read = cooked.get(prim) ?? readPrimitive(json, prim, buffer, notes);
+                if (read?.lods) cooked.set(prim, read);
                 if (read) instances.push({ name: node.name ?? mesh.name ?? "mesh", matrix: world, primitive: read,
                     ...((json.animations?.length || json.skins?.length) ? { nodeIndex: index, primitiveIndex } : {}) });
             }

@@ -286,7 +286,7 @@ export async function collectGamePackage(project: string, liveContent: string, s
         manifest.fonts = records;
     }
     if (cooker) {
-        const jsonRoom = sources.cook?.textureCompression === "bc3"
+        const jsonRoom = sources.cook?.autoLod || (sources.cook?.textureCompression && sources.cook.textureCompression !== "none")
             ? LIMIT.jsonBytes - Buffer.byteLength(JSON.stringify(manifest)) : undefined;
         await cooker.resources(seenFiles.values(), jsonRoom);
     }

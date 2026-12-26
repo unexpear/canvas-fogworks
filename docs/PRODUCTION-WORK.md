@@ -1,6 +1,6 @@
 # Production workflow programme
 
-<!-- describes: src/electron/CookMesh.ts, src/electron/CookBc3.ts, src/renderer/Bc3Texture.ts, src/electron/DesktopExport.ts, src/app/GameIcon.ts, src/core/actions/ConflictReview.ts, src/core/actions/PrefabConflicts.ts, src/app/ConflictPanel.tsx, src/app/ExportPresetPanel.tsx, src/core/export/ExportPresets.ts, src/app/FoldersDrawer.tsx, src/electron/GameAssetCook.ts, src/electron/CookModel.ts, src/electron/CookTextures.ts, src/app/PrefabHierarchy.tsx, src/core/actions/PrefabStructure.ts, src/app/AssetImportPanel.tsx, src/electron/GameBuildCache.ts, src/app/ProjectLibrary.tsx, src/app/SpawnTemplateField.tsx, src/app/AssetReimport.ts, src/app/ExternalScenes.ts, src/electron/projectSources.js, src/electron/projectDependencies.js, src/core/document/NestedPrefabs.ts, src/core/runtime/SpawnHierarchy.ts, src/app/ProjectAssets.tsx, src/app/ProjectAssetIndex.ts, src/app/ProjectAssetCache.ts, src/app/SceneTransfer.ts, src/app/SceneTransferButtons.tsx, src/core/actions/PrefabAction.ts, src/core/document/PrefabInstances.ts, src/core/document/Prefabs.ts -->
+<!-- describes: src/electron/CookEtc1.ts, src/electron/GameInstaller.ts, src/electron/SaveCompatibility.ts, src/app/SaveCheckPanel.tsx, src/electron/CookMesh.ts, src/electron/CookBc3.ts, src/renderer/Bc3Texture.ts, src/electron/DesktopExport.ts, src/app/GameIcon.ts, src/core/actions/ConflictReview.ts, src/core/actions/PrefabConflicts.ts, src/app/ConflictPanel.tsx, src/app/ExportPresetPanel.tsx, src/core/export/ExportPresets.ts, src/app/FoldersDrawer.tsx, src/electron/GameAssetCook.ts, src/electron/CookModel.ts, src/electron/CookTextures.ts, src/app/PrefabHierarchy.tsx, src/core/actions/PrefabStructure.ts, src/app/AssetImportPanel.tsx, src/electron/GameBuildCache.ts, src/app/ProjectLibrary.tsx, src/app/SpawnTemplateField.tsx, src/app/AssetReimport.ts, src/app/ExternalScenes.ts, src/electron/projectSources.js, src/electron/projectDependencies.js, src/core/document/NestedPrefabs.ts, src/core/runtime/SpawnHierarchy.ts, src/app/ProjectAssets.tsx, src/app/ProjectAssetIndex.ts, src/app/ProjectAssetCache.ts, src/app/SceneTransfer.ts, src/app/SceneTransferButtons.tsx, src/core/actions/PrefabAction.ts, src/core/document/PrefabInstances.ts, src/core/document/Prefabs.ts -->
 
 ## Saving and sharing a project
 
@@ -256,16 +256,21 @@ the current settings. Use **Import JSON…** on another machine.
   compact glTF and GLB models and narrow eligible index buffers. Unsupported
   images such as JPEG and WebP keep their bytes. The report counts changed,
   resized and skipped assets and compares the bytes processed.
-- **GPU texture compression** adds BC3 mip levels to supported power-of-two
-  PNG color textures. S3TC-capable GPUs can use roughly a quarter of the texture
-  memory of RGBA8 at the same mip count. The player keeps a PNG fallback, so the
-  download grows. Numeric maps, sprites and tiles stay uncompressed on the GPU.
+- **GPU texture compression** adds mipmaps to supported power-of-two PNG color
+  textures. Use BC1 on S3TC devices or ETC1 on ETC1/ETC2 devices for opaque maps.
+  Use BC3 on S3TC devices for alpha. The player keeps a PNG fallback, so the
+  download grows. Numeric maps, sprites and tiles stay on their original paths.
 - **Mesh simplification** aims to keep 75%, 50% or 25% of the triangles in eligible
   indexed glTF and GLB meshes. It protects borders and limits visual error. Check
   the reported triangle reduction and inspect the result in motion. Skinned and
   morphing meshes keep their original geometry.
 
-Both lossy settings start off. They work independently of **Optimize assets**.
+- **Automatic mesh LODs** generates up to two extra index sets using the selected
+  near mesh. The player switches at projected diameters of 160 and 64 viewport
+  pixels. Check edges and silhouettes at those distances. The export report
+  counts generated levels and levels omitted for size.
+
+These settings start off. They work independently of **Optimize assets**.
 Select a cooking target to see them. Changing the cooked payload can change the
 save identity, so test save migrations before shipping.
 
@@ -279,7 +284,14 @@ save identity, so test save migrations before shipping.
 3. For a 3D game, save the project first. Optionally enable **Stream 3D assets
    in desktop and CLI** to load buffers, images and environments on demand.
    Single-file HTML stays self-contained.
-4. Click **Export 2D game** or **Export 3D game** for your platform, then pick
+4. [Check save compatibility](GAMEPLAY-FOUNDATIONS.md#checking-save-compatibility)
+   against an existing player save or previous export. The report shows both IDs.
+   Test actual player saves after adding any needed migrations.
+5. For a single setup file, enable **Build desktop installer** and export for
+   your platform. See [installation and removal](STANDALONE-PLAYER.md#build-a-game-installer).
+   Change the version for each release.
+6. For an unpacked game, leave **Build desktop installer** off. Click **Export
+   2D game** or **Export 3D game** for your platform, then pick
    the parent folder. The editor creates a new folder and reports the executable
    path. Existing builds are protected. Run the game and share the entire folder,
    including libraries and licenses. Keep Linux executable permissions intact.
@@ -297,7 +309,7 @@ streaming and the JSON format.
 ### Reuse game export work
 
 **Folders → Export → Use game build cache** starts enabled for desktop game exports.
-The export result reports reuse. Changing the target, texture settings or mesh percentage invalidates the affected cooking work. Clear the checkbox to rebuild without reading or
+The export result reports reuse. Changing the target, texture settings, mesh percentage or automatic LOD option invalidates the affected cooking work. Clear the checkbox to rebuild without reading or
 writing cached products. Keep using a new destination for every export.
 
 For a 3D command-line build, run `npm run package:game -- game.vde out-1`, then use

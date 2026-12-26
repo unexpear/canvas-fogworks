@@ -10,7 +10,8 @@ export type CookOptions = {
     target: CookingTarget;
     maxTextureSize: typeof TEXTURE_LIMITS[number];
     optimize: boolean;
-    textureCompression?: "none" | "bc3";
+    textureCompression?: "none" | "bc1" | "bc3" | "etc1";
+    autoLod?: boolean;
     /** Target percentage of triangles to keep. */
     meshRatio?: typeof MESH_RATIOS[number];
 };
@@ -35,6 +36,7 @@ export interface ExportPreset extends GameExportOptions {
     name: string;
     /** CLI and desktop games only. Single-page HTML is always self-contained. */
     stream: boolean;
+    installer?: boolean;
 }
 
 // Only a base64 icon can extend the original 8 KiB preset budget.
@@ -63,16 +65,21 @@ function fields(value: unknown, allowed: string[], label: string): Record<string
 }
 
 export function parseCookOptions(value: unknown): CookOptions {
-    const { target, maxTextureSize, optimize, textureCompression, meshRatio } = fields(value,
-        ["target", "maxTextureSize", "optimize", "textureCompression", "meshRatio"], "cooking options");
+    const { target, maxTextureSize, optimize, textureCompression, meshRatio, autoLod } = fields(value,
+        ["target", "maxTextureSize", "optimize", "textureCompression", "meshRatio", "autoLod"], "cooking options");
     if (target !== "web" && target !== "windows" && target !== "linux") throw new Error("Choose Web, Windows or Linux.");
     const size = TEXTURE_LIMITS.find(limit => limit === maxTextureSize);
     if (size === undefined) throw new Error("Choose a supported 3D texture limit.");
     if (typeof optimize !== "boolean") throw new Error("Invalid optimization option.");
     const result: CookOptions = { target, maxTextureSize: size, optimize };
     if (textureCompression !== undefined) {
-        if (textureCompression !== "none" && textureCompression !== "bc3") throw new Error("Invalid texture compression.");
+        if (textureCompression !== "none" && textureCompression !== "bc3" &&
+            textureCompression !== "bc1" && textureCompression !== "etc1") throw new Error("Invalid texture compression.");
         result.textureCompression = textureCompression;
+    }
+    if (autoLod !== undefined) {
+        if (typeof autoLod !== "boolean") throw new Error("Invalid automatic LOD option.");
+        result.autoLod = autoLod;
     }
     if (meshRatio !== undefined) {
         const ratio = MESH_RATIOS.find(r => r === meshRatio);
@@ -123,14 +130,16 @@ export function parseGameExportOptions(value: unknown): GameExportOptions {
 }
 
 export function parseExportPreset(value: unknown): ExportPreset {
-    const { format, version, name, stream, cache, cook, branding } = fields(value,
-        ["format", "version", "name", "stream", "cache", "cook", "branding"], "export preset");
+    const { format, version, name, stream, installer, cache, cook, branding } = fields(value,
+        ["format", "version", "name", "stream", "installer", "cache", "cook", "branding"], "export preset");
     if (format !== "canvas-fogworks-export-preset" || version !== 1) throw new Error("Unsupported export preset format or version.");
     if (typeof name !== "string" || !name.trim() || name.length > PRESET_NAME_LIMIT || /[\u0000-\u001f\u007f]/.test(name)) {
         throw new Error("Enter a preset name of 1 to 64 characters.");
     }
     if (typeof stream !== "boolean") throw new Error("Invalid asset streaming option.");
-    return { format, version, name: name.trim(), stream, ...parseGameExportOptions({ cache, cook, branding }) };
+    if (installer !== undefined && typeof installer !== "boolean") throw new Error("Invalid desktop installer option.");
+    return { format, version, name: name.trim(), stream, ...(installer !== undefined && { installer }),
+        ...parseGameExportOptions({ cache, cook, branding }) };
 }
 
 /** File readers additionally check the byte count before decoding UTF-8. */

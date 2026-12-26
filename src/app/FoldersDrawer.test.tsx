@@ -243,20 +243,52 @@ describe("SHELL-001 extracted folders drawer", () => {
         await choose("GPU texture compression", "bc3");
         await choose("Mesh simplification", "50");
         await click(control("Stream 3D assets in desktop and CLI"));
+        await click(control("Automatic mesh LODs"));
+        await click(control("Build desktop installer"));
         await click(control("Custom game branding"));
         expect(desktop("2d").disabled).toBe(true);
         expect(host.querySelector('[role="alert"]')?.textContent).toContain("game title");
         await act(async () => setValue(control("Game title"), "Copper"));
         await act(async () => setValue(control("Game version"), "2.0.3"));
         await click(buttonNamed(host, "Save as new"));
-        const options = { cache: true, cook: { ...BUILTIN_PRESETS.linux.cook, meshRatio: 50, textureCompression: "bc3" },
+        const options = { cache: true, cook: { ...BUILTIN_PRESETS.linux.cook, meshRatio: 50, textureCompression: "bc3", autoLod: true },
             branding: { title: "Copper", version: "2.0.3" } };
         expect(JSON.parse(localStorage.getItem(PRESET_STORAGE)!).custom[0]).toMatchObject(options);
         await click(desktop("2d"));
         await click(desktop("3d"));
-        expect(api.exportDesktopGame.mock.calls[0].slice(3)).toEqual([options, "2d", undefined, false]);
-        expect(api.exportDesktopGame.mock.calls[1].slice(3)).toEqual([options, "3d", [], true]);
+        expect(api.exportDesktopGame.mock.calls[0].slice(3)).toEqual([options, "2d", undefined, false, true]);
+        expect(api.exportDesktopGame.mock.calls[1].slice(3)).toEqual([options, "3d", [], true, true]);
         expect(host.querySelector('[role="status"]')?.textContent).toContain("3 BC3 textures");
+    });
+
+    it("checks the selected payload without an export folder and clears stale reports", async () => {
+        const api = { pickFolder: jest.fn(), checkGameSave: jest.fn().mockResolvedValueOnce({
+            compatible: false, kind: "save", fromGameId: "old-build", gameId: "preview-id",
+            messages: ["A level is missing."]
+        }).mockResolvedValueOnce({ compatible: true, kind: "build", messages: ["IDs match."] })
+            .mockResolvedValueOnce(null).mockRejectedValueOnce(new Error("Bad save")) };
+        await render({}, api);
+        await click(buttonNamed(host, "Export"));
+        await click(host.querySelector("[data-export-preset-settings] summary")!);
+        await click(control("Stream 3D assets in desktop and CLI"));
+        const check = () => click(buttonNamed(host, "Check save compatibility…"));
+        await choose("Save check target", "desktop");
+        await check();
+        expect(api.checkGameSave.mock.calls[0].slice(2)).toEqual([{ cache: true }, "3d", [], true]);
+        expect(host.querySelector('[role="alert"]')?.textContent).toMatch(/level is missing.*old-build.*preview-id/);
+        await choose("Save check target", "html");
+        expect(host.textContent).not.toContain("old-build");
+        await check();
+        expect(api.checkGameSave.mock.calls[1].slice(3)).toEqual(["3d", [], false]);
+        expect(host.textContent).toContain("Build check passed");
+        await choose("Game export preset", "linux");
+        expect(host.textContent).not.toContain("Build check passed");
+        await check();
+        expect(api.checkGameSave.mock.calls[2].slice(3)).toEqual(["2d", undefined, false]);
+        expect(host.querySelector('[role="alert"]')).toBeNull();
+        await check();
+        expect(host.querySelector('[role="alert"]')?.textContent).toContain("Bad save");
+        expect(api.pickFolder).not.toHaveBeenCalled();
     });
 
     it("imports presets as copies, refuses unsafe JSON and recovers from damaged settings", async () => {

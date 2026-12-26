@@ -15,7 +15,9 @@ These are player preferences. Exporting a map as TMX leaves them out.
 
 Game export can recompress supported PNGs losslessly through
 [export presets](PRODUCTION-WORK.md#cook-assets-and-save-export-presets).
-The texture cap and BC3 settings leave sprite sheets and tile dimensions intact.
+The texture cap and BC1, BC3 and ETC1 options leave sprite sheets and tile dimensions intact.
+The [3D cooker](3D-FOUNDATION.md#asset-cooking-for-games) generates optional LODs for static indexed meshes.
+The export drawer checks saves and creates per-user installers for both game modes.
 Playable 2D maps can ship as [branded desktop games](PRODUCTION-WORK.md#brand-and-export-a-desktop-game). Editing and
 Tiled interchange continue to use the original images.
 

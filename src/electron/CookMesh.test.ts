@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CookOptions } from "../core/export/ExportPresets";
 import { parseGlb, parseGltf, type GltfJson } from "../core/import/Gltf";
+import { buildFrame3D, captureFrame3D, pickCapture3D } from "../renderer/Scene3D";
 import { createPackageReader, GAME_PACKAGE_LIMITS } from "../runtime/GamePackage";
 import { RuntimeProject } from "../runtime/RuntimeProject";
 import { prepareMeshCook } from "./CookMesh";
@@ -108,6 +109,76 @@ test("data URI reduction can combine with platform index packing and no extra ve
     }
 });
 
+test("automatic LODs keep the base mesh intact, including its extras, attributes and boundaries", async () => {
+    const { bin, json } = grid();
+    json.meshes![0].primitives[0].extras = { author: "studio" };
+    json.nodes!.push({ mesh: 0, translation: [0, 0, -12] });
+    const source = glb(json, bin).toString("base64");
+    const asset = new GameAssetCook({ ...cook, autoLod: true, meshRatio: 100 });
+    const result = parseGlb(Buffer.from(await asset.asset("glb", source), "base64"));
+    expect(result.json.meshes![0].primitives[0].extras).toEqual({ author: "studio", canvasFogworksLods: [4, 5] });
+    expect(result.bin!.subarray(0, bin.length)).toEqual(bin);
+    const [near, far] = parseGltf(result.json, result.bin!).instances;
+    expect(near.primitive).toBe(far.primitive);
+    const { lods, ...base } = near.primitive;
+    expect(base).toEqual(parseGltf(json, bin).instances[0].primitive);
+    expect(lods?.map(set => set.length)).toEqual([192, 96]);
+    for (const indices of lods!) {
+        const used = new Set(indices);
+        for (let i = 0; i <= 80; i++) {
+            if (i % 9 === 0 || i % 9 === 8 || i < 9 || i >= 72) expect(used.has(i)).toBe(true);
+        }
+    }
+    // A second export must never recursively reduce or duplicate the generated levels.
+    const cooked = glb(result.json, Buffer.from(result.bin!)).toString("base64");
+    expect(await asset.asset("glb", cooked)).toBe(cooked);
+});
+
+test("LOD targets follow the selected near mesh ratio and platform packing in a data URI", async () => {
+    const { bin, json } = grid();
+    json.buffers![0].uri = prefix + bin.toString("base64");
+    const source = Buffer.from(JSON.stringify(json)).toString("base64");
+    const asset = new GameAssetCook({ ...cook, target: "windows", autoLod: true, optimize: true });
+    const packed = JSON.parse(Buffer.from(await asset.asset("gltf", source), "base64").toString()) as GltfJson;
+    const bytes = Buffer.from(packed.buffers![0].uri!.slice(prefix.length), "base64");
+    const mesh = parseGltf(packed, bytes).instances[0].primitive;
+    expect(mesh.indices).toHaveLength(192);
+    expect(mesh.lods![0]).toHaveLength(96);
+    for (const accessor of packed.accessors!.slice(4)) {
+        expect(accessor.componentType).toBe(5123);
+        expect(packed.bufferViews![accessor.bufferView!].byteOffset! % 4).toBe(0);
+    }
+    expect(asset.summary()).toMatch(/64 triangles/);
+});
+
+test("malformed optional levels leave the original drawable and report a diagnostic", async () => {
+    const { bin, json } = grid();
+    const asset = new GameAssetCook({ ...cook, meshRatio: 100, autoLod: true });
+    const cooked = parseGlb(Buffer.from(await asset.asset("glb", glb(json, bin).toString("base64")), "base64"));
+    const invalid = () => {
+        const result = parseGltf(cooked.json, cooked.bin!);
+        expect(result.instances[0].primitive.indices).toHaveLength(384);
+        expect(result.instances[0].primitive.lods).toBeUndefined();
+        expect(result.notes.join(" ")).toMatch(/invalid LODs/);
+    };
+    const extras = cooked.json.meshes![0].primitives[0].extras!;
+    for (const ids of [[], [5, 4], ["4"], [4, 4], [4, 5, 6], [1], [9999]]) {
+        extras.canvasFogworksLods = ids;
+        invalid();
+    }
+    extras.canvasFogworksLods = [4, 5];
+    const final = cooked.json.accessors![5];
+    const view = cooked.json.bufferViews![final.bufferView!];
+    final.count = 1_000_000_000;
+    invalid();
+    final.count = 96;
+    view.byteLength--;
+    invalid();
+    view.byteLength++;
+    cooked.bin![view.byteOffset!] = 81;
+    invalid();
+});
+
 test("streamed glTF sidecars reduce identically in warm and cold builds and leave the project untouched", async () => {
     const dir = mkdtempSync(join(tmpdir(), "fogworks-mesh-"));
     try {
@@ -125,6 +196,12 @@ test("streamed glTF sidecars reduce identically in warm and cold builds and leav
         expect(warm.stats.misses).toBe(0);
         expect(await build(25)).toBe(cold);
         expect(await build(50, new GameBuildCache(dir))).not.toBe(cold);
+        const withLods = (cache: GameBuildCache) => collectGamePackage(project, content,
+            { cook: { ...cook, meshRatio: 100, autoLod: true }, cache });
+        const lodBuild = await withLods(new GameBuildCache(dir));
+        const lodCache = new GameBuildCache(dir);
+        expect(await withLods(lodCache)).toBe(lodBuild);
+        expect(lodCache.stats.misses).toBe(0);
         expect(readFileSync(join(dir, "triangle.bin"))).toEqual(bin);
         expect(readFileSync(join(dir, "triangle.gltf"), "utf8")).toBe(JSON.stringify(json));
         const { serialized, chunks } = externalizePackageStreams(cold);
@@ -134,6 +211,21 @@ test("streamed glTF sidecars reduce identically in warm and cold builds and leav
         const runtime = new RuntimeProject();
         expect(await runtime.open(reader, reader.entryKey)).toBe(true);
         expect(runtime.meshes.get("triangle-mesh")!.instances[0].primitive.indices).toHaveLength(96);
+        const streamed = externalizePackageStreams(lodBuild);
+        const lodReader = createPackageReader(streamed.serialized, { async read(id) {
+            return new Uint8Array(streamed.chunks.find(chunk => chunk.id === id)!.bytes);
+        } });
+        expect(await runtime.open(lodReader, lodReader.entryKey)).toBe(true);
+        expect(runtime.meshes.get("triangle-mesh")!.instances[0].primitive.lods?.map(set => set.length)).toEqual([192, 96]);
+        const scene = runtime.document!;
+        const camera = scene.nodes.get("camera")!.spatial3d!.transform;
+        for (const [z, triangles] of [[7, 128], [12, 64], [27, 32], [7, 128]]) {
+            camera.position = { x: 4, y: 4, z };
+            const frame = buildFrame3D(scene, runtime.meshes, 128, 128);
+            expect(frame.draws).toHaveLength(1);
+            expect(frame.draws[0].primitive.indices.length / 3).toBe(triangles);
+            expect(pickCapture3D(captureFrame3D(frame, 128, 128), 64, 64)).toBe("triangle");
+        }
     } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -145,6 +237,8 @@ const exclusions: Record<string, (json: GltfJson, bin: Buffer) => void> = {
     "index accessor aliases": j => { j.meshes![0].primitives.push(j.meshes![0].primitives[0]); },
     "non-numeric aliases": j => { j.meshes![0].primitives.push({ attributes: { POSITION: 1 }, indices: "0" as unknown as number }); },
     "shared view": j => { j.accessors!.push({ ...j.accessors![0] }); },
+    "dangling view": j => { j.accessors!.push({ ...j.accessors![0], bufferView: 2 }); },
+    "dangling accessor": j => { j.meshes![0].primitives.push({ attributes: { POSITION: 1 }, indices: 4 }); },
     "animation sampler aliases": j => { j.animations = [{ samplers: [{ input: 0, output: 2 }], channels: [] }]; },
     "invalid index": (_, bytes) => { bytes.writeUInt32LE(81, 0); },
     "oversized vertices": j => { j.accessors![1].count = 1_000_000_000; },
@@ -157,12 +251,33 @@ test.each(Object.keys(exclusions))("skip %s without changing the source", async 
     exclusions[name](json, bin);
     const source = glb(json, bin).toString("base64");
     expect(await new GameAssetCook(cook).asset("glb", source)).toBe(source);
+    expect(await new GameAssetCook({ ...cook, autoLod: true }).asset("glb", source)).toBe(source);
 });
 
-test("an oversized BC3 payload falls back to PNG without losing mesh changes or double-counting the retry", async () => {
+// Synthetic solid black 64×64 RGB PNG.
+const image = "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAIklEQVR4nO3BAQ0AAADCoPdPbQ8HFAAAAAAAAAAAAAAA8G4wQAABiwCo9wAAAABJRU5ErkJggg==";
+
+test("an oversized sidecar drops only LODs, retaining compressed textures without dangling accessors", async () => {
     const { bin, json } = grid();
-    // Synthetic solid black 64×64 RGB PNG. Its mipmaps would grow the model by over 5 KiB.
-    const image = "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAIklEQVR4nO3BAQ0AAADCoPdPbQ8HFAAAAAAAAAAAAAAA8G4wQAABiwCo9wAAAABJRU5ErkJggg==";
+    const full = Buffer.alloc(GAME_PACKAGE_LIMITS.fileBytes);
+    bin.copy(full);
+    json.buffers![0] = { uri: "model.bin", byteLength: full.length };
+    json.images = [{ uri: "data:image/png;base64," + image }];
+    const source = Buffer.from(JSON.stringify(json));
+    const stats = { pixels: 0, skipped: 0, indices: 0, resized: 0 };
+    await prepareMeshCook();
+    const out = cookModel(source, "gltf", { ...cook, textureCompression: "bc1", meshRatio: 100, autoLod: true },
+        stats, full.toString("base64"));
+    const result = JSON.parse(out.toString());
+    expect(result).toEqual({ ...json, images: expect.any(Array) });
+    expect(result.images).not.toEqual(json.images);
+    expect(stats).toMatchObject({ lodSkipped: 2, compressed: 1, pixels: 4096 });
+    expect(stats).not.toHaveProperty("lodLevels");
+    expect(stats).not.toHaveProperty("binary");
+});
+
+test("oversized mipmaps fall back to PNG without losing LODs or double-counting the retry", async () => {
+    const { bin, json } = grid();
     json.images = [{ uri: "data:image/png;base64," + image }];
     const full = Buffer.alloc(GAME_PACKAGE_LIMITS.fileBytes - 4096);
     bin.copy(full);
@@ -170,11 +285,42 @@ test("an oversized BC3 payload falls back to PNG without losing mesh changes or 
     const original = glb(json, full);
     const stats = { pixels: 0, skipped: 0, indices: 0, resized: 0 };
     await prepareMeshCook();
-    const out = cookModel(original, "glb", { ...cook, textureCompression: "bc3" }, stats);
+    const out = cookModel(original, "glb", { ...cook, textureCompression: "bc3", autoLod: true }, stats);
     const result = parseGlb(out).json;
     expect(result.images).toEqual(json.images);
     expect(result.accessors![0].count).toBe(192);
     expect(out.length).toBeLessThan(original.length);
-    expect(stats).toMatchObject({ trianglesRemoved: 64, compressionSkipped: 1, pixels: 4096 });
+    expect(stats).toMatchObject({ trianglesRemoved: 64, compressionSkipped: 1, pixels: 4096, lodLevels: 2 });
     expect(stats).not.toHaveProperty("compressed");
+});
+
+test("aggregate limits roll back LODs and sidecar bytes as one unit", async () => {
+    const { bin, json } = grid();
+    json.buffers![0].uri = "model.bin";
+    const text = Buffer.from(JSON.stringify(json));
+    const source = { id: "mesh", kind: "gltf" as const, bytes: text.length, data: text.toString("base64") };
+    const sidecar = { id: "bin", kind: "buffer" as const, bytes: bin.length, data: bin.toString("base64") };
+    for (const jsonRoom of [0, Infinity]) {
+        const cooker = new GameAssetCook({ ...cook, meshRatio: 100, autoLod: true });
+        const model = { ...source }, binary = { ...sidecar };
+        const font = { id: "font", kind: "font" as const, bytes: GAME_PACKAGE_LIMITS.assetBytes - text.length - bin.length, data: "" };
+        cooker.linkBuffer(model, binary);
+        await cooker.resources(jsonRoom ? [model, binary, font] : [model, binary], jsonRoom);
+        expect(model).toEqual(source);
+        expect(binary).toEqual(sidecar);
+        expect(cooker.summary()).toContain("2 LODs skipped for size");
+    }
+});
+
+test("a tight manifest keeps mesh LODs if omitting just the mip chain is sufficient", async () => {
+    const { bin, json } = grid();
+    json.images = [{ uri: "data:image/png;base64," + image }];
+    const input = glb(json, bin);
+    const cooker = new GameAssetCook({ ...cook, textureCompression: "bc3", autoLod: true });
+    const mesh = { id: "mesh", kind: "glb" as const, bytes: input.length, data: input.toString("base64") };
+    await cooker.resources([mesh], 1024);
+    expect(parseGlb(Buffer.from(mesh.data, "base64")).json.images).toEqual(json.images);
+    expect(cooker.summary()).toContain("2 mesh LODs");
+    expect(cooker.summary()).toContain("1 kept as PNG");
+    expect(cooker.summary()).toContain("64 triangles removed");
 });

@@ -43,6 +43,10 @@ async function build() {
     fs.mkdirSync(distAppDir, { recursive: true });
     fs.mkdirSync(distElectronDir, { recursive: true });
 
+    if (process.platform === "win32") {
+        await require("../build/gameInstallerTools.cjs")(path.join(distDir, "game-installer"));
+    }
+
     const appCtx = await esbuild.context({
         entryPoints: [path.join(srcDir, "app", "index.tsx")],
         bundle: true,

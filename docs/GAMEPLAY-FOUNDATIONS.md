@@ -5,7 +5,7 @@ action paths through the same 2D/3D commands. Schema 81 adds delays/repeats, reu
 and debugging; general behavior lifecycle remains open. Player-progress v2 retains pending graph
 continuations and accepts v1 saves without them.
 
-<!-- describes: src/core/document/Gameplay.ts, src/core/runtime/InputActions.ts, src/core/runtime/InputKeyboard.ts, src/core/runtime/InputSettings.ts, src/core/runtime/InputSettingsView.ts, src/core/runtime/InputDevices.ts, src/core/runtime/InputGamepad.ts, src/core/runtime/InputTouch.ts, src/core/runtime/InputDeviceView.ts, src/app/InputSettingsHost.tsx, src/core/export/PlayerStyles.ts, src/core/runtime/Interaction.ts, src/core/runtime/GameplaySession.ts, src/core/runtime/Gameplay3D.ts, src/core/runtime/World3D.ts, src/runtime/PlayerProgress.ts, src/runtime/CampaignProgress.ts, src/runtime/PlayerSession3D.ts, src/player3d, src/player, src/app/GameplayPanel.tsx -->
+<!-- describes: src/core/document/Gameplay.ts, src/core/runtime/InputActions.ts, src/core/runtime/InputKeyboard.ts, src/core/runtime/InputSettings.ts, src/core/runtime/InputSettingsView.ts, src/core/runtime/InputDevices.ts, src/core/runtime/InputGamepad.ts, src/core/runtime/InputTouch.ts, src/core/runtime/InputDeviceView.ts, src/app/InputSettingsHost.tsx, src/core/export/PlayerStyles.ts, src/core/runtime/Interaction.ts, src/core/runtime/GameplaySession.ts, src/core/runtime/Gameplay3D.ts, src/core/runtime/World3D.ts, src/runtime/PlayerProgress.ts, src/runtime/CampaignProgress.ts, src/runtime/PlayerSession3D.ts, src/runtime/SaveMigration.ts, src/electron/SaveCompatibility.ts, src/player3d, src/player, src/app/GameplayPanel.tsx -->
 <!-- re-read 2026-10-04: schema 90 stores the migration list on the document. Player-progress formats are unchanged. Full prefabs remain open. -->
 <!-- re-read 2026-10-02: explicit save-build maps and progress-writer kill checks are described above. Schema 89 and progress v1–v6 records are unchanged. -->
 
@@ -194,6 +194,40 @@ Browser HTML exports use a namespaced localStorage slot and report quota/permiss
 Persistence for `file:` URLs is browser-dependent, and private browsing/clearing site data can
 remove it; it is **not** the desktop save-file guarantee. See [localStorage limitations](https://developer.mozilla.org/en-US/docs/Web/API/Window/localStorage).
 Portable save-file import/export, multiple slots, backups and cloud saves remain future work.
+
+## Checking save compatibility
+
+Before shipping an update, open **Folders → Export → Check save compatibility…**.
+Choose the intended 2D, 3D HTML or 3D desktop export and use the same settings you
+plan to ship. Cooking assets or switching between inline and streamed 3D payloads
+can change the game ID. The report shows the input and current IDs.
+
+| Input | What a passing check establishes |
+| --- | --- |
+| Player progress JSON, up to 2 MiB | The player accepts the build ID, profile and save version. The active level and every visited snapshot restore in memory, including saved spawns, tile edits and pending behavior. |
+| Previous game HTML or original 3D `game.cfgame.json` | The build ID matches or has a declared migration. The report lists permitted versions for a migration and checks previous level keys and player identities. |
+| Previous `game.provenance.json` | The unsigned report claims a matching or listed 3D build ID. This file alone cannot verify levels, save contents or authorship. |
+
+For a desktop save, select a copy of `player-progress/<game-id>.json` from the
+game's user-data directory. For browser saves, copy the JSON value of
+`canvas-fogworks:progress:v1:<game-id>` from that game's local storage into a file.
+If the ID changed, review **Save migrations** in the inspector. Add the previous
+ID and the progress versions you intend to support, then check representative
+saves again. Keep original level, player and template IDs stable. A migration
+allows adoption of an older build's saves and cannot repair a removed actor.
+The check leaves the project and save slots unchanged.
+
+For 3D packaging, repeat `--check-save` to test several samples against one build.
+The first failed check stops packaging before the game files are written.
+
+```sh
+npm run package:game -- game.vde build-next --check-save saves/first-level.json --check-save saves/campaign.json
+```
+
+Use real saves that exercise level changes and runtime spawns. A previous export
+alone cannot show which actors a player spawned or which behaviors were pending.
+A successful restore checks loading only. Play through the updated levels to
+confirm the checkpoint still makes sense and progression remains possible.
 
 ## Verification and boundaries
 

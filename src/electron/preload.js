@@ -33,8 +33,10 @@ contextBridge.exposeInMainWorld("electronAPI", {
     readRecovery: () => ipcRenderer.invoke("read-recovery"),
     writeRecovery: (snapshot) => ipcRenderer.invoke("write-recovery", snapshot),
     desktopTarget: process.platform === "win32" ? "windows" : process.platform === "linux" ? "linux" : null,
-    exportDesktopGame: (folder, content, project, options, mode, fonts, stream) =>
-        ipcRenderer.invoke("export-desktop-game", folder, content, project, options, mode, fonts, stream),
+    exportDesktopGame: (folder, content, project, options, mode, fonts, stream, installer) =>
+        ipcRenderer.invoke("export-desktop-game", folder, content, project, options, mode, fonts, stream, installer),
+    checkGameSave: (content, project, options, mode, fonts, stream) =>
+        ipcRenderer.invoke("check-game-save", content, project, options, mode, fonts, stream),
     exportGame: (folder, content, sourceProjectPath, options) => ipcRenderer.invoke("export-game", folder, content, sourceProjectPath, options),
     exportGame3D: (folder, content, sourceProjectPath, fonts, options) => ipcRenderer.invoke("export-game-3d", folder, content, sourceProjectPath, fonts, options),
     readLevelFile: (currentFilePath, target) => ipcRenderer.invoke("read-level-file", currentFilePath, target),

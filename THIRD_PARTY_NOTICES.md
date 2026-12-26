@@ -149,3 +149,11 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## NSIS
+
+The Windows editor includes the Nullsoft Scriptable Install System compiler,
+zlib installer stubs, System plug-in and default icons supplied by electron-builder.
+Copyright © 1999–2018 Contributors. The packaged editor includes the original
+license text at `resources/game-installer/COPYING`. Game installers use the
+zlib compressor.

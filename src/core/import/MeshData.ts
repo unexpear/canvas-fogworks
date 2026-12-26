@@ -34,6 +34,8 @@ export interface MeshPrimitive {
      * given the implied `0..n-1`, so consumers have one path rather than two that can drift.
      */
     indices: Uint32Array;
+    /** Optional cooked triangle sets, decreasing in detail and sharing the base vertex arrays. */
+    lods?: readonly Uint32Array[];
     /**
      * Which material this run uses, as the source names it — an index for glTF, a name for OBJ, and
      * null for neither. REPORTED rather than resolved, because resolving needs a filesystem.

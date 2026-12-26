@@ -38,8 +38,8 @@ function repack(json: GltfJson, bin: Buffer, options: CookOptions, stats: CookSt
     const views = json.bufferViews ?? [];
     const unknown = (e: string) => e !== "KHR_materials_unlit" && e !== "KHR_texture_transform";
     if (!views.length || views.length > 65536 || json.extensionsUsed?.some(unknown) || json.extensionsRequired?.some(unknown)
-        || json.accessors?.some(a => a.sparse || !Number.isSafeInteger(a.bufferView))
-        || json.images?.some(i => i.bufferView !== undefined && !Number.isSafeInteger(i.bufferView))) return;
+        || json.accessors?.some(a => a.sparse || a.bufferView === undefined || !Number.isSafeInteger(a.bufferView) || !views[a.bufferView])
+        || json.images?.some(i => i.bufferView !== undefined && (!Number.isSafeInteger(i.bufferView) || !views[i.bufferView]))) return;
     const ordered = views.map((view, id) => ({ view, id, at: view.byteOffset ?? 0 })).sort((a, b) => a.at - b.at);
     let previous = 0;
     for (const { view, at } of ordered) {
@@ -58,8 +58,8 @@ function repack(json: GltfJson, bin: Buffer, options: CookOptions, stats: CookSt
         const image = cookPng(bytes, options, stats, false, linearMap);
         if (image !== bytes) changes.set(bufferView, image);
     }
-    packIndices(json, options, bin, changes, stats);
-    if (!changes.size) return;
+    const appended = packIndices(json, options, bin, changes, stats);
+    if (!changes.size && !appended.length) return;
     // Preserve every gap, including trailing bytes. Change lengths by multiples
     // of four so following views retain their alignment even for byte indices.
     const parts: Buffer[] = [];
@@ -74,32 +74,71 @@ function repack(json: GltfJson, bin: Buffer, options: CookOptions, stats: CookSt
         shift += cooked.length + padding - view.byteLength;
         view.byteLength = cooked.length;
     }
-    if (bin.length + shift > GAME_PACKAGE_LIMITS.fileBytes) throw new OversizedModel("Cooked model exceeds the package file limit.");
     parts.push(bin.subarray(cursor));
+    let length = bin.length + shift;
+    for (const [i, level] of appended.entries()) {
+        const at = padded(length);
+        views[ordered.length + i].byteOffset = at;
+        parts.push(Buffer.alloc(at - length), level);
+        length = at + level.length;
+    }
+    if (length > GAME_PACKAGE_LIMITS.fileBytes) throw new OversizedModel("Cooked model exceeds the package file limit.");
     return Buffer.concat(parts);
 }
 
 type ModelStats = CookStats & { binary?: string };
 
-/** GPU data can make an otherwise exportable model exceed the per-file cap.
- * Rebuild without it, discarding provisional stats and sidecar bytes together. */
-export function cookModel(input: Buffer, kind: "glb" | "gltf", options: CookOptions, stats: ModelStats, external?: string): Buffer {
-    if (options.textureCompression !== "bc3") return convert(input, kind, options, stats, external);
-    const attempt = { ...stats };
-    try {
-        const result = convert(input, kind, options, attempt, external);
-        if (result.length <= GAME_PACKAGE_LIMITS.fileBytes) {
-            Object.assign(stats, attempt);
-            return result;
+function compressing(options: CookOptions) {
+    return !!options.textureCompression && options.textureCompression !== "none";
+}
+
+/** Share the same order and accounting at the file and whole-package limits. */
+export function cookFallbacks(options: CookOptions, stats: CookStats, full: CookStats) {
+    const variants: CookOptions[] = [];
+    const textures = (full.compressed ?? 0) - (stats.compressed ?? 0);
+    const levels = (full.lodLevels ?? 0) - (stats.lodLevels ?? 0);
+    if (textures) variants.push({ ...options, textureCompression: "none" });
+    if (levels) variants.push({ ...options, autoLod: false });
+    if (textures && levels) variants.push({ ...options, textureCompression: "none", autoLod: false });
+    function account(variant: CookOptions, report: CookStats) {
+        if (textures && !compressing(variant)) {
+            report.compressionSkipped = (full.compressionSkipped ?? 0) + textures;
+            report.pixels = Math.max(full.pixels, report.pixels);
+            report.skipped = Math.max(full.skipped, report.skipped);
         }
-    } catch (error) { if (!(error instanceof OversizedModel)) throw error; }
-    stats.compressionSkipped = (attempt.compressionSkipped ?? 0) + (attempt.compressed ?? 0) - (stats.compressed ?? 0);
-    const result = convert(input, kind, { ...options, textureCompression: "none" }, stats, external);
-    // A retry with no other texture work bypasses images. Still account for
-    // their pixels once toward the export budget.
-    stats.pixels = Math.max(stats.pixels, attempt.pixels);
-    stats.skipped = Math.max(stats.skipped, attempt.skipped);
-    return result;
+        if (levels && !variant.autoLod) report.lodSkipped = (full.lodSkipped ?? 0) + levels;
+    }
+    return { variants, account };
+}
+
+/** GPU data and additional index sets can exceed the per-file cap. Try each
+ * independently before dropping both. Never commit provisional sidecar bytes. */
+export function cookModel(input: Buffer, kind: "glb" | "gltf", options: CookOptions, stats: ModelStats, external?: string): Buffer {
+    if (!compressing(options) && !options.autoLod) return convert(input, kind, options, stats, external);
+    const attempt = (variant: CookOptions, report: ModelStats) => {
+        try {
+            const result = convert(input, kind, variant, report, external);
+            if (result.length <= GAME_PACKAGE_LIMITS.fileBytes) return result;
+        } catch (error) {
+            if (!(error instanceof OversizedModel)) throw error;
+        }
+    };
+    const full = { ...stats };
+    const cooked = attempt(options, full);
+    if (cooked) {
+        Object.assign(stats, full);
+        return cooked;
+    }
+    const { variants, account } = cookFallbacks(options, stats, full);
+    for (const variant of variants) {
+        const report = { ...stats };
+        const result = attempt(variant, report);
+        if (!result) continue;
+        account(variant, report);
+        Object.assign(stats, report);
+        return result;
+    }
+    throw new OversizedModel("Cooked model exceeds the package file limit.");
 }
 
 function convert(input: Buffer, kind: "glb" | "gltf", options: CookOptions, stats: ModelStats, external?: string): Buffer {
@@ -108,7 +147,7 @@ function convert(input: Buffer, kind: "glb" | "gltf", options: CookOptions, stat
     if (!json || typeof json !== "object" || Array.isArray(json)
         || json.images && (!Array.isArray(json.images) || json.images.length > 4096)) throw new Error("Invalid model image table.");
     let imageChanged = false;
-    const images = options.optimize || options.maxTextureSize || options.textureCompression === "bc3" ? json.images : undefined;
+    const images = options.optimize || options.maxTextureSize || compressing(options) ? json.images : undefined;
     const linear = images ? linearTextureIds(json) : new Set<number>();
     const pending = new Map<number, boolean>();
     for (const [i, image] of (images ?? []).entries()) {

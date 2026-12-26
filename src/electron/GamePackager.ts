@@ -3,3 +3,5 @@ export * from "./GamePackageExport";
 export { desktopIdentity } from "../core/export/ExportPresets";
 export { brandWindowsExecutable } from "./DesktopExport";
 export { validateGameBranding } from "./GameBranding";
+export { createGameInstaller } from "./GameInstaller";
+export { checkSaveFile, gameBuildId } from "./SaveCompatibility";

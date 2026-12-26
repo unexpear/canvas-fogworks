@@ -41,13 +41,22 @@ settings. It can repack disjoint glTF buffer views and narrow eligible indices t
 and unknown extensions restrict repacking. The cooked package still goes through
 the player reader before publication.
 
-**BC3** adds a private `cfBC` PNG chunk holding DXT5 blocks for each mip.
+**GPU texture formats** add a private `cfBC` chunk to an ordinary 8-bit color
+PNG. The table shows the block data cost for a full 4×4 block and the device
+support needed to use it.
+
+| Format | Alpha | Bytes per block | WebGL support |
+| --- | --- | --- | --- |
+| BC1 (DXT1) | Opaque only | 8 | S3TC |
+| BC3 (DXT5) | Transparency supported | 16 | S3TC |
+| ETC1 | Opaque only | 8 | ETC1 or ETC2 RGB8 |
+
 The exporter filters mip levels in linear light with alpha weighting. Both sides
-must be powers of two from 4 to 4096 px after resizing. Eligible 8-bit color PNGs
-keep their ordinary pixels. Numeric maps and HDR stay on their existing paths.
-If the extra levels exceed a file, asset or manifest budget, the cooker can omit
-them. The renderer checks checksums, sizes, the device limit and S3TC support.
-A failed compressed upload falls back to the regular PNG.
+must be powers of two from 4 to 4096 px after resizing. The PNG with its mip
+chain must fit within 16 MiB. The cooker can omit levels to fit file, asset or
+manifest budgets. Numeric maps and HDR stay on their existing paths. The renderer
+checks checksums, sizes, device limits and format support. Unsupported formats
+and failed compressed uploads fall back to the regular PNG.
 
 **Triangle reduction** runs meshoptimizer during export. It locks open borders,
 weights available normals, tangents, UVs and colors and applies a normalized error
@@ -55,6 +64,31 @@ limit of 0.01. Only indices change. Deforming primitives, shared index accessors
 and unsupported layouts are skipped. The per-primitive budget is 131,072 vertices
 and 262,144 triangles, with four times those budgets per model. A target is a
 percentage to keep. Boundaries and the error limit can prevent reaching it.
+
+**Automatic mesh LODs** are optional. Enable `autoLod` in the cooking settings
+to generate up to two smaller triangle sets for each eligible primitive. A
+`meshRatio` of 100 keeps the original near geometry. Other ratios reduce the
+near mesh first. Each additional level shares the near mesh's vertex attributes,
+locks its borders and targets a percentage of its triangle count.
+
+| Estimated diameter in viewport pixels | Target triangle count | Normalized error limit |
+| --- | --- | --- |
+| Above 160 | Near mesh | As selected above |
+| Above 64 through 160 | 50% of near | 0.02 |
+| Up to 64 | 25% of near | 0.04 |
+
+The frame builder estimates the diameter of each instance's bounding sphere
+using its transform, the camera projection and the viewport height. Orthographic
+zoom affects the choice independently of distance. Color, shadows and picking
+share the selected indices. A sphere touching the near plane keeps full detail.
+Missing levels use the nearest available finer mesh.
+
+The cooker appends standard glTF index accessors and stores their IDs in
+`primitive.extras.canvasFogworksLods`. Other glTF readers can draw the base
+primitive. A malformed chain produces a diagnostic and leaves the base drawable.
+The extra indices count against file and package limits, including external
+`.bin` files. The export summary reports generated levels and those dropped for
+size. The original project and collision shapes stay unchanged.
 
 ## Lighting and effects in the editor
 

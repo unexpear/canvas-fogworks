@@ -1,16 +1,17 @@
 /**
  * @module CookTextures
- * @description Bounded PNG recompression, BC3 mipmaps, texture reduction and Radiance RGBE output.
+ * @description Bounded PNG recompression, native texture mipmaps, texture reduction and Radiance RGBE output.
  */
 import { crc32, deflateSync, inflateSync } from "node:zlib";
 import type { CookOptions } from "../core/export/ExportPresets";
 import { decodeRadianceHdr } from "../renderer/HdrEnvironment";
-import { BC3_CHUNK, bc3Layout } from "../renderer/Bc3Texture";
-import { writeBc3Mip } from "./CookBc3";
+import { BLOCK_CHUNK, BLOCK_TAGS, blockLayout } from "../renderer/Bc3Texture";
+import { writeBlockMip } from "./CookBc3";
 
 export interface CookStats {
     pixels: number; resized: number; skipped: number; indices: number;
     trianglesRemoved?: number; compressed?: number; compressionSkipped?: number;
+    lodLevels?: number; lodSkipped?: number;
 }
 
 const MAX_PIXELS = 16_777_216;
@@ -96,8 +97,8 @@ function unfilter(raw: Buffer, stride: number, channels: number) {
 
 /** Insert the GPU representation immediately after IHDR. PNG decoders
  * ignore this private ancillary chunk and still see the complete fallback. */
-function withBc3(png: Buffer, layout: NonNullable<ReturnType<typeof bc3Layout>>, data: Buffer, channels: number,
-                 filteredRows: boolean, stats: CookStats) {
+function withBlocks(png: Buffer, layout: NonNullable<ReturnType<typeof blockLayout>>, data: Buffer, channels: number,
+                    filteredRows: boolean, stats: CookStats) {
     if (png.length + layout.bytes + 16 > 16 * 1024 * 1024) {
         stats.compressionSkipped = (stats.compressionSkipped ?? 0) + 1;
         return png;
@@ -117,7 +118,7 @@ function withBc3(png: Buffer, layout: NonNullable<ReturnType<typeof bc3Layout>>,
         }
     }
     const payload = Buffer.alloc(4 + layout.bytes);
-    payload.write("DXT5", 0, "ascii");
+    payload.write(BLOCK_TAGS[layout.format], 0, "ascii");
     for (const level of layout.levels) {
         if (width !== level.width || height !== level.height) {
             const next = Buffer.alloc(4 * level.width * level.height);
@@ -127,10 +128,10 @@ function withBc3(png: Buffer, layout: NonNullable<ReturnType<typeof bc3Layout>>,
             });
             rgba = next; width = level.width; height = level.height;
         }
-        writeBc3Mip(rgba, width, height, payload, 4 + level.offset);
+        writeBlockMip(rgba, width, height, payload, 4 + level.offset, layout.format);
     }
     stats.compressed = (stats.compressed ?? 0) + 1;
-    return Buffer.concat([png.subarray(0, 33), chunk(BC3_CHUNK, payload), png.subarray(33)]);
+    return Buffer.concat([png.subarray(0, 33), chunk(BLOCK_CHUNK, payload), png.subarray(33)]);
 }
 
 /** Recompress the original filtered rows when no resizing was requested. Keep
@@ -170,9 +171,13 @@ export function cookPng(bytes: Buffer, options: CookOptions, stats: CookStats, a
         parts.some(p => p.name === "acTL" || (/^[A-Z]/.test(p.name) && !["IHDR", "IDAT", "IEND", "PLTE"].includes(p.name)))) {
         return keep();
     }
-    const compress = !artwork && !linearMap && options.textureCompression === "bc3";
-    const layout = compress ? bc3Layout(w, h) : null;
-    if (compress && !layout) stats.compressionSkipped = (stats.compressionSkipped ?? 0) + 1;
+    const format = artwork || linearMap ? "none" : options.textureCompression ?? "none";
+    let layout = format !== "none" ? blockLayout(w, h, format) : null;
+    if (format !== "none" && !layout) stats.compressionSkipped = (stats.compressionSkipped ?? 0) + 1;
+    // Remove stale blocks even if the new cook disables compression or falls back to PNG.
+    if (parts.some(p => p.name === BLOCK_CHUNK)) {
+        bytes = Buffer.concat([PNG, ...parts.filter(p => p.name !== BLOCK_CHUNK).map(p => p.chunk)]);
+    }
     if (!resize && !options.optimize && !layout) return bytes;
     const rawSize = height * (1 + width * channels);
     let raw = inflateSync(Buffer.concat(compressed), { maxOutputLength: rawSize });
@@ -187,6 +192,7 @@ export function cookPng(bytes: Buffer, options: CookOptions, stats: CookStats, a
         const result = [PNG];
         let inserted = false;
         for (const part of parts) {
+            if (part.name === BLOCK_CHUNK) continue;
             if (part.name === "IDAT") {
                 if (!inserted) result.push(idat);
                 inserted = true;
@@ -232,6 +238,16 @@ export function cookPng(bytes: Buffer, options: CookOptions, stats: CookStats, a
             channels++;
             header[9] += 4;
         }
+        // RGB-only formats must preserve even a single translucent texel.
+        // Inspect expanded source samples before resizing can round alpha up.
+        if (layout && layout.format !== "bc3" && channels % 2 === 0) {
+            for (let i = channels - 1; i < width * height * channels; i += channels) {
+                if (raw[i] === 255) continue;
+                layout = null;
+                stats.compressionSkipped = (stats.compressionSkipped ?? 0) + 1;
+                break;
+            }
+        }
     }
     if (resize) {
         const reduced = Buffer.alloc(h * (w * channels + 1));
@@ -245,12 +261,7 @@ export function cookPng(bytes: Buffer, options: CookOptions, stats: CookStats, a
         stats.resized++;
     }
     const fallback = original ?? assemble();
-    if (!layout) return fallback;
-    // A previous cook might already carry this private chunk. Avoid stacking
-    // duplicate mip pyramids on repeated exports of the same PNG.
-    const stripped = !resize && parts.some(p => p.name === BC3_CHUNK)
-        ? Buffer.concat([PNG, ...parts.filter(p => p.name !== BC3_CHUNK).map(p => p.chunk)]) : fallback;
-    return withBc3(stripped, layout, raw, channels, resize, stats);
+    return layout ? withBlocks(fallback, layout, raw, channels, resize, stats) : fallback;
 }
 
 /** Encode a planar Radiance scanline with bounded literal and run packets. */

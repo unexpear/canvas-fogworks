@@ -5,6 +5,12 @@
 > Status reconciled **2026-09-05** against the shared animation-controller implementation and the 2026-08-21
 > mutation-battery close-out; engine **v0.0.5**, schema **94**.
 
+**2026-12-26 game delivery.** [Cooking](docs/3D-FOUNDATION.md#asset-cooking-for-games)
+generates optional mesh LODs and BC1, BC3 or ETC1 mipmaps. The editor exports
+per-user Windows and Linux game installers. Authors can [check existing saves](docs/GAMEPLAY-FOUNDATIONS.md#checking-save-compatibility)
+before publishing an update. The CLI can block builds on failed checks. Existing
+presets keep their defaults and project schema 94 stays unchanged.
+
 **2026-12-26 desktop game builds.** The editor builds branded 2D and 3D games
 on Windows and Linux using the installed runtime. [Export settings](docs/PRODUCTION-WORK.md#cook-assets-and-save-export-presets)
 add optional BC3 textures with PNG fallback and automatic triangle reduction.

@@ -4,7 +4,7 @@
  */
 import React, { useEffect, useRef, useState } from "react";
 import { gameIcon } from "./GameIcon";
-import { BUILTIN_PRESETS, ExportPreset, MESH_RATIOS, parseExportPreset, parseGameExportOptions,
+import { BUILTIN_PRESETS, CookOptions, ExportPreset, MESH_RATIOS, parseExportPreset, parseGameExportOptions,
     PRESET_FILE_LIMIT, PRESET_NAME_LIMIT, readExportPreset, TEXTURE_LIMITS } from "../core/export/ExportPresets";
 
 export const PRESET_STORAGE = "canvas-fogworks.export-presets.v1";
@@ -93,7 +93,7 @@ export function ExportPresetPanel({ controls, busy }: { controls: ReturnType<typ
     const mounted = useRef(false);
     useEffect(() => { mounted.current = true; return () => { mounted.current = false; setReading(false); }; }, [setReading]);
     const custom = library.selected.startsWith("user:");
-    const edited = draft.name !== active.name || draft.cache !== active.cache || draft.stream !== active.stream
+    const edited = !!draft.installer !== !!active.installer || draft.name !== active.name || draft.cache !== active.cache || draft.stream !== active.stream
         || JSON.stringify(draft.branding) !== JSON.stringify(active.branding)
         || JSON.stringify(draft.cook) !== JSON.stringify(active.cook);
     const patch = (change: Partial<ExportPreset>) => {
@@ -173,7 +173,9 @@ export function ExportPresetPanel({ controls, busy }: { controls: ReturnType<typ
         </label>
         <div style={hint}>{BUILTIN_PRESETS[target].name}
             {draft.cook && <> · {draft.cook.optimize ? "Optimized" : "Standard packing"} · {cap ? cap + " px" : "Full size"}</>}
-            {draft.cook?.textureCompression === "bc3" && " · BC3"}
+            {draft.cook?.textureCompression && draft.cook.textureCompression !== "none" && " · " + draft.cook.textureCompression.toUpperCase()}
+            {draft.cook?.autoLod && " · Auto LOD"}
+            {draft.installer && " · Installer"}
             {(draft.cook?.meshRatio ?? 100) < 100 && " · " + draft.cook?.meshRatio + "% triangles"}
             {draft.branding && <div>{draft.branding.title} · v{draft.branding.version}</div>}
             {edited && <span style={{ color: "#ffd48c" }}> · Unsaved changes</span>}
@@ -206,12 +208,14 @@ export function ExportPresetPanel({ controls, busy }: { controls: ReturnType<typ
                     <div style={hint}>Applies to 8-bit PNG model textures and HDR environments. 2D artwork keeps its dimensions.</div>
                     <label>GPU texture compression
                         <select style={field} aria-label="GPU texture compression" value={draft.cook.textureCompression ?? "none"}
-                            onChange={e => patch({ cook: { ...draft.cook!, textureCompression: e.target.value as "none" | "bc3" } })}>
+                            onChange={e => patch({ cook: { ...draft.cook!, textureCompression: e.target.value as CookOptions["textureCompression"] } })}>
                             <option value="none">Off</option>
-                            <option value="bc3">BC3 (S3TC / DXT5)</option>
+                            <option value="bc1">BC1 · opaque (DXT1)</option>
+                            <option value="bc3">BC3 · alpha (DXT5)</option>
+                            <option value="etc1">ETC1 · opaque (ETC2 RGB)</option>
                         </select>
                     </label>
-                    <div style={hint}>BC3 reduces GPU memory for power-of-two 3D color maps. The PNG fallback adds download size.</div>
+                    <div style={hint}>Power-of-two 3D color maps keep a PNG fallback. Use BC3 for transparency. Extra mipmaps increase download size.</div>
                     <label>Mesh simplification
                         <select style={field} aria-label="Mesh simplification" value={draft.cook.meshRatio ?? 100}
                             onChange={e => patch({ cook: { ...draft.cook!, meshRatio: Number(e.target.value) as typeof MESH_RATIOS[number] } })}>
@@ -219,11 +223,17 @@ export function ExportPresetPanel({ controls, busy }: { controls: ReturnType<typ
                         </select>
                     </label>
                     <div style={hint}>Static indexed meshes only. Borders and detail can keep the count above the target. Review the result before shipping.</div>
+                    <label><input type="checkbox" aria-label="Automatic mesh LODs" checked={!!draft.cook.autoLod}
+                        onChange={e => patch({ cook: { ...draft.cook!, autoLod: e.target.checked } })} /> Automatic mesh LODs</label>
+                    <div style={hint}>Generate up to two lighter versions of the chosen mesh. The player selects detail by size on screen.</div>
                 </>}
-                {!draft.cook && <div style={hint}>Select a cooking target to enable BC3 compression and mesh simplification.</div>}
+                {!draft.cook && <div style={hint}>Select a cooking target to enable GPU compression, mesh simplification and automatic LODs.</div>}
                 <label><input type="checkbox" aria-label="Stream 3D assets in desktop and CLI" checked={draft.stream}
                     onChange={e => patch({ stream: e.target.checked })} /> Stream 3D assets in desktop and CLI</label>
                 <div style={hint}>Write buffers, images and environments separately. HTML exports always stay in one file.</div>
+                <label><input type="checkbox" aria-label="Build desktop installer" checked={!!draft.installer}
+                    onChange={e => patch({ installer: e.target.checked })} /> Build desktop installer</label>
+                <div style={hint}>Create an unsigned setup file for the current computer’s platform. Use a distinct title and version for each release.</div>
                 <label><input type="checkbox" aria-label="Custom game branding" checked={!!draft.branding}
                     onChange={e => patch({ branding: e.target.checked ? { title: "", version: "1.0.0" } : undefined })} /> Custom game branding</label>
                 {draft.branding && <>

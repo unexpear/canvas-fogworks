@@ -21,7 +21,7 @@ test("all built-in game presets round trip without project paths or platform pac
 
 test("preset files reject commands, paths, hidden extension keys, unsupported versions and invalid values", () => {
     const base = BUILTIN_PRESETS.linux;
-    for (const patch of [{ format: "wrong" }, { version: 2 }, { stream: 1 }, { desktop: true }, { fonts: "docs" },
+    for (const patch of [{ installer: "yes" }, { format: "wrong" }, { version: 2 }, { stream: 1 }, { desktop: true }, { fonts: "docs" },
         { name: " " }, { name: "bad\nname" }, { name: "a".repeat(65) }, { cache: "false" }, { cacheDirectory: "/tmp" }]) {
         expect(() => readExportPreset(JSON.stringify({ ...base, ...patch }))).toThrow();
     }
@@ -53,7 +53,11 @@ test("lossy settings and portable game identity round trip and remain opt-in", (
         cook: { ...BUILTIN_PRESETS.linux.cook!, meshRatio: 50, textureCompression: "bc3" } };
     expect(readExportPreset(JSON.stringify(preset))).toEqual(preset);
     for (const ratio of [25, 50, 75, 100]) expect(parseCookOptions({ ...preset.cook, meshRatio: ratio }).meshRatio).toBe(ratio);
-    for (const patch of [{ meshRatio: "25" }, { meshRatio: 0 }, { meshRatio: 90 }, { textureCompression: true },
+    for (const textureCompression of ["bc1", "bc3", "etc1", "none"]) {
+        const custom = { ...preset, installer: true, cook: { ...preset.cook, autoLod: true, textureCompression } };
+        expect(readExportPreset(JSON.stringify(custom))).toEqual(custom);
+    }
+    for (const patch of [{ autoLod: 1 }, { meshRatio: "25" }, { meshRatio: 0 }, { meshRatio: 90 }, { textureCompression: true },
         { textureCompression: "s3tc" }, { textureCompression: null }]) {
         expect(() => parseCookOptions({ ...preset.cook, ...patch })).toThrow();
     }
