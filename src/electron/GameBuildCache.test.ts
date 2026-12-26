@@ -197,11 +197,32 @@ test.each(["count", "bytes"])("concurrent writers reconcile the %s limit after p
     expect([a.stats.unavailable, b.stats.unavailable]).toEqual([false, false]);
     expect(a.stats.evicted + b.stats.evicted).toBe(1);
     const files = readdirSync(a.directory);
-    expect(files.every(file => file.endsWith(".cf-cache"))).toBe(true);
+    expect(files.every(file => /^[0-9a-f]{64}\.cf-cache$/.test(file))).toBe(true);
     expect(files.map(file => join(a.directory, file))).not.toContain(seed(0));
     expect(files).toHaveLength(limit === "count" ? 512 : 4);
     expect(files.reduce((size, file) => size + statSync(join(a.directory, file)).size, 0)).toBe(4 * recordSize);
 }, 15000);
+
+test("only the writer holding the eviction claim removes the record, and interrupted claims expire", async () => {
+    const cache = new GameBuildCache(cacheBase);
+    mkdirSync(cache.directory, { recursive: true });
+    const name = "a".repeat(64) + ".cf-cache";
+    const record = join(cache.directory, name);
+    const claim = join(cache.directory, ".cf-evict-" + name);
+    writeFileSync(record, "");
+    truncateSync(record, 64 * 1024 * 1024);
+    utimesSync(record, 0, 0);
+    writeFileSync(claim, "");
+    await cache.reuse("level2d", "active", "", () => "first");
+    expect(cache.stats).toMatchObject({ evicted: 0, unavailable: false });
+    expect(readdirSync(cache.directory)).toEqual(expect.arrayContaining([name, ".cf-evict-" + name]));
+    utimesSync(claim, 0, 0);
+    await cache.reuse("level2d", "abandoned", "", () => "second");
+    expect(cache.stats).toMatchObject({ evicted: 1, unavailable: false });
+    expect(readdirSync(cache.directory)).toHaveLength(2);
+    expect(await cache.reuse("level2d", "active", "", () => "rebuilt")).toBe("first");
+    expect(await cache.reuse("level2d", "abandoned", "", () => "rebuilt")).toBe("second");
+});
 
 test("eviction only touches owned cache records and failed builds do not publish a cache product", async () => {
     const cache = new GameBuildCache(cacheBase);

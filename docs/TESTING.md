@@ -118,7 +118,8 @@ The GPU smoke switches between two cells of an owned atlas and checks actual red
   resolution, import conflicts and the browser picker.
 - `GameBuildCache.test.ts` checks reuse, invalidation, corruption and uncached fallback.
   Concurrent writers at either the count or byte limit must evict the oldest record
-  exactly once and leave no temporary files behind.
+  exactly once and leave no temporary files behind. A separate test checks that
+  another writer respects an active claim and recovers an abandoned one.
   `AssetImportSettings.test.ts` checks model and HDR conversions.
 - `NestedPrefabs.test.ts` covers shared children, cycles, overrides, structural edits
   and unsafe removals. `TransactionAction.test.ts` checks child order after moves.

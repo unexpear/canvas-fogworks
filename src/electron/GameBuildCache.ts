@@ -16,6 +16,7 @@ const MAX_BYTES = 64 * 1024 * 1024;
 const MAX_ENTRIES = 512;
 const CACHE_NAME = /^[0-9a-f]{64}\.cf-cache$/;
 const TEMP_NAME = /^\.cf-build-[a-f0-9-]{36}\.tmp$/;
+const CLAIM_NAME = /^\.cf-evict-[0-9a-f]{64}\.cf-cache$/;
 export type BuildProduct = "level2d" | "level3d" | "model" | "provenance";
 
 function defaultBase(): string {
@@ -122,14 +123,16 @@ export class GameBuildCache {
         const entries: Entry[] = [];
         let size = 0;
         const items = (await fs.readdir(this.directory, { withFileTypes: true }))
-            .filter(item => item.isFile() && (CACHE_NAME.test(item.name) || TEMP_NAME.test(item.name)));
+            .filter(item => item.isFile() && (CACHE_NAME.test(item.name) || TEMP_NAME.test(item.name) || CLAIM_NAME.test(item.name)));
         const inspect = async (item: { name: string }) => {
             const file = path.join(this.directory, item.name);
             try {
                 const stat = await fs.lstat(file);
                 if (!stat.isFile()) return;
-                if (TEMP_NAME.test(item.name)) {
-                    if (Date.now() - stat.mtimeMs > 86400000) await fs.unlink(file);
+                if (!CACHE_NAME.test(item.name)) {
+                    // Abandoned claims only protect a single deletion, never an export.
+                    const expiry = CLAIM_NAME.test(item.name) ? 60_000 : 86_400_000;
+                    if (Date.now() - stat.mtimeMs > expiry) await fs.unlink(file);
                     return;
                 }
                 size += stat.size;
@@ -143,28 +146,32 @@ export class GameBuildCache {
         while (entries.length > MAX_ENTRIES || size > MAX_BYTES) {
             const victim = entries.shift()!;
             size -= victim.size;
-            const file = path.join(this.directory, victim.name);
-            try {
-                if ((await fs.lstat(file)).isFile()) {
-                    // Two Windows writers can both successfully request deletion of
-                    // the same file. Claim its name once before counting the eviction.
-                    const retired = this.temporaryPath();
-                    await fs.rename(file, retired);
-                    this.stats.evicted++;
-                    // A concurrent trim can already have reaped an old temp file.
-                    await fs.unlink(retired);
-                }
-            } catch (error) { if (!missing(error)) throw error; }
+            await this.evict(victim);
         }
     }
 
-    private temporaryPath() {
-        return path.join(this.directory, `.cf-build-${randomUUID()}.tmp`);
+    private async evict(victim: Entry) {
+        // Windows can grant two rename or delete handles for one record.
+        // Agree on one exclusive claim across processes before touching the victim.
+        const claim = path.join(this.directory, ".cf-evict-" + victim.name);
+        try { await fs.writeFile(claim, "", { flag: "wx", mode: 0o600 }); }
+        catch (error) {
+            if ((error as NodeJS.ErrnoException).code === "EEXIST") return;
+            throw error;
+        }
+        try {
+            const file = path.join(this.directory, victim.name);
+            const stat = await fs.lstat(file);
+            if (!stat.isFile() || stat.mtimeMs !== victim.time || stat.size !== victim.size) return;
+            await fs.unlink(file);
+            this.stats.evicted++;
+        } catch (error) { if (!missing(error)) throw error; }
+        finally { await fs.unlink(claim).catch(error => { if (!missing(error)) throw error; }); }
     }
 
     private async store(key: string, record: Buffer) {
         await this.checkDirectory();
-        const temporary = this.temporaryPath();
+        const temporary = path.join(this.directory, `.cf-build-${randomUUID()}.tmp`);
         const handle = await fs.open(temporary, "wx", 0o600);
         try {
             try { await handle.writeFile(record); } finally { await handle.close(); }
