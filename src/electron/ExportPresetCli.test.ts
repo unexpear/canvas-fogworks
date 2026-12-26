@@ -31,6 +31,17 @@ test("built-in and file presets use CLI overrides regardless of flag position", 
     expect(parse("--preset", file).cache).toBe(false);
 });
 
+test("CLI preset keeps custom LOD levels and rejects overlapping distances", () => {
+    const parse = () => parsePackageArgs([project, output, "--preset", file]);
+    const lodLevels = [{ ratio: 75, error: 0.01, pixels: 240 }, { ratio: 45, error: 0.02, pixels: 80 }];
+    const preset = { ...BUILTIN_PRESETS.linux, cook: { ...BUILTIN_PRESETS.linux.cook, autoLod: true, lodLevels } };
+    writeFileSync(file, JSON.stringify(preset));
+    expect(parse().cook).toEqual(preset.cook);
+    lodLevels[1].pixels = lodLevels[0].pixels;
+    writeFileSync(file, JSON.stringify(preset));
+    expect(() => parse()).toThrow(/smaller diameter/);
+});
+
 test("bad preset files fail before an output gets created", async () => {
     const parse = (...args: string[]) => parsePackageArgs([project, output, "--preset", ...args]);
     expect(() => parse()).toThrow(/Missing/);
@@ -106,4 +117,32 @@ test("save gates use final streamed bytes and refuse incompatible builds before 
     expect(readdirSync(dir)).toEqual(["previous"]);
     await packageGame(project, output, { checkSaves, stream: true });
     expect(readFileSync(join(output, "game.cfgame.json"))).toEqual(readFileSync(checkSaves[1]));
+}, 60000);
+
+test("CLI exports a standalone update from the final streamed manifest and checks the previous update", async () => {
+    const { readGameUpdate } = await import("../runtime/GameUpdate");
+    const { checkSaveFile } = await import("./SaveCompatibility");
+    const parse = (...args: string[]) => parsePackageArgs([project, output, ...args]);
+    expect(() => parse("--update-from")).toThrow(/Missing previous/);
+    expect(() => parse("--update-from", "one", "--update-from", "two")).toThrow(/only one/);
+    const previous = join(dir, "original");
+    await packageGame(project, previous, { branding: { title: "Copper & Snow", version: "1.0.0" } });
+    writeFileSync(file, JSON.stringify({ ...BUILTIN_PRESETS.linux, cache: false, stream: true,
+        branding: { title: "Copper & Snow", version: "1.1.0" } }));
+    const prior = join(previous, "app", "game.html");
+    const args = parse("--update-from", prior, "--preset", file);
+    await expect(packageGame(project, output, { ...args, branding: undefined })).rejects.toThrow(/branding/);
+    await expect(packageGame(project, output, { ...args, branding: { title: "Other", version: "3.0.0" } })).rejects.toThrow(/title/);
+    await expect(packageGame(project, output, { ...args, branding: { title: "Copper & Snow", version: "1.0.0" } })).rejects.toThrow(/Increase/);
+    await packageGame(project, output, args);
+    const updates = readdirSync(output).filter(name => name.endsWith(".cfupdate"));
+    expect(updates).toHaveLength(1);
+    const published = join(output, updates[0]);
+    const update = readGameUpdate(readFileSync(published));
+    expect(update.fromGameId).toBe(JSON.parse(readFileSync(join(previous, "game.provenance.json"), "utf8")).manifestSha256);
+    expect(update.build).toMatchObject({ mode: "3d", serialized: readFileSync(join(output, "game.cfgame.json"), "utf8") });
+    if (update.build.mode !== "3d") throw new Error("Expected 3D content.");
+    expect(update.build.chunks!.length).toBeGreaterThan(0);
+    expect((await checkSaveFile(update.build, published)).compatible).toBe(true);
+    expect((await checkSaveFile(update.build, prior)).compatible).toBe(false);
 }, 60000);

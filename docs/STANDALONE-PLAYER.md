@@ -6,7 +6,7 @@ player as ordinary authored nodes. The exporter omits the template library and i
 travel with the game. The offline player reconstructs their runtime copies from ordered
 progress records without reading scene source files. The package format is unchanged.
 
-<!-- describes: src/electron/GameInstaller.ts, build/gameInstallerTools.cjs, src/electron/SaveCompatibility.ts, src/core/export/PlayerBranding.ts, src/electron/DesktopExport.ts, src/electron/GameBranding.ts, src/electron/GamePackager.ts, src/player, scripts/smoke-desktop.js, src/core/export/ExportPresets.ts, src/app/ExportPresetPanel.tsx, src/electron/GameAssetCook.ts, src/electron/GamePackageExport.ts, src/player3d, src/runtime/PackageProfile.ts, src/app/ElectronAPI.ts, scripts/package-game.js, scripts/playerExeEvidence.js, scripts/check-player-exe-evidence.js, scripts/packageSignature.js, scripts/check-package-signature.js, scripts/check-world-partition.js, scripts/smoke-player.js, scripts/smoke-player-blockout.js, scripts/smoke-player-acceptance.js, scripts/smoke-player-startup.js, package.json -->
+<!-- describes: src/runtime/GameUpdate.ts, src/runtime/GameProvenance.ts, src/electron/GameUpdateExport.ts, src/player3d/DesktopUpdates.ts, scripts/smoke-desktop-update.js, src/electron/GameInstaller.ts, build/gameInstallerTools.cjs, src/electron/SaveCompatibility.ts, src/core/export/PlayerBranding.ts, src/electron/DesktopExport.ts, src/electron/GameBranding.ts, src/electron/GamePackager.ts, src/player, scripts/smoke-desktop.js, src/core/export/ExportPresets.ts, src/app/ExportPresetPanel.tsx, src/electron/GameAssetCook.ts, src/electron/GamePackageExport.ts, src/player3d, src/runtime/PackageProfile.ts, src/app/ElectronAPI.ts, scripts/package-game.js, scripts/playerExeEvidence.js, scripts/check-player-exe-evidence.js, scripts/packageSignature.js, scripts/check-package-signature.js, scripts/check-world-partition.js, scripts/smoke-player.js, scripts/smoke-player-blockout.js, scripts/smoke-player-acceptance.js, scripts/smoke-player-startup.js, package.json -->
 <!-- Reviewed 2026-12-19. Version tags now package the editor. Standalone game packaging and its Windows acceptance requirements are unchanged. -->
 <!-- re-read 2026-10-20: the 3D player draws schema 91 fog, particle emitters and light strings through the same buildFrame3D and emitWebGL3D path as the editor. Package version 1 and the EXE evidence gate are unchanged. F1 stays open. -->
 <!-- re-read 2026-10-04: the editor can author save migrations on the document. Provenance stamps null publisher, signature and certificate. check:package-signature fail-closes when any of those are missing. --world-partition attaches a caller-supplied cell table after --stream. The packaged player does not page those cells from the camera. Package version 1 and the EXE evidence gate are unchanged. F1 stays open. -->
@@ -114,7 +114,8 @@ hash and player progress identity intact.
 `textureCompression` accepts `"none"` (default), `"bc1"`, `"bc3"` or `"etc1"`. `meshRatio`
 accepts 100 (default), 75, 50 or 25 percent of triangles to keep for the near mesh.
 `autoLod` defaults to false. Enable it for up to two lighter meshes at smaller screen sizes.
-See [3D asset cooking](3D-FOUNDATION.md#asset-cooking-for-games) for eligibility.
+The optional `cook.lodLevels` array sets triangle percentages, allowed errors and
+switch diameters. See [3D asset cooking](3D-FOUNDATION.md#asset-cooking-for-games) for an example and eligibility.
 
 Omit `cook` to keep original assets. Set `maxTextureSize` to 0 for full size or
 choose 512, 1024, 2048 or 4096. Turning off `optimize` leaves the size limit active.
@@ -133,10 +134,71 @@ settings. An incompatible file stops the build before it writes game files.
 npm run package:game -- game.vde next-build --preset linux --stream --check-save previous/app/game.html --check-save previous-save.json
 ```
 
-A previous game HTML or `game.cfgame.json` checks identity, migration coverage,
+A previous game HTML, `.cfupdate` or `game.cfgame.json` checks identity, migration coverage,
 level keys and player IDs. Provenance alone supplies a claimed build ID. Check
 real save JSON to verify that active and visited levels can restore. Preserve
 the HTML or manifest with each release for future comparisons.
+
+## Desktop game updates and rollback
+
+A Windows or Linux game with **Game → Install update…** can apply a local
+`.cfupdate` file. Both 2D and 3D players support this. If the game lacks that
+menu, distribute a new full desktop build first.
+
+The file contains the full game data and assets, including embedded fonts and
+3D stream chunks. The installed player supplies the executable, scripts and
+app icon. Ship a new full build for engine changes, new player capabilities
+or changes to that packaging. Updates have a 128 MiB file limit and use the
+existing package and streaming limits. They are unsigned. Get them from a
+trusted source. The checksum detects damage and cannot establish who made a file.
+
+### Create an update
+
+1. Keep a copy of the previous game HTML, 3D manifest, provenance file or
+   `.cfupdate`. You can also use **Game → Copy game ID** in the installed game.
+   Keep separate records if cooking produces different game IDs for each target.
+2. Change the game content. In **Folders → Export → Preset settings** use the
+   same **Custom game branding** title and a higher version, such as `1.2.0`
+   after `1.1.0`. A version change alone leaves the game ID unchanged and
+   cannot produce a content update.
+3. If players should keep their progress, add the previous ID and supported
+   save versions under **Save migrations**. [Test a real save](GAMEPLAY-FOUNDATIONS.md#checking-save-compatibility)
+   with the same export settings before distributing an update.
+4. In **Folders → Export → Desktop game update** choose the player mode.
+   Paste the previous game ID or leave the field blank to select a file.
+   Click **Export game update…**, choose the output folder and, if requested,
+   select the previous build. Share the resulting `.cfupdate` with players
+   running that exact build. Make one file per starting ID.
+
+For a 3D game the CLI adds the update beside the normal build outputs. Supply
+a preset with branding such as the [example above](#share-export-presets).
+`--update-from` accepts a previous file or the full lowercase game ID.
+
+```sh
+npm run package:game -- game.vde build-1.2 --preset Fogworks-Compact.json --update-from build-1.1/app/game.html --check-save player-save.json
+```
+
+### Install or roll back
+
+1. Save progress before switching versions. In **Game → Install update…** open
+   the file and check the versions and migration notice. The player checks the
+   title, mode, starting game ID, version and file contents. It starts the new
+   game in a hidden window and switches after the first frame. Cancellation or
+   a failed install leaves the current game open.
+2. Load progress in the new game. Its own save takes priority. If that slot is
+   absent, the player tries the immediate predecessor when permitted by a
+   migration, then other allowed sources. Saving writes a separate slot.
+3. **Game → Roll back…** returns to the previous working version, or the bundled
+   game if no older update remains. **Restore bundled version** goes directly
+   to the installed original. Saves from all versions remain on disk. Progress
+   made in a later version is not copied backwards.
+
+The player stores updates under `game-updates-v1` in its per-user profile.
+Each original release has a separate folder. Normal installs retain one
+previous working version. If the active update is damaged at startup, the
+player tries that fallback and then the bundled original, showing a warning.
+A rollback discards the newer content as a fallback. Keep update files to
+reinstall them later. The player never downloads updates automatically.
 
 ## Game build cache
 
@@ -149,7 +211,8 @@ off **Use game build cache** in the editor to bypass both reads and writes.
 The cache stores 2D transition targets, 3D level analysis, model dependency lists,
 cooked assets and package provenance. Keys include the exporter fingerprint, input
 content and relevant options. Cooked products also depend on the target, optimization
-switch, texture limit, compression format and triangle target. Builds still read source files and sidecars, enforce path and size
+switch, texture limit, compression format, triangle target and custom LOD settings.
+Builds still read source files and sidecars, enforce path and size
 limits and validate the final package. A sidecar edit changes the final package even
 if the model’s dependency list is reusable.
 
@@ -282,8 +345,10 @@ The host reuses `PlayerSession3D`, shared loaders, the fixed-step solver and Web
 It has no React/editor/Action dependency or editor preload. The desktop window enables sandboxing,
 context isolation and web security, with Node integration disabled. It denies permissions,
 downloads, new windows and navigation. Requests are limited to the game HTML and embedded data/blob
-resources. The HTML CSP also denies network connections. The desktop host loads the same file URL
-that it checks for requests and main-frame IPC. The preload allows reads and writes to the game's
+resources. The HTML CSP also denies network connections. The host checks requests
+and main-frame IPC against the exact URL it loads. The bundled game uses a
+file URL. Updated content uses `fogworks-game://player/game.html` in an
+isolated, in-memory session with the installed game's HTML template. The preload allows reads and writes to the game's
 bounded save slot and reads of declared package streams by ID. The main process selects the paths.
 
 SHA-256 verification checks the embedded package bytes before starting the player. The expected
@@ -298,6 +363,8 @@ signature or a trusted-update mechanism. Anonymous unsigned distribution is unch
 `npm run smoke:desktop` drives the installed editor bundles through the real
 preload and native export handlers. It launches the two resulting games and
 checks 2D progress restore and 3D presentation with streamed assets.
+`smoke-desktop-update.js` drives their native install and rollback commands
+and checks the 2D save slots on both sides of a version switch.
 
 `npm run smoke:player-blockout` exports into a path containing `~`, as found in short Windows
 profile names. The test opens the game, saves progress, reopens it and restores the saved position

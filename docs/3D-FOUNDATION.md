@@ -8,7 +8,7 @@ Use the [project library](PRODUCTION-WORK.md#project-library) to find models and
 environments, reload or relink their sources, and place linked 3D hierarchies. A plain
 parent of 3D nodes receives an identity transform on capture so its offset moves the group.
 
-<!-- describes: src/core/document, src/core/runtime, src/core/import, src/runtime, src/renderer -->
+<!-- describes: src/core/document, src/core/runtime, src/core/import, src/runtime, src/renderer, src/core/geometry/MeshCollision3D.ts, src/app/Asset3DImportWorkflow.ts, src/app/ThreeDInspector.tsx, src/electron/MeshCollisionExport.test.ts -->
 <!-- Reviewed 2026-12-19. Project switches clear pending camera and gizmo drags. The bitmap cache applies to the 2D renderer. The 3D material and streaming paths are unchanged. -->
 <!-- Reviewed 2026-12-19. Game provenance accepts prerelease app versions. Package format and 3D behavior are unchanged. -->
 <!-- re-read 2026-10-20: schema 91 adds optional Spatial3D fog, particles and lightString. The renderer adds per-pixel clustered point lights, distance and height fog, CPU-evaluated billboard particles and generated light-string geometry with bulb lights. In-fog glow is fake additive sprites. Meshes, collision and import are unchanged. -->
@@ -29,6 +29,77 @@ parts still need correctly rotated normals. The WebGL renderer factors out colum
 lengths before inverting the lighting transform, then restores relative inverse
 scales. Singular transforms retain the fallback. HDR exposure scales decoded linear
 samples before environment lighting.
+
+## Generate collision for imported 3D models
+
+Use a box for a crate or floor and a sphere for a ball. Each model placement
+can have its own shape. Fitting leaves the mesh, pivot, child transforms,
+animation and other placements intact.
+
+### Fit a collider
+
+1. Save the project. Under **Folders → Import**, choose **Find glTF/GLB models…**
+   and pick a folder.
+2. Set **Generate collision** to **Fit box** or **Fit sphere**, then select a
+   model. One undo removes the whole import. Leave the setting **Off** (the
+   default) if the model only needs to be visible.
+3. To fit an existing placement, select it in the **3D workspace**. Under
+   **Mesh collision**, choose **Shape**, set **Padding** in local units and click
+   **Generate collider**. A dashed mint outline in the viewport shows the
+   selected collider while editing. Check the size or radius and local center
+   in the inspector.
+4. Use **Refit collider** after changing the model, import scale or up axis.
+   Enter the desired padding each time. Switching shape offers **Replace with
+   box** or **Replace with sphere**. **Remove** clears the shape. These edits
+   support undo and redo.
+
+The project stores the resulting shape, including any padding. Reloading the
+source preserves that shape until you refit. If a reload fails, fix the source
+and reload before fitting again. An invalid fit leaves an existing shape in
+place. When fitting during import fails, choose **Off** to import the visual
+model alone.
+
+### Check the result in Play
+
+A plain model with a fitted collider blocks moving bodies. Use **Runtime
+entity → Body** to set **dynamic** for a moving actor or **static** for a
+solid obstacle. Leave Body blank on a model with area events to let actors
+enter it. Goal and deadly models use the shape as a trigger.
+
+Boxes follow the placement and parent transforms. A sphere stays round under
+uneven scaling, so the radius uses the largest absolute scale at each level
+of the hierarchy. Both centers follow rotation, translation and signed scale.
+Try the approach to an obstacle from several directions and check that
+intended passages are still open.
+
+### What the fit covers
+
+The fit combines the full-detail triangles of all mesh instances in the
+imported pose, including the glTF hierarchy and import settings. Unused
+vertices are ignored. The center is the midpoint of the local bounds. A box
+follows those bounds and a sphere reaches the farthest referenced vertex
+from that center. Each box half-extent and sphere radius has a minimum of
+0.01 local units before adding padding. For example, padding of 0.1 adds
+0.2 to the full width of a box and 0.1 to a sphere's radius.
+
+One shape covers the entire model, including gaps between pieces. For
+doorways or other concave objects, fit separate placements or use blockout
+solids around the opening. The shape stays fixed across animation poses,
+[mesh LOD switches](#asset-cooking-for-games) and export optimizations. Fitting
+accepts up to 8,192 instances and 4 million triangle indices in total,
+counting each placement of a repeated primitive.
+
+### Prefabs and compatibility
+
+A fitted shape is part of the node's spatial data. Changing it on a prefab
+instance creates a local override. Apply the edit to the prefab to share it,
+or keep the override for just that instance. Rebuild the game and check save
+compatibility when changing collision in a released level.
+
+Schema 94 supports an optional local `spatial3d.collider.center`. Shapes without
+it retain the original pivot-centered behavior. Older builds may ignore the
+offset during play or discard it on edit even if they accept the project.
+Keep a backup and use a matching editor and exported player for offset shapes.
 
 ## Asset cooking for games
 
@@ -69,13 +140,38 @@ percentage to keep. Boundaries and the error limit can prevent reaching it.
 to generate up to two smaller triangle sets for each eligible primitive. A
 `meshRatio` of 100 keeps the original near geometry. Other ratios reduce the
 near mesh first. Each additional level shares the near mesh's vertex attributes,
-locks its borders and targets a percentage of its triangle count.
+locks its borders and targets a percentage of its triangle count. Presets that
+enable automatic LODs without custom settings use these defaults.
 
 | Estimated diameter in viewport pixels | Target triangle count | Normalized error limit |
 | --- | --- | --- |
 | Above 160 | Near mesh | As selected above |
 | Above 64 through 160 | 50% of near | 0.02 |
 | Up to 64 | 25% of near | 0.04 |
+
+Open **Folders → Export → Preset settings**, choose a cooking target and enable
+**Automatic mesh LODs**. Choose one or two lower detail levels. For each level,
+set **Triangles (%)** to a whole percentage from 1 to 99, **Error** to a
+normalized tolerance from 0 to 1, and **Pixels** to the largest projected
+diameter for that level, a whole number from 1 to 16,384. A lower tolerance
+preserves more detail and can prevent any reduction. A second level needs a
+smaller percentage and diameter and the same or greater error tolerance.
+**Reset LOD defaults** restores the table above. Turning off automatic LODs
+clears the overrides from the draft.
+
+The CLI reads the same settings from an exported preset. This example keeps
+the original near mesh and requests a single level at 120 pixels or smaller.
+Put this object in the preset's `cook` field.
+
+```json
+{
+  "target": "linux",
+  "optimize": true,
+  "maxTextureSize": 2048,
+  "autoLod": true,
+  "lodLevels": [{ "ratio": 40, "error": 0.03, "pixels": 120 }]
+}
+```
 
 The frame builder estimates the diameter of each instance's bounding sphere
 using its transform, the camera projection and the viewport height. Orthographic
@@ -84,8 +180,12 @@ share the selected indices. A sphere touching the near plane keeps full detail.
 Missing levels use the nearest available finer mesh.
 
 The cooker appends standard glTF index accessors and stores their IDs in
-`primitive.extras.canvasFogworksLods`. Other glTF readers can draw the base
-primitive. A malformed chain produces a diagnostic and leaves the base drawable.
+`primitive.extras.canvasFogworksLods`. Custom diameters travel in the matching
+`canvasFogworksLodPixels` array. Only levels with fewer triangles are stored.
+If a strict first level prevents reduction, the next custom level can still
+use its own diameter. Other glTF readers can draw the base primitive. A malformed
+chain produces a diagnostic and leaves the base drawable. The cooker preserves
+existing chains. To regenerate them with new settings, export the original source.
 The extra indices count against file and package limits, including external
 `.bin` files. The export summary reports generated levels and those dropped for
 size. The original project and collision shapes stay unchanged.

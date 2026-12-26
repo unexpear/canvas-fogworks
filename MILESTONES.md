@@ -5,6 +5,11 @@
 > Status reconciled **2026-09-05** against the shared animation-controller implementation and the 2026-08-21
 > mutation-battery close-out; engine **v0.0.5**, schema **94**.
 
+**2026-12-26 game maintenance.** Artists can set per-preset LOD targets and
+[fit collision to imported models](docs/3D-FOUNDATION.md#generate-collision-for-imported-3d-models).
+Desktop games accept [offline content updates](docs/STANDALONE-PLAYER.md#desktop-game-updates-and-rollback)
+with a first-frame check, rollback and separate progress slots.
+
 **2026-12-26 game delivery.** [Cooking](docs/3D-FOUNDATION.md#asset-cooking-for-games)
 generates optional mesh LODs and BC1, BC3 or ETC1 mipmaps. The editor exports
 per-user Windows and Linux game installers. Authors can [check existing saves](docs/GAMEPLAY-FOUNDATIONS.md#checking-save-compatibility)

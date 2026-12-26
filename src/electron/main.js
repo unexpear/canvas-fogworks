@@ -26,7 +26,8 @@ const { publishDesktopGame } = require("./DesktopExport");
 const { parseGameExportOptions } = require("../core/export/ExportPresets");
 const { projectSource, projectSourceStamps, selectedProjectScene, readProjectScene, modelSidecar } = require("./projectSources");
 const { linkedLevelPath, readLinkedLevel } = require("./linkedLevel");
-const { collectGameLevels, publishGameHtml } = require("./GameHtmlExport");
+const { prepareGameUpdate } = require("./GameUpdateExport");
+const { collectGameLevels, publishGameHtml, publishGameFile } = require("./GameHtmlExport");
 const { collectGamePackage, externalizePackageStreams, fontPayloadsFromJson, game3DHtml, buildGameProvenance, GameBuildCache } = require("./GamePackageExport");
 const fs = require("fs");
 const zlib = require("zlib");
@@ -1011,7 +1012,7 @@ function gameBuild(options) {
 }
 
 async function exportPlayer(event, folder, content, sourceProjectPath, options,
-    { mode, fonts, desktop = false, stream = false, installer = false, review = false }) {
+    { mode, fonts, desktop = false, stream = false, installer = false, review = false, update = false, fromId }) {
     if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error("Unapproved game export sender.");
     if (!review && !approvedExportFolders.has(folder)) throw new Error("Choose an export folder first.");
     if (sourceProjectPath && !approvedSavePaths.has(sourceProjectPath)) throw new Error("Unapproved game project path.");
@@ -1025,17 +1026,30 @@ async function exportPlayer(event, folder, content, sourceProjectPath, options,
         if (sources.cook && sources.cook.target !== host) throw new Error("Choose the " + host + " target or Original assets.");
     }
     let previous;
-    if (review) {
+    if (update) {
+        if (!branding) throw new Error("Set a game title and version before exporting an update.");
+        if (typeof fromId !== "string" || (fromId && !/^[a-f0-9]{64}$/.test(fromId))) throw new Error("Invalid previous game ID.");
+        previous = fromId;
+    }
+    if (review || (update && !previous)) {
         const selection = await dialog.showOpenDialog(mainWindow, {
-            title: "Check save compatibility", properties: ["openFile"],
-            filters: [{ name: "Player save or previous game", extensions: ["json", "html"] }]
+            title: update ? "Choose previous game build" : "Check save compatibility", properties: ["openFile"],
+            filters: [update ? { name: "Previous game or update", extensions: ["html", "json", "cfupdate"] }
+                : { name: "Player save or previous game", extensions: ["json", "html", "cfupdate"] }]
         });
         if (selection.canceled || !selection.filePaths.length) return null;
         previous = selection.filePaths[0];
     }
+    const publishUpdate = async build => {
+        const prepared = await prepareGameUpdate(build, branding, previous);
+        const destination = resolveInsideFolder(folder, prepared.filename);
+        const file = await publishGameFile(destination, prepared.bytes);
+        return { ...result(file, prepared.gameId), update: prepared.message };
+    };
     let html, chunks, gameId;
     if (mode === "2d") {
         const game = await collectGameLevels(sourceProjectPath, content, sources.cache, sources.cook, sources.onCook);
+        if (update) return publishUpdate({ mode, game });
         if (review) return checkSaveFile({ mode, game }, previous);
         if (options != null) gameId = gameBuildId({ mode, game });
         const bundle = await fs.promises.readFile(path.join(__dirname, "..", "app", "player.js"));
@@ -1044,6 +1058,7 @@ async function exportPlayer(event, folder, content, sourceProjectPath, options,
         if (!sourceProjectPath) throw new Error("Save the project before exporting a 3D game.");
         let serialized = await collectGamePackage(sourceProjectPath, content, { ...sources, fontPayloads: fontPayloadsFromJson(fonts) });
         if (stream) ({ serialized, chunks } = externalizePackageStreams(serialized));
+        if (update) return publishUpdate({ mode, serialized, chunks });
         if (review) return checkSaveFile({ mode, serialized, chunks }, previous);
         const bundle = await fs.promises.readFile(path.join(__dirname, "..", "app", "player3d.js"));
         const provenance = await buildGameProvenance(serialized, { appVersion: pkg.version, sourceRevision: null }, sources.cache);
@@ -1065,6 +1080,8 @@ ipcMain.handle("export-game-3d", (event, folder, content, project, fonts, option
     exportPlayer(event, folder, content, project, options, { mode: "3d", fonts }));
 ipcMain.handle("export-desktop-game", (event, folder, content, project, options, mode, fonts, stream, installer) =>
     exportPlayer(event, folder, content, project, options, { mode, fonts, desktop: true, stream, installer }));
+ipcMain.handle("export-game-update", (event, folder, content, project, options, mode, fromId, fonts, stream) =>
+    exportPlayer(event, folder, content, project, options, { mode, fonts, stream, update: true, fromId }));
 ipcMain.handle("check-game-save", (event, content, project, options, mode, fonts, stream) =>
     exportPlayer(event, null, content, project, options, { mode, fonts, stream, review: true }));
 

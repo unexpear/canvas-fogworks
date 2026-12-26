@@ -49,7 +49,7 @@ export function SaveCheckPanel({ api, options, stream, disabled, setBusy, conten
         <button style={control} disabled={disabled} onClick={check}>
             {checking ? "Checking…" : "Check save compatibility…"}
         </button>
-        <small>Choose a player save, game HTML, manifest or provenance JSON. Uses the current preset. No saves are changed.</small>
+        <small>Choose a player save, game HTML, update, manifest or provenance JSON. Uses the current preset. No saves are changed.</small>
         {report && <div role={ok ? "status" : "alert"} style={{ userSelect: "text", color: ok ? "#95e1bf" : "#ffbfab" }}>
             {typeof report === "string" ? report : <>
                 <strong>{report.kind === "save" ? "Save" : "Build"} check {ok ? "passed" : "failed"}</strong>

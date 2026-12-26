@@ -4,8 +4,9 @@
  */
 import React, { useEffect, useRef, useState } from "react";
 import { gameIcon } from "./GameIcon";
-import { BUILTIN_PRESETS, CookOptions, ExportPreset, MESH_RATIOS, parseExportPreset, parseGameExportOptions,
-    PRESET_FILE_LIMIT, PRESET_NAME_LIMIT, readExportPreset, TEXTURE_LIMITS } from "../core/export/ExportPresets";
+import { BUILTIN_PRESETS, CookOptions, DEFAULT_LOD_LEVELS, ExportPreset, MAX_LOD_PIXELS, MeshLodLevel,
+    MESH_RATIOS, parseExportPreset, parseGameExportOptions, PRESET_FILE_LIMIT, PRESET_NAME_LIMIT,
+    readExportPreset, TEXTURE_LIMITS } from "../core/export/ExportPresets";
 
 export const PRESET_STORAGE = "canvas-fogworks.export-presets.v1";
 const LIMIT = 32;
@@ -83,6 +84,54 @@ const field: React.CSSProperties = {
 const row: React.CSSProperties = { display: "flex", flexWrap: "wrap", gap: 4 };
 const button: React.CSSProperties = { ...field, width: "auto", flex: "1 0 auto", background: "#28293e", cursor: "pointer" };
 const hint: React.CSSProperties = { color: "#b0b4cc", fontSize: 10, overflowWrap: "anywhere" };
+
+function MeshLodFields({ cook, change }: { cook: CookOptions; change: (options: CookOptions) => void }) {
+    const { lodLevels, ...defaults } = cook;
+    const levels = lodLevels ?? DEFAULT_LOD_LEVELS;
+    const set = (index: number, key: keyof MeshLodLevel, value: number) => {
+        change({ ...cook, lodLevels: levels.map((level, i) => i === index ? { ...level, [key]: value } : level) });
+    };
+    const count = (size: number) => {
+        const first = levels[0];
+        const next = { ratio: Math.max(1, Math.floor(first.ratio / 2)), error: Math.min(1, first.error * 2),
+            pixels: Math.max(1, Math.round(first.pixels * 0.4)) };
+        change({ ...cook, lodLevels: size === 1 ? [first] : [first, next] });
+    };
+    return <>
+        <label><input type="checkbox" aria-label="Automatic mesh LODs" checked={!!cook.autoLod}
+            onChange={e => change({ ...defaults, autoLod: e.target.checked })} /> Automatic mesh LODs</label>
+        <div style={hint}>Generate lighter versions of the chosen mesh. The player selects detail by size on screen.</div>
+        {cook.autoLod && <>
+            <label>Mesh LOD levels
+                <select aria-label="Mesh LOD levels" style={field} value={levels.length} onChange={e => count(Number(e.target.value))}>
+                    <option value={1}>1 lower detail level</option>
+                    <option value={2}>2 lower detail levels</option>
+                </select>
+            </label>
+            {levels.map((level, i) => {
+                const label = "LOD " + (i + 1);
+                const input = (key: keyof MeshLodLevel, title: string, min: number, max: number) =>
+                    <label style={{ minWidth: 0, gridColumn: key === "error" ? "1 / -1" : undefined }}>{title}
+                        <input type="number" style={field} aria-label={label + " " + title.toLowerCase()}
+                            step={key === "error" ? "any" : 1} min={min} max={max}
+                            value={Number.isFinite(level[key]) ? level[key] : ""}
+                            onChange={e => set(i, key, e.target.valueAsNumber)} />
+                    </label>;
+                return <fieldset key={i} style={{ ...panel, margin: 0 }}>
+                    <legend>{label}</legend>
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 4 }}>
+                        {input("ratio", "Triangles (%)", 1, 99)}
+                        {input("pixels", "Pixels", 1, MAX_LOD_PIXELS)}
+                        {input("error", "Error", 0, 1)}
+                    </div>
+                </fieldset>;
+            })}
+            <div style={hint}>Each percentage uses the near mesh as its base. Lower error preserves more detail
+                (0–1). Pixels set the largest on-screen diameter for each level.</div>
+            <button type="button" style={button} disabled={!lodLevels} onClick={() => change(defaults)}>Reset LOD defaults</button>
+        </>}
+    </>;
+}
 
 export function ExportPresetPanel({ controls, busy }: { controls: ReturnType<typeof useExportPresets>; busy: boolean }) {
     const { library, records, active, draft, setDraft, notice, setNotice, update } = controls;
@@ -223,9 +272,7 @@ export function ExportPresetPanel({ controls, busy }: { controls: ReturnType<typ
                         </select>
                     </label>
                     <div style={hint}>Static indexed meshes only. Borders and detail can keep the count above the target. Review the result before shipping.</div>
-                    <label><input type="checkbox" aria-label="Automatic mesh LODs" checked={!!draft.cook.autoLod}
-                        onChange={e => patch({ cook: { ...draft.cook!, autoLod: e.target.checked } })} /> Automatic mesh LODs</label>
-                    <div style={hint}>Generate up to two lighter versions of the chosen mesh. The player selects detail by size on screen.</div>
+                    <MeshLodFields cook={draft.cook} change={cook => patch({ cook })} />
                 </>}
                 {!draft.cook && <div style={hint}>Select a cooking target to enable GPU compression, mesh simplification and automatic LODs.</div>}
                 <label><input type="checkbox" aria-label="Stream 3D assets in desktop and CLI" checked={draft.stream}

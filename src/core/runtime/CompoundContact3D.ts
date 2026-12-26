@@ -2,6 +2,7 @@
 import type {CollisionShape3D,Contact3D} from "./Collision3D";
 import {ConvexHull3D,ContactSphere3D,convexContact3D,sphereConvexContact3D,transformedHull3D} from "./ConvexContact3D";
 import {generateBlockout} from "../geometry/Blockout3D";
+import {colliderCenter3D} from "../geometry/MeshCollision3D";
 import {nodeMatrix} from "../import/Gltf";
 type V=[number,number,number];
 type Bound={min:V;max:V};
@@ -18,7 +19,8 @@ function parts(shape:CollisionShape3D):Part[]{
         if(shape.convexParts.length>256)throw new Error("Compound contact exceeds 256 convex parts.");
         return shape.convexParts.map(hull=>({hull,bounds:bounds(hull)}));
     }
-    const {collider,transform:{position:p,rotation:q,scale:s}}=shape;if(!collider)return [];
+    const {collider,transform:{rotation:q,scale:s}}=shape;if(!collider)return [];
+    const p=colliderCenter3D(shape.transform,collider);
     if(collider.kind==="sphere"){
         // Match the established sphere contract: nonuniform scale uses its largest magnitude.
         const radius=collider.radius*Math.max(Math.abs(s.x),Math.abs(s.y),Math.abs(s.z)),center:V=[p.x,p.y,p.z];

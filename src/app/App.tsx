@@ -145,11 +145,11 @@ import { buildFrame3D } from "../renderer/Scene3D";
 import { HdrEnvironmentImage } from "../renderer/HdrEnvironment";
 import { disposeWebGL3D, emitWebGL3D, invalidateWebGL3DSource, lastWebGL3DFailure,
     pickWebGL3D } from "../renderer/emitWebGL3D";
-import { buildRotateGizmo3D, buildTranslateGizmo3D, copySpatial3D, GizmoMode3D, GizmoSpace3D,
+import { buildRotateGizmo3D, buildTranslateGizmo3D, copySpatial3D, GizmoMode3D, GizmoSpace3D, meshColliderPath3D,
     hitRotateGizmo3D, hitTranslateGizmo3D, RotateHandle3D, rotatedSpatial3D, scaledSpatial3D,
     TranslateHandle3D, translatedSpatial3D } from "../renderer/Gizmo3D";
-import { emitRotateGizmo3D, emitScaleGizmo3D, emitTranslateGizmo3D } from "../renderer/emitGizmo3D";
-import { Spatial3D } from "../core/document/Spatial3D";
+import { emitMeshCollider3D, emitRotateGizmo3D, emitScaleGizmo3D, emitTranslateGizmo3D } from "../renderer/emitGizmo3D";
+import { Collider3D, Spatial3D } from "../core/document/Spatial3D";
 import { interact3D } from "../core/runtime/Gameplay3D";
 import { interactGameplay2D } from "../core/runtime/GameplaySession";
 import { InputDevices } from "../core/runtime/InputDevices";
@@ -1797,6 +1797,9 @@ export function App() {
                     if (gizmoMode3d === "scale") emitScaleGizmo3D(host, axes);
                     else emitTranslateGizmo3D(host, axes);
                 }
+                if (selected && !es.playing) {
+                    emitMeshCollider3D(host, meshColliderPath3D(doc, frame3d, selected, host.clientWidth, host.clientHeight));
+                }
             } else {
                 const former3d = canvasRef.current.firstElementChild as HTMLCanvasElement | null;
                 if (canvasRef.current.dataset.vdeBackend === "webgl3d" && former3d) {
@@ -2230,7 +2233,7 @@ export function App() {
     }, [selectedNodeId, dispatcher, refresh]);
 
     /** Import one glTF/GLB as stable authored identity plus transient decoded mesh data. */
-    const import3D = useCallback(async (filePath: string, name: string, loaded: LoadedAsset3D) => {
+    const import3D = useCallback(async (filePath: string, name: string, loaded: LoadedAsset3D, kind?: Collider3D["kind"]) => {
         const api = window.electronAPI;
         const projectFilePath = currentFilePathRef.current;
         if (!api || !projectFilePath) throw new Error("Save the project before importing a 3D model.");
@@ -2241,12 +2244,14 @@ export function App() {
             throw new Error("The project moved during import. Choose the file again to resolve its new path.");
         }
         const doc = dispatcher.getDocument();
-        const plan = asset3DImportActions(doc, relative, name, generateUUID, loaded.materials);
-        if (dispatcher.dispatchAction(new TransactionAction(doc, "import-3d", plan.actions)).success) {
-            if (!plan.importSettings) assetCache.install(projectFilePath, { kind: "mesh", source: relative, ids: [plan.assetId], mesh: loaded.mesh });
-            es.selectedNodeIds = [plan.modelId];
-            setWorkspace("3d");
+        const plan = asset3DImportActions(doc, relative, name, generateUUID, loaded.materials,
+            kind && { kind, sourceInstances: loaded.mesh.instances });
+        if (!dispatcher.dispatchAction(new TransactionAction(doc, "import-3d", plan.actions)).success) {
+            throw new Error("Could not import this model. Check the project and asset limits.");
         }
+        if (!plan.importSettings) assetCache.install(projectFilePath, { kind: "mesh", source: relative, ids: [plan.assetId], mesh: loaded.mesh });
+        es.selectedNodeIds = [plan.modelId];
+        setWorkspace("3d");
         refresh();
     }, [assetCache, dispatcher, es, refresh]);
 
@@ -3423,6 +3428,7 @@ export function App() {
                                     node={node as Node}
                                     assets={dispatcher.getDocument().assets3d ?? []}
                                     meshes={assetCache.meshes}
+                                    assetFailures={assetCache.failures}
                                     onChange={(spatial, coalesce) => {
                                         const current = dispatcher.getDocument();
                                         if (!current.nodes.get(selectedNodeId)?.spatial3d) return;

@@ -130,6 +130,16 @@ Asset `source` values are bounded, normalized project-relative paths. They are p
 reimport, not identity; scene references use `Asset3D.id`. References are allowed to be unresolved
 so an asset removal leaves an inert component rather than a document that cannot be opened.
 
+### Local collider center (schema 94)
+
+Both box and sphere shapes accept a finite `spatial3d.collider.center` vector
+in node-local units. Omitting it places the center at the pivot. [Fitting a
+mesh](3D-FOUNDATION.md#generate-collision-for-imported-3d-models) stores dimensions
+including padding and the center. The project keeps these values across source
+reloads. Refit to change them. Older readers may ignore an offset or discard it
+when editing. Export with a matching player. LOD targets live in export presets
+and installed content updates live in the desktop player's profile.
+
 ### Import settings (schema 94)
 
 Migration from 93 only updates the version. `Asset3D.importSettings` is optional.

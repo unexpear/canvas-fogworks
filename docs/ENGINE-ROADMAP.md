@@ -203,7 +203,8 @@ explicitly called the full gate. Every slice also obeys section 7's common defin
 ### ENG-01 — Standalone runtime and game distribution
 
 **State:** partial; 2D/3D HTML export, editor packaging, branded Windows and Linux 2D and 3D desktop
-builds and per-user installers from the editor, save checks against previous releases,
+builds and per-user installers from the editor, [offline content updates and rollback](STANDALONE-PLAYER.md#desktop-game-updates-and-rollback),
+save checks against previous releases,
 custom font embedding, profile diagnostics, unsigned provenance, a clean-profile
 acceptance smoke, on-demand buffer/image/HDR chunks and `check:player-exe-evidence` exist. The
 checker does not record a clean-machine pass. `check:package-signature` rejects a missing
@@ -217,7 +218,7 @@ real publisher remain open. See [Standalone player](STANDALONE-PLAYER.md).
   Preserve the existing HTML export. Reuse the current host technology initially unless the
   extraction spike demonstrates a blocker; native player replacement is a separate decision.
 - **Expansion:** debug/release configurations, additional GPU texture formats, content chunks,
-  patch/rollback, launcher settings, error reports and automated upgrade testing.
+  signed update delivery, incremental patches, launcher settings and error reports.
 - **Depends:** ENG-02 minimal manifest, ENG-03 host lifecycle, ENG-18 security and ENG-19 QA.
   These minimum contracts can land together; do not wait for their full programmes.
 - **Acceptance:** export an owned two-level scene with animated mesh, material textures,
@@ -239,7 +240,9 @@ provenance. Shared export presets now select platform-specific PNG compression,
 3D texture and HDR resizing and glTF index packing. The [export presets](PRODUCTION-WORK.md#cook-assets-and-save-export-presets)
 offer BC1, BC3 and ETC1 mipmaps and automatic simplification of static indexed
 meshes. The player selects up to two extra detail levels by projected size.
-Artist-authored thresholds, deforming mesh LODs and platform certification remain open.
+Presets control the triangle targets, allowed errors and screen thresholds.
+Imports and existing model placements can [fit a box or sphere](3D-FOUNDATION.md#generate-collision-for-imported-3d-models).
+Deforming mesh LODs, convex decomposition and platform certification remain open.
 **Phases:** minimal F1; F4/F5. **Role:** tools/asset engineering.
 
 - **First slice:** explicit reachable-dependency manifest with asset ID, kind, source,
@@ -247,7 +250,7 @@ Artist-authored thresholds, deforming mesh LODs and platform certification remai
   confinement and redistributable inclusion. Preserve IDs across relocation and reimport.
 - **Expansion:** incremental dependency graph, versioned derived-data cache, background
   jobs, cancellation, source-change detection, cache eviction, texture compression, mipmaps,
-  generated LOD/colliders, thumbnails, searchable content browser and reference repair.
+  per-model LOD overrides, compound collision fitting, thumbnails, searchable content browser and reference repair.
   Add formats only with a documented fidelity matrix; never silently discard unsupported data.
 - **Depends:** document contracts, ENG-18 input limits, ENG-16 measurement; renderer/physics
   consumers define compiled formats rather than importers inventing incompatible copies.

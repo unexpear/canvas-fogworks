@@ -36,7 +36,7 @@ function streamCatalogFromHtml(html) {
     return streamCatalogFromSerialized(serialized);
 }
 
-function createPackageStreamReader(directory, catalog) {
+function createPackageStreamReader(directory, catalog, chunks) {
     if (!Array.isArray(catalog)) throw new Error("Invalid package stream catalog.");
     const byId = new Map();
     for (const item of catalog) {
@@ -44,6 +44,22 @@ function createPackageStreamReader(directory, catalog) {
         if (!record) throw new Error("Invalid package stream catalog.");
         if (byId.has(record.id)) throw new Error("Duplicate package stream id.");
         byId.set(record.id, record);
+    }
+    // An updated game supplies its own complete stream table. Never use an
+    // original chunk as a fallback for a missing updated asset.
+    if (chunks !== undefined) {
+        const data = new Map();
+        for (const { id, bytes } of chunks) {
+            const item = byId.get(id);
+            if (!item || data.has(id) || !(bytes instanceof Uint8Array) || bytes.length !== item.bytes ||
+                crypto.createHash("sha256").update(bytes).digest("hex") !== item.sha256) throw new Error("Invalid updated stream.");
+            data.set(id, Buffer.from(bytes));
+        }
+        if (data.size !== byId.size) throw new Error("Missing updated stream.");
+        return { async read(id) {
+            if (!data.has(id)) throw new Error("Unknown package stream.");
+            return data.get(id).toString("base64");
+        } };
     }
     const root = path.resolve(directory);
     return {

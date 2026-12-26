@@ -10,7 +10,9 @@ retain their shape. A local change to a keyframe list overrides that list as a u
 
 [Automatic mesh LODs](3D-FOUNDATION.md#asset-cooking-for-games) reuse vertex
 attributes for eligible static geometry. Skinned and morphing primitives keep
-their original indices. After changing a clip, repeat the [save check](GAMEPLAY-FOUNDATIONS.md#checking-save-compatibility)
+their original indices at every LOD threshold. [Fitted colliders](3D-FOUNDATION.md#generate-collision-for-imported-3d-models)
+follow placement transforms and keep the shape fitted in the imported pose.
+Scrub extreme poses and test the fit in Play. After changing a clip, repeat the [save check](GAMEPLAY-FOUNDATIONS.md#checking-save-compatibility)
 against the edited revision before shipping it.
 
 <!-- describes: src/core/document/AnimationController.ts, src/core/runtime/AnimationPlayback.ts, src/core/runtime/AnimationWorld.ts, src/core/import/Aseprite.ts, src/core/actions/asepriteImport.ts, src/app/ImportPlacement.ts, src/app/AnimationPanel.tsx, src/app/TimelineTransport.tsx, src/app/App.tsx -->

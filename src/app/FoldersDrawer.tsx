@@ -6,6 +6,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { GameExportResult } from "./ElectronAPI";
+import { GameUpdatePanel } from "./GameUpdatePanel";
 import { SaveCheckPanel } from "./SaveCheckPanel";
 import { ExportPresetPanel, useExportPresets } from "./ExportPresetPanel";
 import { exportCanvasPng } from "./CanvasExport";
@@ -38,6 +39,7 @@ import { naturalSize, surfaceUrl, imageSizeAsync } from "../renderer/ImageCache"
 import { SourceRect } from "../core/document/Node";
 import { serializeDocument } from "../core/document/Serializer";
 import { ReadonlyDocument } from "../core/document/Document";
+import type { Collider3D } from "../core/document/Spatial3D";
 import { TilePlacement } from "../core/actions/tileImport";
 import { Tileset } from "../core/document/Tileset";
 import { textLinesFor } from "../renderer/TextRaster";
@@ -199,7 +201,7 @@ export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImpo
     onImportSequence: (name: string, first: string, track: Keyframe[]) => void;
     /** An `.aseprite` as one animated node: the file's own clock and its tags, too. */
     onImportAseprite: (p: AsepritePlacementInput) => void;
-    onImport3D: (filePath: string, name: string, loaded: LoadedAsset3D) => Promise<void>;
+    onImport3D: (filePath: string, name: string, loaded: LoadedAsset3D, kind?: Collider3D["kind"]) => Promise<void>;
     onImportEnvironment3D: (filePath: string, name: string, image: HdrEnvironmentImage) => Promise<void>;
     getDocument: () => ReadonlyDocument;
     /** The selected node when it is an image with a source — what a SHEET import acts ON. */
@@ -239,6 +241,7 @@ export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImpo
     const [aseFolder, setAseFolder] = useState<string | null>(null);
     const [aseFiles, setAseFiles] = useState<{ path: string; name: string; bytes: number; relative: string }[]>([]);
     const [modelFolder, setModelFolder] = useState<string | null>(null);
+    const [modelCollision, setModelCollision] = useState<Collider3D["kind"] | "">("");
     const [modelFiles, setModelFiles] = useState<{ path: string; name: string; bytes: number; relative: string }[]>([]);
     const [environmentFolder, setEnvironmentFolder] = useState<string | null>(null);
     const [environmentFiles, setEnvironmentFiles] = useState<{ path: string; name: string; bytes: number; relative: string }[]>([]);
@@ -334,7 +337,7 @@ export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImpo
         const written = typeof result === "string" ? result : result.path;
         const omitted = skipped ? ` · Skipped ${skipped} unused 3D asset${skipped === 1 ? "" : "s"} in the entry level.` : "";
         return written + omitted + (typeof result === "string" ? "" : " · " + result.cache + (result.cook ? " · " + result.cook : "")
-            + (result.gameId ? " · Game ID " + result.gameId : ""));
+            + (result.gameId ? " · Game ID " + result.gameId : "") + (result.update ? " · " + result.update : ""));
     };
 
     const desktopGame = (mode: "2d" | "3d") => runExport("Desktop game", async folder => {
@@ -345,7 +348,7 @@ export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImpo
         return gameResult(written, spatial ? (doc.assets3d?.length ?? 0) - gameAssetOwners(doc).size : 0);
     });
 
-    const runExport = async (kind: string, write: (folder: string) => Promise<string>, selected?: string) => {
+    const runExport = async (kind: string, write: (folder: string) => Promise<string | null>, selected?: string) => {
         if (busy) return;
         setBusy(true);
         setExportResult(null);
@@ -353,7 +356,7 @@ export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImpo
             const folder = selected ?? await api.pickFolder();
             if (!folder || !isProjectCurrent()) return;
             const written = await write(folder);
-            if (isProjectCurrent()) setExportResult({ written });
+            if (written !== null && isProjectCurrent()) setExportResult({ written });
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             if (isProjectCurrent()) setExportResult({ error: `${kind} export failed. ${message}` });
@@ -842,10 +845,20 @@ export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImpo
                         }}
                         style={DRAWER_BUTTON}
                     >{busy ? "Reading…" : "Find glTF/GLB models…"}</button>
-                    {modelFiles.length > 0 && modelFolder && (
+                    {modelFiles.length > 0 && modelFolder && <>
+                        <label style={INSPECTOR_LABEL}>Generate collision
+                            <select aria-label="Generate collision" disabled={busy} value={modelCollision}
+                                onChange={e => setModelCollision(e.target.value as typeof modelCollision)}
+                                style={{ width: "100%", fontSize: 11, marginBottom: 6, background: UI.raised, color: UI.text }}>
+                                <option value="">Off</option>
+                                <option value="box">Fit box</option>
+                                <option value="sphere">Fit sphere</option>
+                            </select>
+                        </label>
+                        {modelCollision && <small>Fits the imported pose once. Refit in the 3D inspector after changing the model.</small>}
                         <select
                             data-model-3d-list="1"
-                            defaultValue=""
+                            value="" disabled={busy}
                             onChange={async e => {
                                 const file = modelFiles.find(f => f.path === e.target.value);
                                 if (!file) return;
@@ -853,8 +866,9 @@ export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImpo
                                 try {
                                     const loaded = await loadTrackedAsset3D(api, modelFolder, file.path);
                                     if (!isProjectCurrent()) return;
-                                    await onImport3D(file.path, file.name.replace(/\.(gltf|glb)$/i, ""), loaded);
+                                    await onImport3D(file.path, file.name.replace(/\.(gltf|glb)$/i, ""), loaded, modelCollision || undefined);
                                     setImportNote(`Imported ${loaded.mesh.instances.length} primitive${loaded.mesh.instances.length === 1 ? "" : "s"}`
+                                        + (modelCollision ? ` · Fitted ${modelCollision} collider` : "")
                                         + (loaded.notes.length ? ` · ${loaded.notes[0]}` : ""));
                                 } catch (err) { setImportNote(String(err instanceof Error ? err.message : err)); }
                                 finally { setBusy(false); }
@@ -865,7 +879,7 @@ export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImpo
                             <option value="">Import a model…</option>
                             {modelFiles.map(f => <option key={f.path} value={f.path}>{f.relative}</option>)}
                         </select>
-                    )}
+                    </>}
 
                     <label style={INSPECTOR_LABEL}>Import an HDR environment</label>
                     <button disabled={busy} onClick={async () => {
@@ -1115,6 +1129,14 @@ export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImpo
                             : installer ? "Creates an unsigned, per-user " + (host === "Linux" ? ".run" : ".exe") + " installer."
                             : "Creates a new folder with an unsigned player. Share the whole folder."}</small>
                     </>}
+                    <GameUpdatePanel key={presets.library.selected} branding={presets.options.branding}
+                        stream={presets.draft.stream} disabled={exporting}
+                        onExport={(mode, fromId) => runExport("Game update", async folder => {
+                            const result = await api.exportGameUpdate(folder, serializeDocument(getDocument()), getProjectPath(),
+                                presets.options, mode, fromId, mode === "3d" ? registeredFontPayloads() : undefined,
+                                mode === "3d" && presets.draft.stream);
+                            return result && gameResult(result);
+                        })} />
                     <SaveCheckPanel
                         key={JSON.stringify([revision, getProjectPath(), presets.library.selected, presets.draft.cook, presets.draft.stream])}
                         api={api} options={presets.options} stream={presets.draft.stream} disabled={exporting} setBusy={setBusy}

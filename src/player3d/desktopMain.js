@@ -1,7 +1,9 @@
-/** @module desktopMain @description Dedicated unsigned player executable entry; loads only its bundled game, never the editor. */
-const { app, dialog } = require("electron");
+/** @module desktopMain @description Dedicated unsigned player executable entry; runs bundled or updated game data with the installed player. */
+const { app, dialog, protocol } = require("electron");
 const path = require("path"), fs = require("fs");
-const { createGameWindow } = require("./desktopWindow");
+const { launchDesktopGame } = require("./updateMenu");
+protocol.registerSchemesAsPrivileged([{ scheme: "fogworks-game", privileges: { standard: true, secure: true } }]);
+let launched = false;
 const smoke = process.env.FOGWORKS_PLAYER_SMOKE === "1";
 // The historical CLI player used its package name for the profile. Keep
 // those hash-named slots accessible across branding changes, and never let
@@ -12,12 +14,14 @@ fs.mkdirSync(profile, { recursive: true });
 app.setPath("userData", profile);
 app.setPath("sessionData", profile);
 app.whenReady().then(async () => {
-    const { gameMode, name } = JSON.parse(fs.readFileSync(path.join(__dirname, "package.json"), "utf8"));
+    const { gameMode, name, productName, version } = JSON.parse(fs.readFileSync(path.join(__dirname, "package.json"), "utf8"));
     if (process.platform === "win32") app.setAppUserModelId("com.canvasfogworks.game." + name);
     const icon = path.join(__dirname, "icon.png");
-    const win = await createGameWindow(path.join(__dirname, "game.html"), {
-        show: !smoke, mode: gameMode, icon: fs.existsSync(icon) ? icon : undefined
+    const win = await launchDesktopGame({
+        html: path.join(__dirname, "game.html"), mode: gameMode, title: productName, version, profile,
+        icon: fs.existsSync(icon) ? icon : undefined, show: !smoke
     });
+    launched = true;
     if (!smoke) return;
     win.webContents.setBackgroundThrottling(false);
     const ready = await win.webContents.executeJavaScript(`new Promise((resolve, reject) => {
@@ -55,4 +59,4 @@ app.whenReady().then(async () => {
     if (smoke) console.error(error.message); else dialog.showErrorBox("Cannot start game", error.message);
     app.exit(1);
 });
-app.on("window-all-closed", () => app.quit());
+app.on("window-all-closed", () => { if (launched) app.quit(); });

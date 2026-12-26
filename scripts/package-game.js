@@ -58,7 +58,7 @@ async function packageGame(project, destination, desktopOrOptions = false) {
 
 async function writeGame(project, options, native, root, output, exporter) {
     const { collectGamePackage, externalizePackageStreams, attachWorldPartition, game3DHtml, GameBuildCache,
-        buildGameProvenance, desktopIdentity, validateGameBranding, brandWindowsExecutable, checkSaveFile, createGameInstaller } = exporter;
+        buildGameProvenance, desktopIdentity, validateGameBranding, brandWindowsExecutable, checkSaveFile, createGameInstaller, prepareGameUpdate } = exporter;
     const branding = validateGameBranding(options.branding);
     const identity = desktopIdentity(branding);
     // No deletion or reuse. An existing path (including a link) fails before any build writes.
@@ -82,9 +82,12 @@ async function writeGame(project, options, native, root, output, exporter) {
     let chunks = [];
     if (options.stream) ({ serialized, chunks } = externalizePackageStreams(serialized));
     if (options.worldPartition) serialized = attachWorldPartition(serialized, options.worldPartition);
+    let update;
+    const buildData = { mode: "3d", serialized, chunks };
     try {
+        if (options.updateFrom) update = await prepareGameUpdate(buildData, branding, options.updateFrom);
         for (const previous of options.checkSaves ?? []) {
-            const report = await checkSaveFile({ mode: "3d", serialized, chunks }, previous);
+            const report = await checkSaveFile(buildData, previous);
             console.log(`Checked ${previous} (${report.fromGameId} → ${report.gameId}). ${report.messages.join(" ")}`);
             if (!report.compatible) throw new Error("Save compatibility check failed. No game was exported.");
         }
@@ -139,6 +142,11 @@ async function writeGame(project, options, native, root, output, exporter) {
             console.log(`Game installer: ${setup}`);
         }
     }
+    if (update) {
+        const file = path.join(output, update.filename);
+        fs.writeFileSync(file, update.bytes, { flag: "wx" });
+        console.log("Game update: " + file + ". " + update.message);
+    }
     if (cache) {
         console.log(cache.summary());
         options.onCache?.({ ...cache.stats });
@@ -170,13 +178,18 @@ function loadPreset(value) {
 }
 function parsePackageArgs(argv) {
     const checkSaves = [];
-    let project, destination, installer, desktop = false, stream, fontsDirectory, worldPartition, cache, cacheDirectory, preset;
+    let project, destination, installer, updateFrom, desktop = false, stream, fontsDirectory, worldPartition, cache, cacheDirectory, preset;
     for (let index = 0; index < argv.length; index++) {
         const arg = argv[index];
         if (arg === "--desktop") desktop = true;
         else if (arg === "--installer" || arg === "--unpacked") {
             desktop = true;
             installer = arg === "--installer";
+        }
+        else if (arg === "--update-from") {
+            if (updateFrom) throw new Error("Choose only one previous game build per update.");
+            updateFrom = argv[++index];
+            if (!updateFrom || updateFrom.startsWith("--")) throw new Error("Missing previous game build or ID.");
         }
         else if (arg === "--check-save") {
             const file = argv[++index];
@@ -213,7 +226,7 @@ function parsePackageArgs(argv) {
     if (!project || !destination) throw new Error("Missing project or output directory.");
     installer ??= preset?.installer ?? false;
     return { project, destination, desktop: desktop || installer, ...(installer && { installer }),
-        ...(checkSaves.length && { checkSaves }), stream: stream ?? preset?.stream ?? false, fontsDirectory, worldPartition,
+        ...(updateFrom && { updateFrom }), ...(checkSaves.length && { checkSaves }), stream: stream ?? preset?.stream ?? false, fontsDirectory, worldPartition,
         cache: cache ?? preset?.cache ?? true, cacheDirectory, ...(preset?.branding && { branding: preset.branding }),
         ...(preset?.cook && { cook: { ...preset.cook } }) };
 }
@@ -222,7 +235,7 @@ if (require.main === module) {
         const options = parsePackageArgs(process.argv.slice(2));
         packageGame(options.project, options.destination, options).catch(error => { console.error(error); process.exitCode = 1; });
     } catch (error) {
-        console.error(`${error.message}\nUsage: npm run package:game -- "entry.vde" "NEW output directory" [--preset source|web|windows|linux|file.json] [--desktop] [--installer|--unpacked] [--check-save file] [--stream|--inline] [--fonts directory] [--world-partition declaration.json] [--cache|--no-cache] [--cache-dir directory]`);
+        console.error(`${error.message}\nUsage: npm run package:game -- "entry.vde" "NEW output directory" [--preset source|web|windows|linux|file.json] [--desktop] [--installer|--unpacked] [--check-save file] [--update-from previous-file|game-id] [--stream|--inline] [--fonts directory] [--world-partition declaration.json] [--cache|--no-cache] [--cache-dir directory]`);
         process.exitCode = 1;
     }
 }

@@ -26,12 +26,15 @@ function verify() {
         launch(require("electron"), [__filename, folder], folder);
         const files = JSON.parse(fs.readFileSync(path.join(folder, "players.json"), "utf8"));
         assert.equal(files.length, 2);
-        for (const executable of files) {
+        for (const { executable, update, from, to } of files) {
             assert.equal(path.dirname(path.dirname(executable)), fs.realpathSync.native(folder));
             const output = launch(process.execPath, [path.join(__dirname, "smoke-player-startup.js"), executable], folder);
             assert.match(output, /Packaged player startup passed/);
+            const switched = launch(require("electron"), [path.join(__dirname, "smoke-desktop-update.js"),
+                path.join(path.dirname(executable), "resources", "app"), update, from, to], folder);
+            assert.match(switched, /UPDATE_ROLLBACK_READY/);
         }
-        console.log("Desktop installer build and save checks passed. Launched branded 2D and streamed 3D games, including 2D progress save and restore.");
+        console.log("Desktop installers, save checks, updates and rollback passed. Launched branded 2D and streamed 3D games, including 2D progress save and restore.");
     } finally {
         fs.rmSync(folder, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 });
     }
@@ -46,7 +49,7 @@ function editor() {
     app.setPath("sessionData", profile);
     let source, previous;
     dialog.showOpenDialog = async (_, options) => ({
-        canceled: false, filePaths: [options.title === "Open Project" ? source : options.title === "Check save compatibility" ? previous : base]
+        canceled: false, filePaths: [options.title === "Open Project" ? source : ["Check save compatibility", "Choose previous game build"].includes(options.title) ? previous : base]
     });
     dialog.showErrorBox = (title, text) => { console.error(title, text); app.exit(1); };
     app.once("browser-window-created", (_, window) => {
@@ -83,6 +86,12 @@ function editor() {
                 const args = [${JSON.stringify(game)}, ${JSON.stringify(source)}, options, "${mode}", [], ${mode === "3d"}];
                 window.checkSave = () => api.checkGameSave(...args);
                 const folder = await api.pickFolder();
+                window.makeUpdate = fromGameId => {
+                    const changed = JSON.parse(args[0]);
+                    changed.document.saveMigrations = [{ fromGameId, versions: [1, 2, 3, 4, 5, 6] }];
+                    const next = { ...options, branding: { ...options.branding, version: "2.2.0" } };
+                    return api.exportGameUpdate(folder, JSON.stringify(changed), args[1], next, args[3], "", [], args[5]);
+                };
                 window.installGame = () => api.exportDesktopGame(folder, ...args, true);
                 return api.exportDesktopGame(folder, ...args);
             })()`);
@@ -108,7 +117,11 @@ function editor() {
                 assert.ok(fs.statSync(installer.path).size > 1024 * 1024);
                 assert.ok(!fs.readdirSync(base).some(file => file.startsWith(".fogworks-")));
             }
-            files.push(result.path);
+            const update = await run(`window.makeUpdate("${result.gameId}")`);
+            assert.notEqual(update.gameId, result.gameId);
+            assert.match(update.update, /Accepts previous saves/);
+            assert.ok(fs.statSync(update.path).size > 0);
+            files.push({ executable: result.path, update: update.path, from: result.gameId, to: update.gameId });
         }
         fs.writeFileSync(path.join(base, "players.json"), JSON.stringify(files));
     }

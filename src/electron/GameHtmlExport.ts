@@ -61,10 +61,14 @@ export async function collectGameLevels(project: string | null, liveContent: str
 
 /** Stage the complete HTML beside its destination. A competing writer always keeps its file. */
 export async function publishGameHtml(destination: string, html: string): Promise<string> {
+    return publishGameFile(destination, html);
+}
+
+export async function publishGameFile(destination: string, content: string | Buffer): Promise<string> {
     const stage = await fs.mkdtemp(path.join(path.dirname(destination), ".fogworks-export-"));
-    const prepared = path.join(stage, "game.html");
+    const prepared = path.join(stage, "payload");
     try {
-        await fs.writeFile(prepared, html, { flag: "wx" });
+        await fs.writeFile(prepared, content, { flag: "wx" });
         try {
             await fs.link(prepared, destination);
         } catch (error) {

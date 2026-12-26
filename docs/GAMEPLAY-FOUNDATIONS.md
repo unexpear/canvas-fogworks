@@ -162,7 +162,9 @@ of at most eight entries. Progress v1–v6 still load for the same hash; accepti
 does not accept a different build. The adopted record is rewritten to the current hash in memory.
 The previous slot file is left in place, and the current slot is written when the player saves,
 not when the older slot is loaded. A current slot that exists is used even if a predecessor also
-exists. A corrupt current slot is not replaced by an older build. This hash is not an executable
+exists. When the current slot is missing, an [updated desktop game](STANDALONE-PLAYER.md#desktop-game-updates-and-rollback)
+tries the immediate predecessor first if explicitly allowed, then other declared
+sources in order. A corrupt current slot is not replaced by an older build. This hash is not an executable
 signature or a compatibility promise across engine changes.
 Malformed, oversized, wrong-game/profile, duplicate-ID, missing-template, unknown-level and invalid
 position/reference data are refused before adoption. Save size is capped at 2MiB; instance, counter,
@@ -205,7 +207,7 @@ can change the game ID. The report shows the input and current IDs.
 | Input | What a passing check establishes |
 | --- | --- |
 | Player progress JSON, up to 2 MiB | The player accepts the build ID, profile and save version. The active level and every visited snapshot restore in memory, including saved spawns, tile edits and pending behavior. |
-| Previous game HTML or original 3D `game.cfgame.json` | The build ID matches or has a declared migration. The report lists permitted versions for a migration and checks previous level keys and player identities. |
+| Previous game HTML, `.cfupdate` or original 3D `game.cfgame.json` | The build ID matches or has a declared migration. The report lists permitted versions for a migration and checks previous level keys and player identities. |
 | Previous `game.provenance.json` | The unsigned report claims a matching or listed 3D build ID. This file alone cannot verify levels, save contents or authorship. |
 
 For a desktop save, select a copy of `player-progress/<game-id>.json` from the

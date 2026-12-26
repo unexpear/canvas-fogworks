@@ -33,12 +33,18 @@ function desktopGameInfo(header, mode) {
     return { gameId, migrations: saveMigrationsFromHtml(header, gameId), catalog: streamCatalogFromHtml(header) };
 }
 
-async function createGameWindow(html, { show = true, mode = "3d", icon, progressPreload = path.join(__dirname, "progressPreload.js") } = {}) {
-    const { gameId, migrations, catalog } = desktopGameInfo(fs.readFileSync(html, "utf8"), mode);
+async function createGameWindow(html, { show = true, mode = "3d", icon, page, chunks, preferredSaveSource,
+    progressPreload = path.join(__dirname, "progressPreload.js") } = {}) {
+    const { gameId, migrations, catalog } = desktopGameInfo(page ?? fs.readFileSync(html, "utf8"), mode);
     const fromGameIds = migrations.map(item => item.fromGameId);
-    const streams = createPackageStreamReader(path.join(path.dirname(html), "streams"), catalog);
-    const allowed = pathToFileURL(html).href;
+    const streams = createPackageStreamReader(path.join(path.dirname(html), "streams"), catalog, chunks);
+    const allowed = page ? "fogworks-game://player/game.html" : pathToFileURL(html).href;
     const isolated = session.fromPartition(`fogworks-player-${randomUUID()}`);
+    // An update can replace game data only. Keep the rebuilt page in this
+    // isolated session so there is no writable HTML or script to load later.
+    if (page) isolated.protocol.handle("fogworks-game", request => request.url === allowed
+        ? new Response(page, { headers: { "Content-Type": "text/html; charset=utf-8" } })
+        : new Response(null, { status: 404 }));
     isolated.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
     isolated.setPermissionCheckHandler(() => false);
     isolated.on("will-download", event => event.preventDefault());
@@ -51,8 +57,12 @@ async function createGameWindow(html, { show = true, mode = "3d", icon, progress
     win.removeMenu();
     installProgressHandlers();
     const windowId = win.webContents.id;
-    progressWindows.set(windowId, { url: allowed, store: createProgressFile(path.join(app.getPath("userData"), "player-progress"), gameId, { fromGameIds }), streams });
-    win.on("closed", () => progressWindows.delete(windowId));
+    const store = createProgressFile(path.join(app.getPath("userData"), "player-progress"), gameId, { fromGameIds, preferredSaveSource });
+    progressWindows.set(windowId, { url: allowed, store, streams });
+    win.on("closed", () => {
+        progressWindows.delete(windowId);
+        if (page) isolated.protocol.unhandle("fogworks-game");
+    });
     win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     win.webContents.on("will-navigate", event => event.preventDefault());
     win.webContents.on("will-frame-navigate", event => event.preventDefault());

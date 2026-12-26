@@ -34,6 +34,7 @@
  */
 
 import { MeshPrimitive, MeshInstance } from "./MeshData";
+import { DEFAULT_LOD_LEVELS, MAX_LOD_PIXELS } from "../export/ExportPresets";
 
 /** Bounds on a hand-editable file. A corrupt count should fail, not allocate. */
 export const GLTF_MAX_VERTICES = 4_000_000;
@@ -509,9 +510,19 @@ export function nodeMatrix(node: GltfNode): number[] {
 
 /** Optional export metadata can only name tightly packed, smaller triangle
  * sets in the same buffer. A malformed chain never replaces the base indices. */
-function readLods(json: GltfJson, ids: unknown, buffer: Uint8Array, vertices: number, previous: number) {
-    if (!Array.isArray(ids) || !ids.length || ids.length > 2 || previous % 3 || previous > GLTF_LOD_MAX_INDICES
+function readLods(json: GltfJson, ids: unknown, thresholds: unknown, buffer: Uint8Array, vertices: number, previous: number) {
+    if (!Array.isArray(ids) || !ids.length || ids.length > DEFAULT_LOD_LEVELS.length || previous % 3 || previous > GLTF_LOD_MAX_INDICES
         || !Number.isInteger(vertices) || vertices < 4 || vertices > GLTF_LOD_MAX_VERTICES) return;
+    const lodPixels: number[] = [];
+    if (thresholds !== undefined) {
+        if (!Array.isArray(thresholds) || thresholds.length !== ids.length) return;
+        let last = MAX_LOD_PIXELS + 1;
+        for (const px of thresholds) {
+            if (!Number.isInteger(px) || px < 1 || px >= last) return;
+            lodPixels.push(px);
+            last = px;
+        }
+    }
     const levels: Uint32Array[] = [];
     for (const id of ids) {
         if (!Number.isSafeInteger(id) || id < 0) return;
@@ -531,7 +542,7 @@ function readLods(json: GltfJson, ids: unknown, buffer: Uint8Array, vertices: nu
         levels.push(Uint32Array.from(raw));
         previous = a.count;
     }
-    return levels;
+    return { lods: levels, ...(lodPixels.length && { lodPixels }) };
 }
 
 /** One primitive's arrays, or null when it cannot be read exactly. */
@@ -573,17 +584,18 @@ function readPrimitive(
     }
 
     const ids = prim.extras?.canvasFogworksLods;
+    const thresholds = prim.extras?.canvasFogworksLodPixels;
     const lods = ids !== undefined && prim.indices !== undefined && !prim.targets
         && prim.attributes.JOINTS_0 === undefined && prim.attributes.WEIGHTS_0 === undefined
-        ? readLods(json, ids, buffer, positions.length / 3, indices.length) : undefined;
-    if (ids !== undefined && !lods) notes.push("a primitive has invalid LODs; using its base triangles");
+        ? readLods(json, ids, thresholds, buffer, positions.length / 3, indices.length) : undefined;
+    if ((ids !== undefined || thresholds !== undefined) && !lods) notes.push("a primitive has invalid LODs; using its base triangles");
     return {
         positions: Float32Array.from(positions),
         normals: normals ? Float32Array.from(normals) : null,
         uvs: uvs ? Float32Array.from(uvs) : null,
         uvs1: uvs1 ? Float32Array.from(uvs1) : null,
         indices,
-        ...(lods && { lods }),
+        ...lods,
         material: prim.material ?? null
     };
 }

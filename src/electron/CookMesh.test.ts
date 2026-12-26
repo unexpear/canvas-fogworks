@@ -151,6 +151,29 @@ test("LOD targets follow the selected near mesh ratio and platform packing in a 
     expect(asset.summary()).toMatch(/64 triangles/);
 });
 
+test("custom levels respect their own error bounds and only attach thresholds for successful reductions", async () => {
+    const { bin, json } = grid();
+    json.meshes![0].primitives[0].attributes = { POSITION: 1 };
+    // A gently uneven surface where no internal edge can collapse with zero error.
+    for (let y = 0; y < 9; y++) for (let x = 0; x < 9; x++) {
+        bin.writeFloatLE(Math.sin(1 + x * 5.1 + y * 13.3) * 0.18, 384 * 4 + (y * 9 + x) * 28 + 8);
+    }
+    const source = glb(json, bin).toString("base64");
+    const options: CookOptions = { ...cook, autoLod: true, meshRatio: 100 };
+    const first = { ratio: 75, error: 0, pixels: 250 }, last = { ratio: 50, error: 0.1, pixels: 90 };
+    const strict = new GameAssetCook({ ...options, lodLevels: [first] });
+    expect(await strict.asset("glb", source)).toBe(source);
+    const both = new GameAssetCook({ ...options, lodLevels: [first, last] });
+    const cooked = await both.asset("glb", source);
+    expect(cooked).toBe(await new GameAssetCook({ ...options, lodLevels: [last] }).asset("glb", source));
+    const model = parseGlb(Buffer.from(cooked, "base64"));
+    expect(model.json.meshes![0].primitives[0].extras).toEqual({ canvasFogworksLods: [4], canvasFogworksLodPixels: [90] });
+    const mesh = parseGltf(model.json, model.bin!).instances[0].primitive;
+    expect(mesh.lods?.map(indices => indices.length)).toEqual([192]);
+    expect(mesh.lodPixels).toEqual([90]);
+    expect(await both.asset("glb", cooked)).toBe(cooked);
+});
+
 test("malformed optional levels leave the original drawable and report a diagnostic", async () => {
     const { bin, json } = grid();
     const asset = new GameAssetCook({ ...cook, meshRatio: 100, autoLod: true });
@@ -167,6 +190,12 @@ test("malformed optional levels leave the original drawable and report a diagnos
         invalid();
     }
     extras.canvasFogworksLods = [4, 5];
+    for (const thresholds of [null, "4", [], [200], [200, 80, 10], [80, 80], [80, 90], [100, 0],
+        [100, 2.5], [16385, 80], ["200", 80], [Infinity, 80]]) {
+        extras.canvasFogworksLodPixels = thresholds;
+        invalid();
+    }
+    delete extras.canvasFogworksLodPixels;
     const final = cooked.json.accessors![5];
     const view = cooked.json.bufferViews![final.bufferView!];
     final.count = 1_000_000_000;
@@ -196,8 +225,8 @@ test("streamed glTF sidecars reduce identically in warm and cold builds and leav
         expect(warm.stats.misses).toBe(0);
         expect(await build(25)).toBe(cold);
         expect(await build(50, new GameBuildCache(dir))).not.toBe(cold);
-        const withLods = (cache: GameBuildCache) => collectGamePackage(project, content,
-            { cook: { ...cook, meshRatio: 100, autoLod: true }, cache });
+        const withLods = (cache: GameBuildCache, lodLevels?: CookOptions["lodLevels"]) => collectGamePackage(project, content,
+            { cook: { ...cook, meshRatio: 100, autoLod: true, lodLevels }, cache });
         const lodBuild = await withLods(new GameBuildCache(dir));
         const lodCache = new GameBuildCache(dir);
         expect(await withLods(lodCache)).toBe(lodBuild);
@@ -225,6 +254,22 @@ test("streamed glTF sidecars reduce identically in warm and cold builds and leav
             expect(frame.draws).toHaveLength(1);
             expect(frame.draws[0].primitive.indices.length / 3).toBe(triangles);
             expect(pickCapture3D(captureFrame3D(frame, 128, 128), 64, 64)).toBe("triangle");
+        }
+        const custom = [{ ratio: 75, error: 0.01, pixels: 200 }, { ratio: 50, error: 0.04, pixels: 120 }];
+        const customBuild = await withLods(new GameBuildCache(dir), custom);
+        expect(customBuild).not.toBe(lodBuild);
+        const warmCustom = new GameBuildCache(dir);
+        expect(await withLods(warmCustom, custom)).toBe(customBuild);
+        expect(warmCustom.stats.misses).toBe(0);
+        const changed = [{ ...custom[0], pixels: 220 }, custom[1]];
+        expect(await withLods(new GameBuildCache(dir), changed)).not.toBe(customBuild);
+        const customReader = createPackageReader(customBuild);
+        expect(await runtime.open(customReader, customReader.entryKey)).toBe(true);
+        const customScene = runtime.document!;
+        for (const [z, triangles] of [[6, 128], [7, 96], [12, 64]]) {
+            customScene.nodes.get("camera")!.spatial3d!.transform.position = { x: 4, y: 4, z };
+            const frame = buildFrame3D(customScene, runtime.meshes, 128, 128);
+            expect(frame.draws[0].primitive.indices.length / 3).toBe(triangles);
         }
     } finally { rmSync(dir, { recursive: true, force: true }); }
 });

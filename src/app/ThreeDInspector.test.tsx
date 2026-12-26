@@ -15,6 +15,9 @@ import { gameReference } from "../core/examples/ReferenceProjects";
 import { ActionDispatcher } from "../core/actions/ActionDispatcher";
 import { SetSpatial3DAction } from "../core/actions/SetSpatial3DAction";
 import { serializeDocument, deserializeDocument } from "../core/document/Serializer";
+import { emitMeshCollider3D, emitTranslateGizmo3D } from "../renderer/emitGizmo3D";
+import { copySpatial3D, meshColliderPath3D } from "../renderer/Gizmo3D";
+import { buildFrame3D } from "../renderer/Scene3D";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -84,6 +87,93 @@ describe("SHELL-001 extracted 3D inspector DOM", () => {
             setInputValue(intensity, "-4");
         });
         expect(changes[changes.length - 1]?.light?.intensity).toBe(0);
+    });
+
+    it("generates, replaces and removes a collider without changing the actor or a shared mesh", async () => {
+        const doc = gameReference(), asset = animatedTriangle();
+        doc.assets3d = [{ id: "mesh", kind: "mesh", source: "actor.glb" }];
+        doc.nodes.get("player")!.spatial3d = { transform: IDENTITY_TRANSFORM_3D,
+            animation: { clip: 0 }, renderable: { meshAssetId: "mesh" } };
+        const dispatcher = new ActionDispatcher(doc);
+        const failures = new Map<string, string>();
+        const meshes = new Map([["mesh", { instances: asset.instances, motion: asset.motion }]]);
+        const actor = () => dispatcher.getDocument().nodes.get("player") as Node;
+        const render = () => root.render(<ThreeDInspector node={actor()} assets={doc.assets3d!} meshes={meshes}
+            assetFailures={failures} onChange={next => {
+                expect(dispatcher.dispatchAction(new SetSpatial3DAction(dispatcher.getDocument(), "player", next)).success).toBe(true);
+                render();
+            }} />);
+        const button = (name: string) => Array.from(host.querySelectorAll("button")).find(b => b.textContent === name)!;
+        const padding = () => host.querySelector<HTMLInputElement>('[aria-label="Mesh collider padding"]')!;
+        await act(async () => render());
+        await act(async () => setInputValue(padding(), "-1"));
+        expect(button("Generate collider").disabled).toBe(true);
+        await act(async () => setInputValue(padding(), "0.25"));
+        await act(async () => button("Generate collider").click());
+        const saved = serializeDocument(dispatcher.getDocument());
+        expect(actor().spatial3d!.collider?.kind).toBe("box");
+        expect(actor().spatial3d!.animation).toEqual({ clip: 0 });
+        expect(host.querySelector('[role="status"]')!.textContent).toContain("Box size");
+        await act(async () => setInputValue(padding(), "0.5"));
+        await act(async () => button("Refit collider").click());
+        const refitted = serializeDocument(dispatcher.getDocument());
+        expect(refitted).not.toBe(saved);
+        dispatcher.undo();
+        expect(serializeDocument(dispatcher.getDocument())).toBe(saved);
+        dispatcher.redo();
+        await act(async () => render());
+        expect(serializeDocument(dispatcher.getDocument())).toBe(refitted);
+        await act(async () => setInputValue(padding(), "10000000000"));
+        await act(async () => button("Refit collider").click());
+        expect(host.querySelector('[role="alert"]')!.textContent).toContain("scene limits");
+        expect(serializeDocument(dispatcher.getDocument())).toBe(refitted);
+        await act(async () => setInputValue(padding(), "0.25"));
+        await act(async () => {
+            const select = host.querySelector<HTMLSelectElement>('[aria-label="Mesh collider shape"]')!;
+            select.value = "sphere";
+            select.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+        await act(async () => button("Replace with sphere").click());
+        const shape = actor().spatial3d!.collider;
+        expect(shape?.kind).toBe("sphere");
+        expect(actor().spatial3d!.transform).toEqual(IDENTITY_TRANSFORM_3D);
+        failures.set("mesh", "Missing sidecar");
+        await act(async () => render());
+        expect(host.textContent).toContain("Missing sidecar");
+        expect(button("Refit collider").disabled).toBe(true);
+        await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Remove mesh collider"]')!.click());
+        expect(actor().spatial3d!.collider).toBeUndefined();
+        dispatcher.undo();
+        expect(actor().spatial3d!.collider).toEqual(shape);
+        dispatcher.undo();
+        await act(async () => render());
+        expect(serializeDocument(dispatcher.getDocument())).toEqual(refitted);
+        expect(host.querySelector<HTMLSelectElement>('[aria-label="Mesh collider shape"]')!.value).toBe("box");
+    });
+
+    it("shows the current collision wireframe behind the gizmo and clears it on the next frame", () => {
+        const doc = gameReference();
+        const spatial = copySpatial3D({ transform: IDENTITY_TRANSFORM_3D, renderable: { meshAssetId: "mesh" },
+            collider: { kind: "box", center: { x: .25, y: 0, z: 0 }, halfExtents: { x: .2, y: .3, z: .1 } } });
+        doc.nodes.get("player")!.spatial3d = spatial;
+        const frame = buildFrame3D(doc, new Map(), 200, 200);
+        const outline = () => meshColliderPath3D(doc, frame, "player", 200, 200);
+        const box = outline();
+        expect(box.match(/M/g)).toHaveLength(12);
+        const copy = copySpatial3D(spatial);
+        copy.collider!.center!.x = 10;
+        expect(spatial.collider!.center!.x).toBe(.25);
+        spatial.collider = { kind: "sphere", radius: .3 };
+        const sphere = outline();
+        expect(sphere.match(/M/g)).toHaveLength(144);
+        expect(sphere).not.toMatch(/NaN|Infinity/);
+        emitTranslateGizmo3D(host, null);
+        emitMeshCollider3D(host, sphere);
+        expect(host.querySelector("[data-mesh-collider]")!.getAttribute("d")).toBe(sphere);
+        emitTranslateGizmo3D(host, null);
+        expect(host.querySelector("[data-mesh-collider]")).toBeNull();
+        spatial.collider.center = { x: 0, y: 0, z: 999 };
+        expect(outline()).toBe("");
     });
 
     it("authors nested solid cuts, transforms and safe failure through undoable saved Actions",async()=>{

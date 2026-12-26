@@ -5,7 +5,7 @@
 
 import type { GameExportOptions } from "../core/export/ExportPresets";
 
-export type GameExportResult = string | { path: string; cache: string; cook?: string; gameId?: string };
+export type GameExportResult = string | { path: string; cache: string; cook?: string; gameId?: string; update?: string };
 
 export interface ElectronAPI {
     onMenuCommand: (cb: (command: string) => void) => () => void;
@@ -19,6 +19,8 @@ export interface ElectronAPI {
     desktopTarget: "linux" | "windows" | null;
     exportDesktopGame: (folder: string, content: string, sourceProjectPath: string | null, options: GameExportOptions,
         mode: "2d" | "3d", fonts?: { data: string }[], stream?: boolean, installer?: boolean) => Promise<GameExportResult>;
+    exportGameUpdate: (folder: string, content: string, project: string | null, options: GameExportOptions,
+        mode: "2d" | "3d", fromId: string, fonts?: { data: string }[], stream?: boolean) => Promise<GameExportResult | null>;
     checkGameSave: (content: string, project: string | null, options: GameExportOptions, mode: "2d" | "3d",
         fonts?: { data: string }[], stream?: boolean) => Promise<import("../electron/SaveCompatibility").SaveCheckResult | null>;
     exportGame: (folder: string, content: string, sourceProjectPath: string | null, options?: GameExportOptions) => Promise<GameExportResult>;

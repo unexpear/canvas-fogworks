@@ -6,7 +6,8 @@
 
 import React from "react";
 import { Node } from "../core/document/Node";
-import { Asset3D, Light3D, Spatial3D } from "../core/document/Spatial3D";
+import { Asset3D, Collider3D, Light3D, Spatial3D, Vec3 } from "../core/document/Spatial3D";
+import { fitMeshCollider3D } from "../core/geometry/MeshCollision3D";
 import { copySpatial3D } from "../renderer/Gizmo3D";
 import { MeshAsset3D } from "../renderer/Scene3D";
 import {BlockoutPanel} from "./BlockoutPanel";
@@ -47,10 +48,72 @@ export interface ThreeDInspectorProps {
     node: Node;
     assets: readonly Asset3D[];
     meshes: ReadonlyMap<string, MeshAsset3D>;
+    assetFailures?: ReadonlyMap<string, string>;
     onChange: (spatial: Spatial3D, coalesce?: boolean) => void;
 }
 
-export function ThreeDInspector({ node, assets, meshes, onChange }: ThreeDInspectorProps) {
+function MeshCollision({ spatial, mesh, failure, onChange }: {
+    spatial: Spatial3D;
+    mesh?: MeshAsset3D;
+    failure?: string;
+    onChange: ThreeDInspectorProps["onChange"];
+}) {
+    const current = spatial.collider;
+    const [kind, setKind] = React.useState<Collider3D["kind"]>(current?.kind ?? "box");
+    const [padding, setPadding] = React.useState("0");
+    const [error, setError] = React.useState("");
+    React.useEffect(() => { if (current) setKind(current.kind); }, [current?.kind]);
+    React.useEffect(() => setError(""), [mesh, current?.kind]);
+    const distance = Number(padding);
+    const valid = padding !== "" && Number.isFinite(distance) && distance >= 0;
+    const format = (n: number) => String(Number(n.toPrecision(5)));
+    const vector = (v: Vec3, factor = 1) => [v.x, v.y, v.z].map(n => format(n * factor)).join(factor === 1 ? ", " : " × ");
+    const write = (collider?: Collider3D) => {
+        setError("");
+        const next = copySpatial3D(spatial);
+        if (collider) next.collider = collider;
+        else delete next.collider;
+        onChange(next);
+    };
+    const fit = () => {
+        if (!valid || failure || !mesh) return;
+        try { write(fitMeshCollider3D(mesh.instances, kind, distance)); }
+        catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    };
+    const button = { ...selectStyle, padding: "4px 2px", marginBottom: 0 };
+    return <Section title="Mesh collision">
+        {current && <div role="status" style={{ color: colors.text, overflowWrap: "anywhere" }}>
+            {current.kind === "box" ? "Box size " + vector(current.halfExtents, 2) : "Sphere radius " + format(current.radius)}
+            <div>{current.center ? "Local center " + vector(current.center) : "Centered on pivot"}</div>
+        </div>}
+        <div style={gridStyle}>
+            <label style={labelStyle}>Shape
+                <select aria-label="Mesh collider shape" style={selectStyle} value={kind}
+                    onChange={e => { setKind(e.target.value as Collider3D["kind"]); setError(""); }}>
+                    <option value="box">Box</option>
+                    <option value="sphere">Sphere</option>
+                </select>
+            </label>
+            <label style={labelStyle}>Padding
+                <input aria-label="Mesh collider padding" type="number" min="0" step="0.01" value={padding}
+                    onChange={e => { setPadding(e.target.value); setError(""); }} style={{ ...selectStyle, boxSizing: "border-box" }} />
+            </label>
+        </div>
+        <div style={{ ...gridStyle, gridTemplateColumns: current ? "2fr 1fr" : "1fr" }}>
+            <button type="button" style={button} disabled={!mesh || !!failure || !valid} onClick={fit}>
+                {!current ? "Generate collider" : current.kind === kind ? "Refit collider" : "Replace with " + kind}
+            </button>
+            {current && <button type="button" style={button} aria-label="Remove mesh collider" onClick={() => write()}>Remove</button>}
+        </div>
+        <div style={{ marginTop: 4, color: "#aaa", lineHeight: 1.4 }}>
+            {failure ? "Reload the model before fitting. " + failure : !mesh ? "Load the model to generate collision."
+                : "Fits the imported pose. Refit after model or unit changes. Animation and LOD switches leave the shape fixed."}
+        </div>
+        {(!valid || error) && <div role="alert" style={{ color: "#ffc298" }}>{!valid ? "Enter nonnegative padding." : error}</div>}
+    </Section>;
+}
+
+export function ThreeDInspector({ node, assets, meshes, assetFailures, onChange }: ThreeDInspectorProps) {
     const spatial = node.spatial3d;
     if (!spatial) return null;
 
@@ -75,6 +138,9 @@ export function ThreeDInspector({ node, assets, meshes, onChange }: ThreeDInspec
             onSolidChange={solid=>{const next=copySpatial3D(spatial);next.blockoutCollision=solid;onChange(next);}} onChange={blockout=>{
             const next=copySpatial3D(spatial);next.blockout=blockout;onChange(next);
         }}/>}
+        {spatial.renderable && <MeshCollision key={JSON.stringify([node.id, spatial.renderable.meshAssetId])}
+            spatial={spatial} mesh={meshes.get(spatial.renderable.meshAssetId)}
+            failure={assetFailures?.get(spatial.renderable.meshAssetId)} onChange={onChange} />}
         {spatial.renderable && (() => {
             const clips = meshes.get(spatial.renderable!.meshAssetId)?.motion?.clips ?? [];
             if (!clips.length) return null;

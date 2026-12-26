@@ -5,7 +5,10 @@
  */
 
 import { ReadonlyDocument } from "../core/document/Document";
-import { ASSET_3D_ID_MAX, Asset3D, AssetImportSettings, IDENTITY_TRANSFORM_3D } from "../core/document/Spatial3D";
+import { ASSET_3D_ID_MAX, Asset3D, AssetImportSettings, Collider3D, IDENTITY_TRANSFORM_3D } from "../core/document/Spatial3D";
+import { fitMeshCollider3D } from "../core/geometry/MeshCollision3D";
+import type { MeshInstance } from "../core/import/MeshData";
+import { meshImportTransform3D } from "../runtime/Asset3DLoader";
 import { copySpatial3D } from "../renderer/Gizmo3D";
 import { Action } from "../core/actions/Action";
 import { SetAssets3DAction } from "../core/actions/SetAssets3DAction";
@@ -56,7 +59,8 @@ export function materialAssetSource(meshSource: string, slot: number): string {
 
 export function asset3DImportActions(
     doc: ReadonlyDocument, relative: string, name: string, newId: () => string,
-    materials: readonly { name: string }[] = []
+    materials: readonly { name: string }[] = [],
+    collision?: { kind: Collider3D["kind"]; sourceInstances: readonly MeshInstance[] }
 ): Asset3DImportPlan {
     const assetId = newId(), modelId = newId();
     const asset = sourceRecord(doc, assetId, "mesh", relative, name);
@@ -65,7 +69,11 @@ export function asset3DImportActions(
         name: (material.name.trim() || `Material ${slot + 1}`).slice(0, ASSET_3D_ID_MAX)
     }));
     const materialIds = materialAssets.map(material => material.id);
-    const placed = placeModelActions(doc, assetId, materialIds, modelId, newId);
+    // The folder picker decodes source units before the project-relative path
+    // and its saved import settings are known. Apply those settings exactly once.
+    const collider = collision && fitMeshCollider3D(collision.sourceInstances, collision.kind, 0,
+        meshImportTransform3D(asset.importSettings));
+    const placed = placeModelActions(doc, assetId, materialIds, modelId, newId, collider);
     return {
         ...placed, assetId, materialIds, importSettings: asset.importSettings,
         actions: [new SetAssets3DAction(doc, [...(doc.assets3d ?? []), asset, ...materialAssets]), ...placed.actions]
@@ -74,12 +82,13 @@ export function asset3DImportActions(
 
 /** Both an import and another placement of a known mesh need a camera in an empty scene. */
 export function placeModelActions(doc: ReadonlyDocument, assetId: string, materialIds: string[],
-                                  modelId: string, newId: () => string) {
+                                  modelId: string, newId: () => string, collider?: Collider3D) {
     const actions: Action[] = [
         new AddNodeAction(doc, "core.rectangle", 0, 0, 1, 1, "none", modelId),
         new SetSpatial3DAction(doc, modelId, {
             transform: { position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 }, scale: { x: 1, y: 1, z: 1 } },
-            renderable: { meshAssetId: assetId, ...(materialIds.length ? { materialAssetIds: materialIds } : {}) }
+            renderable: { meshAssetId: assetId, ...(materialIds.length ? { materialAssetIds: materialIds } : {}) },
+            ...(collider && { collider })
         })
     ];
     let cameraId: string | null = null;

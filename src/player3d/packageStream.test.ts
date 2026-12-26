@@ -36,3 +36,16 @@ test("the HTML catalog ignores inline files and refuses an unsafe id", () => {
     expect(() => streamCatalogFromSerialized(JSON.stringify({ files: [{ id: "../secret", kind: "buffer", bytes: 1, sha256 }] }))).toThrow(/stream id/);
     expect(() => streamCatalogFromHtml("<html></html>")).toThrow(/payload is missing/);
 });
+
+test("updated streams are an exact in-memory snapshot with no reads from the original install", async () => {
+    const source = Buffer.from(bytes);
+    const chunks = [{ id: "file0", bytes: source }];
+    const reader = createPackageStreamReader(temp, catalog(), chunks);
+    source.fill(0);
+    expect(await reader.read("file0")).toBe(bytes.toString("base64"));
+    await expect(reader.read("unknown")).rejects.toThrow(/Unknown package stream/);
+    expect(() => createPackageStreamReader(temp, catalog(), [])).toThrow(/Missing/);
+    expect(() => createPackageStreamReader(temp, catalog(), chunks)).toThrow(/Invalid/);
+    const entry = { id: "file0", bytes };
+    expect(() => createPackageStreamReader(temp, catalog(), [entry, entry])).toThrow(/Invalid/);
+});

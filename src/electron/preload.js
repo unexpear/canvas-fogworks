@@ -35,6 +35,8 @@ contextBridge.exposeInMainWorld("electronAPI", {
     desktopTarget: process.platform === "win32" ? "windows" : process.platform === "linux" ? "linux" : null,
     exportDesktopGame: (folder, content, project, options, mode, fonts, stream, installer) =>
         ipcRenderer.invoke("export-desktop-game", folder, content, project, options, mode, fonts, stream, installer),
+    exportGameUpdate: (folder, content, project, options, mode, fromId, fonts, stream) =>
+        ipcRenderer.invoke("export-game-update", folder, content, project, options, mode, fromId, fonts, stream),
     checkGameSave: (content, project, options, mode, fonts, stream) =>
         ipcRenderer.invoke("check-game-save", content, project, options, mode, fonts, stream),
     exportGame: (folder, content, sourceProjectPath, options) => ipcRenderer.invoke("export-game", folder, content, sourceProjectPath, options),

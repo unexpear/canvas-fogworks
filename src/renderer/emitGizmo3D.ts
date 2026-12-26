@@ -7,6 +7,19 @@ import { RotateGizmo3D, TranslateGizmo3D } from "./Gizmo3D";
 
 const NS = "http://www.w3.org/2000/svg";
 
+/** Call after the active gizmo has prepared its shared, pointer-transparent overlay. */
+export function emitMeshCollider3D(host: HTMLElement, data: string) {
+    if (!data) return;
+    const path = document.createElementNS(NS, "path");
+    path.setAttribute("d", data);
+    path.setAttribute("data-mesh-collider", "");
+    path.setAttribute("fill", "none");
+    path.setAttribute("stroke", "#64ffe1");
+    path.setAttribute("stroke-width", "1.5");
+    path.setAttribute("stroke-dasharray", "5 3");
+    host.querySelector("svg[data-vde-gizmo3d]")?.prepend(path);
+}
+
 export function emitTranslateGizmo3D(host: HTMLElement, gizmo: TranslateGizmo3D | null): void {
     const svg = prepare(host, "translate");
     if (!gizmo) return;

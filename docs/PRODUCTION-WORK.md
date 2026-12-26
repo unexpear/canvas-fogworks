@@ -1,6 +1,6 @@
 # Production workflow programme
 
-<!-- describes: src/electron/CookEtc1.ts, src/electron/GameInstaller.ts, src/electron/SaveCompatibility.ts, src/app/SaveCheckPanel.tsx, src/electron/CookMesh.ts, src/electron/CookBc3.ts, src/renderer/Bc3Texture.ts, src/electron/DesktopExport.ts, src/app/GameIcon.ts, src/core/actions/ConflictReview.ts, src/core/actions/PrefabConflicts.ts, src/app/ConflictPanel.tsx, src/app/ExportPresetPanel.tsx, src/core/export/ExportPresets.ts, src/app/FoldersDrawer.tsx, src/electron/GameAssetCook.ts, src/electron/CookModel.ts, src/electron/CookTextures.ts, src/app/PrefabHierarchy.tsx, src/core/actions/PrefabStructure.ts, src/app/AssetImportPanel.tsx, src/electron/GameBuildCache.ts, src/app/ProjectLibrary.tsx, src/app/SpawnTemplateField.tsx, src/app/AssetReimport.ts, src/app/ExternalScenes.ts, src/electron/projectSources.js, src/electron/projectDependencies.js, src/core/document/NestedPrefabs.ts, src/core/runtime/SpawnHierarchy.ts, src/app/ProjectAssets.tsx, src/app/ProjectAssetIndex.ts, src/app/ProjectAssetCache.ts, src/app/SceneTransfer.ts, src/app/SceneTransferButtons.tsx, src/core/actions/PrefabAction.ts, src/core/document/PrefabInstances.ts, src/core/document/Prefabs.ts -->
+<!-- describes: src/app/GameUpdatePanel.tsx, src/electron/GameUpdateExport.ts, src/electron/CookEtc1.ts, src/electron/GameInstaller.ts, src/electron/SaveCompatibility.ts, src/app/SaveCheckPanel.tsx, src/electron/CookMesh.ts, src/electron/CookBc3.ts, src/renderer/Bc3Texture.ts, src/electron/DesktopExport.ts, src/app/GameIcon.ts, src/core/actions/ConflictReview.ts, src/core/actions/PrefabConflicts.ts, src/app/ConflictPanel.tsx, src/app/ExportPresetPanel.tsx, src/core/export/ExportPresets.ts, src/app/FoldersDrawer.tsx, src/electron/GameAssetCook.ts, src/electron/CookModel.ts, src/electron/CookTextures.ts, src/app/PrefabHierarchy.tsx, src/core/actions/PrefabStructure.ts, src/app/AssetImportPanel.tsx, src/electron/GameBuildCache.ts, src/app/ProjectLibrary.tsx, src/app/SpawnTemplateField.tsx, src/app/AssetReimport.ts, src/app/ExternalScenes.ts, src/electron/projectSources.js, src/electron/projectDependencies.js, src/core/document/NestedPrefabs.ts, src/core/runtime/SpawnHierarchy.ts, src/app/ProjectAssets.tsx, src/app/ProjectAssetIndex.ts, src/app/ProjectAssetCache.ts, src/app/SceneTransfer.ts, src/app/SceneTransferButtons.tsx, src/core/actions/PrefabAction.ts, src/core/document/PrefabInstances.ts, src/core/document/Prefabs.ts -->
 
 ## Saving and sharing a project
 
@@ -265,14 +265,19 @@ the current settings. Use **Import JSON…** on another machine.
   the reported triangle reduction and inspect the result in motion. Skinned and
   morphing meshes keep their original geometry.
 
-- **Automatic mesh LODs** generates up to two extra index sets using the selected
-  near mesh. The player switches at projected diameters of 160 and 64 viewport
-  pixels. Check edges and silhouettes at those distances. The export report
-  counts generated levels and levels omitted for size.
+- Enable **Automatic mesh LODs** for one or two lighter versions of the near mesh.
+  Adjust the percentage of triangles, allowed error and screen diameter for each
+  level. The default thresholds are 160 and 64 pixels. Check silhouettes near each
+  switch. See [LOD settings and a preset example](3D-FOUNDATION.md#asset-cooking-for-games).
+  A [fitted box or sphere](3D-FOUNDATION.md#generate-collision-for-imported-3d-models)
+  stays the same across all levels.
 
 These settings start off. They work independently of **Optimize assets**.
 Select a cooking target to see them. Changing the cooked payload can change the
 save identity, so test save migrations before shipping.
+
+To update an existing desktop game, keep the original title, increase the
+version and follow [Desktop game updates and rollback](STANDALONE-PLAYER.md#desktop-game-updates-and-rollback).
 
 ### Brand and export a desktop game
 
@@ -309,7 +314,7 @@ streaming and the JSON format.
 ### Reuse game export work
 
 **Folders → Export → Use game build cache** starts enabled for desktop game exports.
-The export result reports reuse. Changing the target, texture settings, mesh percentage or automatic LOD option invalidates the affected cooking work. Clear the checkbox to rebuild without reading or
+The export result reports reuse. Changing the target, texture settings, mesh percentage or any LOD setting invalidates the affected cooking work. Clear the checkbox to rebuild without reading or
 writing cached products. Keep using a new destination for every export.
 
 For a 3D command-line build, run `npm run package:game -- game.vde out-1`, then use

@@ -64,9 +64,12 @@ export function copySpatial3D(s: DeepReadonly<Spatial3D>): Spatial3D {
             meshAssetId: s.renderable.meshAssetId,
             ...(s.renderable.materialAssetIds ? { materialAssetIds: [...s.renderable.materialAssetIds] } : {})
         } } : {}),
-        ...(s.collider ? { collider: s.collider.kind === "box"
-            ? { kind: "box" as const, halfExtents: { ...s.collider.halfExtents } }
-            : { kind: "sphere" as const, radius: s.collider.radius } } : {}),
+        ...(s.collider ? { collider: {
+            ...(s.collider.kind === "box"
+                ? { kind: "box" as const, halfExtents: { ...s.collider.halfExtents } }
+                : { kind: "sphere" as const, radius: s.collider.radius }),
+            ...(s.collider.center && { center: { ...s.collider.center } })
+        } } : {}),
         ...(s.environment ? { environment: { ...s.environment } } : {}),
         ...(s.composition2d ? { composition2d: { ...s.composition2d } } : {}),
         ...(s.fog ? { fog: JSON.parse(JSON.stringify(s.fog)) } : {}),
@@ -87,6 +90,66 @@ function projected(frame: Frame3D, width: number, height: number,
     const x = clip[0] / clip[3], y = clip[1] / clip[3];
     if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
     return { x: (x * 0.5 + 0.5) * width, y: (1 - (y * 0.5 + 0.5)) * height };
+}
+
+/** Inspector overlay only. Reuse the current placement matrix, independent of
+ * mesh availability and LOD. A sphere keeps the solver's conservative radius. */
+export function meshColliderPath3D(doc: ReadonlyDocument, frame: Frame3D, nodeId: string, width: number, height: number) {
+    const node = doc.nodes.get(nodeId), world = frame.worlds.get(nodeId);
+    const collider = node?.spatial3d?.collider;
+    if (!node?.spatial3d?.renderable || !collider || !world || width <= 0 || height <= 0) return "";
+    const center = collider.center ?? { x: 0, y: 0, z: 0 };
+    const vp = multiplyMat4(frame.projection, frame.view);
+    let path = "";
+    type Point = [number, number, number, number];
+    // Clip segments in homogeneous space before dividing by camera depth.
+    function line(a: Point, b: Point) {
+        let start = 0, end = 1;
+        for (let i = 0; i < 3; i++) for (const sign of [-1, 1]) {
+            const u = a[3] + sign * a[i], v = b[3] + sign * b[i];
+            if (u < 0 && v < 0) return;
+            if (u < 0) start = Math.max(start, u / (u - v));
+            if (v < 0) end = Math.min(end, u / (u - v));
+        }
+        if (start >= end) return;
+        const at = (t: number) => {
+            const mix = (axis: number) => a[axis] + (b[axis] - a[axis]) * t;
+            const w = mix(3);
+            return [(1 + mix(0) / w) * width / 2, (1 - mix(1) / w) * height / 2];
+        };
+        const p = at(start), q = at(end);
+        if (p.every(Number.isFinite) && q.every(Number.isFinite)) path += `M${p.join(",")}L${q.join(",")}`;
+    }
+    if (collider.kind === "box") {
+        const m = multiplyMat4(vp, world), h = collider.halfExtents;
+        const corners = Array.from({ length: 8 }, (_, i) => transformPoint4(m,
+            center.x + (i & 1 ? h.x : -h.x), center.y + (i & 2 ? h.y : -h.y), center.z + (i & 4 ? h.z : -h.z)));
+        for (let i = 0; i < 8; i++) for (const bit of [1, 2, 4]) {
+            if (!(i & bit)) line(corners[i], corners[i | bit]);
+        }
+    } else {
+        const c = transformPoint4(world, center.x, center.y, center.z);
+        let radius = collider.radius;
+        const seen = new Set<string>();
+        for (let n = doc.nodes.get(nodeId); n; n = n.parent ? doc.nodes.get(n.parent) : undefined) {
+            if (seen.has(n.id)) return "";
+            seen.add(n.id);
+            const s = n.spatial3d?.transform.scale;
+            if (s) radius *= Math.max(Math.abs(s.x), Math.abs(s.y), Math.abs(s.z));
+        }
+        for (let axis = 0; axis < 3; axis++) {
+            let previous: Point | undefined;
+            for (let i = 0; i <= 48; i++) {
+                const p = [...c], angle = Math.PI * i / 24;
+                p[axis] += radius * Math.cos(angle);
+                p[(axis + 1) % 3] += radius * Math.sin(angle);
+                const current = transformPoint4(vp, p[0], p[1], p[2]);
+                if (previous) line(previous, current);
+                previous = current;
+            }
+        }
+    }
+    return path;
 }
 
 /** Build fixed-screen-length axes at the selected node's authored world origin. */

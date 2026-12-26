@@ -3,6 +3,7 @@
  * @description Oriented box, sphere and prepared compound contacts; returns normal and penetration depth for deterministic runtime resolution.
  */
 import { Collider3D, Transform3D } from "../document/Spatial3D";
+import { colliderCenter3D } from "../geometry/MeshCollision3D";
 import { nodeMatrix } from "../import/Gltf";
 import {compoundContact3D} from "./CompoundContact3D";
 import type {ConvexHull3D} from "./ConvexContact3D";
@@ -21,7 +22,8 @@ function geometry(body: CollisionShape3D) {
     const t = body.transform, q = t.rotation;
     const m = nodeMatrix({ rotation: [q.x,q.y,q.z,q.w] });
     const axes: V[] = [[m[0],m[1],m[2]],[m[4],m[5],m[6]],[m[8],m[9],m[10]]];
-    const center: V = [t.position.x,t.position.y,t.position.z];
+    const p = colliderCenter3D(t, body.collider, m);
+    const center: V = [p.x, p.y, p.z];
     const radius = body.collider?.kind === "sphere" ? body.collider.radius * Math.max(Math.abs(t.scale.x),Math.abs(t.scale.y),Math.abs(t.scale.z)) : 0;
     const half: V = body.collider?.kind === "box" ? [Math.abs(t.scale.x*body.collider.halfExtents.x),Math.abs(t.scale.y*body.collider.halfExtents.y),Math.abs(t.scale.z*body.collider.halfExtents.z)] : [radius,radius,radius];
     return { axes, center, half, radius };

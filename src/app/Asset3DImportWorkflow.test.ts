@@ -10,6 +10,8 @@ import { loadAsset3D, rehydrateAssets3D, environment3DImportActions, loadEnviron
 import { asset3DImportActions } from "./Asset3DImportWorkflow";
 import { createEmptyDocument } from "../core/document/Document";
 import { IDENTITY_TRANSFORM_3D, Spatial3D } from "../core/document/Spatial3D";
+import { fitMeshCollider3D } from "../core/geometry/MeshCollision3D";
+import { serializeDocument, deserializeDocument } from "../core/document/Serializer";
 import { solidLeaf3D } from "../core/geometry/SolidTree3D";
 import { ActionDispatcher } from "../core/actions/ActionDispatcher";
 import { TransactionAction } from "../core/actions/TransactionAction";
@@ -49,6 +51,35 @@ describe("3D asset import workflow", () => {
             { id: "3d-4", kind: "material", source: "models/triangle.gltf#material-1", name: "Material 2" }
         ]);
         expect(current.nodes.get(plan.modelId)?.spatial3d?.renderable?.materialAssetIds).toEqual(plan.materialIds);
+    });
+
+    test("import and collision are one edit including existing source units and axis settings", async () => {
+        const settings = { unitScale: 2, upAxis: "Z" as const };
+        const doc = createEmptyDocument();
+        doc.assets3d = [{ id: "existing", kind: "mesh", source: "triangle.gltf", importSettings: settings }];
+        const reader = { read3DFile: async () => asBase64(fixture), read3DSidecar: async () => "" };
+        const source = await loadAsset3D(reader, "folder", "triangle.gltf");
+        const hydrated = await loadAsset3D(reader, "folder", "triangle.gltf", settings);
+        let id = 0;
+        const plan = asset3DImportActions(doc, "triangle.gltf", "Triangle", () => `model-${++id}`, source.materials,
+            { kind: "box", sourceInstances: source.mesh.instances });
+        const dispatcher = new ActionDispatcher(doc);
+        expect(dispatcher.dispatchAction(new TransactionAction(doc, "import-3d", plan.actions)).success).toBe(true);
+        const model = () => dispatcher.getDocument().nodes.get(plan.modelId)?.spatial3d;
+        expect(model()?.collider).toEqual({ kind: "box", center: { x: 3, y: 6, z: -5 }, halfExtents: { x: 1, y: .01, z: 1 } });
+        expect(model()?.collider).toEqual(fitMeshCollider3D(hydrated.mesh.instances, "box"));
+        expect(model()?.transform).toEqual(IDENTITY_TRANSFORM_3D);
+        expect(source.mesh.instances[0].matrix.slice(12, 15)).toEqual([1, 2, 3]);
+        const saved = serializeDocument(dispatcher.getDocument());
+        expect(deserializeDocument(saved).nodes.get(plan.modelId)?.spatial3d?.collider).toEqual(model()?.collider);
+        dispatcher.undo();
+        expect(model()).toBeUndefined();
+        expect(dispatcher.getDocument().assets3d).toHaveLength(1);
+        dispatcher.redo();
+        expect(serializeDocument(dispatcher.getDocument())).toBe(saved);
+        expect(() => asset3DImportActions(doc, "empty.gltf", "Empty", () => `model-${++id}`, [],
+            { kind: "sphere", sourceInstances: [] })).toThrow(/triangles/);
+        expect(serializeDocument(dispatcher.getDocument())).toBe(saved);
     });
 
     test("authors and rehydrates a project-relative HDR environment without persisting pixels", async () => {

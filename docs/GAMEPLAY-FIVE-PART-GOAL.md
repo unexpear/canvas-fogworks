@@ -215,6 +215,9 @@ kills the progress writer at partial-write, flush, pre-rename, post-rename and d
 reads the last committed slot in a fresh process. That is not a power-loss proof or an Electron
 renderer crash. Snapshots reconstruct dynamic actor hierarchies from their ordered spawn records. The inspector authors the
 migration list, and loading a predecessor does not write the new slot by itself.
+[Desktop updates](STANDALONE-PLAYER.md#desktop-game-updates-and-rollback) keep the
+old slot available for rollback. A restored actor uses the destination level's
+collision shape, including any local center fitted to an imported model.
 
 Introduce a versioned campaign snapshot containing visited-level state and shared gameplay values.
 Stage reads, validation and asset loading before replacing live state. Returning to a visited level

@@ -2,6 +2,7 @@
  * @module SaveCompatibility
  * @description Read-only save checks against the exact player payload. Previous exports are data only and their scripts never run.
  */
+import { readGameUpdate } from "../runtime/GameUpdate";
 import { createHash } from "crypto";
 import { playerEntityId } from "../core/document/Entity";
 import { deserializeDocument } from "../core/document/Serializer";
@@ -241,5 +242,12 @@ export async function checkSaveCompatibility(build: SaveBuild, text: string): Pr
 export async function checkSaveFile(build: SaveBuild, file: string) {
     const { readBounded } = require("./readBounded");
     const bytes = await readBounded(file, SAVE_CHECK_LIMIT, "Choose a save or previous build of up to 128 MiB.");
+    if (/\.cfupdate$/i.test(file)) {
+        const prior = readGameUpdate(bytes).build;
+        const source = prior.mode === "2d" ? previous2D(prior.game) : previous3D(prior.serialized, JSON.parse(prior.serialized));
+        const gameId = gameBuildId(build);
+        const migrations = saveMigrationTable(build.mode === "2d" ? build.game.saveMigrations : packageHost(build).saveMigrations, gameId);
+        return checkPrevious(source, build, gameId, migrations.find(item => item.fromGameId === source.fromGameId));
+    }
     return checkSaveCompatibility(build, new TextDecoder("utf-8", { fatal: true }).decode(bytes));
 }

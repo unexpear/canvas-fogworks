@@ -32,8 +32,12 @@ async function readSlot(target) {
 
 function createProgressFile(directory, gameId, options = {}) {
     if (!HASH.test(gameId)) throw new Error("Invalid game save ID.");
-    const fromGameIds = options.fromGameIds ?? [];
-    assertSourceIds(gameId, fromGameIds);
+    const sources = options.fromGameIds ?? [];
+    assertSourceIds(gameId, sources);
+    // Only promote a predecessor the game already authorizes for migration.
+    const fromGameIds = sources.slice();
+    const preferred = fromGameIds.indexOf(options.preferredSaveSource);
+    if (preferred > 0) fromGameIds.unshift(...fromGameIds.splice(preferred, 1));
     const io = options.io;
     const targetFor = id => path.join(directory, `${id}.json`);
     let writes = Promise.resolve();

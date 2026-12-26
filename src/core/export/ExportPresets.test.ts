@@ -48,6 +48,28 @@ test("game IPC accepts only scoped cache and cooking options", () => {
     }
 });
 
+test("custom LOD recipes cross preset and IPC boundaries as independent, validated values", () => {
+    const cook = { ...BUILTIN_PRESETS.web.cook!, autoLod: true };
+    const first = { ratio: 99, error: 0, pixels: 16384 };
+    const last = { ratio: 1, error: 1, pixels: 1 };
+    expect(parseCookOptions(cook)).toEqual(cook);
+    for (const lodLevels of [[first], [first, last], [first, { ...last, error: 0 }]]) {
+        const preset = { ...BUILTIN_PRESETS.web, cook: { ...cook, lodLevels } };
+        expect(readExportPreset(JSON.stringify(preset))).toEqual(preset);
+        const result = parseGameExportOptions({ cache: true, cook: preset.cook });
+        expect(result.cook).toEqual(preset.cook);
+        expect(result.cook!.lodLevels![0]).not.toBe(first);
+    }
+    for (const lodLevels of [null, [], {}, [first, last, last], [null], new Array(1), [Object.create(first)],
+        [first, first], [last, first], [first, { ...last, pixels: first.pixels }], [{ ...first, error: 1 }, { ...last, error: 0.5 }],
+        ...[{ ratio: 100 }, { ratio: 0 }, { ratio: 2.5 }, { ratio: "50" }, { pixels: -1 }, { pixels: 0 }, { pixels: 16385 },
+            { pixels: 2.2 }, { pixels: Infinity }, { error: -0.001 }, { error: 1.01 }, { error: NaN }, { error: "0.01" },
+            { unknown: 0 }].map(patch => [{ ...first, ...patch }])]) {
+        expect(() => parseGameExportOptions({ cache: true, cook: { ...cook, lodLevels } })).toThrow(/LOD/);
+    }
+    expect(() => parseCookOptions({ ...cook, autoLod: false, lodLevels: [first] })).toThrow(/Enable automatic/);
+});
+
 test("lossy settings and portable game identity round trip and remain opt-in", () => {
     const preset = { ...BUILTIN_PRESETS.linux, branding: { title: "Cloud & Rain", version: "1.20.3" },
         cook: { ...BUILTIN_PRESETS.linux.cook!, meshRatio: 50, textureCompression: "bc3" } };

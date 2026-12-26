@@ -12,6 +12,7 @@ import { applyFrame } from "../core/document/Timeline";
 import { dropHidden } from "../core/document/Components";
 import { Camera3D, Transform3D } from "../core/document/Spatial3D";
 import { GpuSkin, MeshInstance, MeshPrimitive } from "../core/import/MeshData";
+import { DEFAULT_LOD_LEVELS } from "../core/export/ExportPresets";
 import { gpuSkinBounds, GltfMotion, sampleGltfMotion } from "../core/import/GltfMotion";
 import { HdrEnvironmentImage } from "./HdrEnvironment";
 import { EnvironmentIbl3D, preparedEnvironment3D } from "./EnvironmentIbl3D";
@@ -271,15 +272,17 @@ const DEFAULT_CAMERA_WORLD = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 5, 1];
  * import transforms, zoom and resolution. Keep close or clipped meshes intact. */
 function selectMeshLod(instance: MeshInstance, model: Mat4, view: Mat4, camera: Camera3D, verticalPixels: number) {
     const base = instance.primitive;
-    if (!base.lods?.length || instance.skin || !(verticalPixels > 0)) return base;
+    if (!base.lods?.length || base.lods.length > DEFAULT_LOD_LEVELS.length || instance.skin || !(verticalPixels > 0)) return base;
     const bounds = drawBoundingSphere3D(base.positions, multiplyMat4(view, model));
     if (!bounds || !bounds.radius) return base;
     const depth = -bounds.center[2];
     if (depth - bounds.radius <= camera.near) return base;
     const diameter = bounds.radius * verticalPixels / (camera.kind === "perspective" ? depth : 1);
-    if (diameter > 160) return base;
-    const indices = diameter <= 64 && base.lods[1] ? base.lods[1] : base.lods[0];
-    return { ...base, indices };
+    for (let i = base.lods.length - 1; i >= 0; i--) {
+        const threshold = base.lodPixels?.[i] ?? DEFAULT_LOD_LEVELS[i].pixels;
+        if (diameter <= threshold) return { ...base, indices: base.lods[i] };
+    }
+    return base;
 }
 
 export function buildFrame3D(doc: ReadonlyDocument, meshes: MeshLibrary3D, width: number, height: number,

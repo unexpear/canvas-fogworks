@@ -5,6 +5,19 @@
 
 export const TEXTURE_LIMITS = [0, 512, 1024, 2048, 4096] as const;
 export const MESH_RATIOS = [100, 75, 50, 25] as const;
+export interface MeshLodLevel {
+    /** Percentage of the near mesh's triangles to keep. */
+    ratio: number;
+    /** Maximum normalized meshoptimizer error. */
+    error: number;
+    /** Largest projected bounding sphere diameter at which to use this level. */
+    pixels: number;
+}
+export const DEFAULT_LOD_LEVELS = [
+    { ratio: 50, error: 0.02, pixels: 160 },
+    { ratio: 25, error: 0.04, pixels: 64 }
+] as const;
+export const MAX_LOD_PIXELS = 16384;
 export type CookingTarget = "web" | "windows" | "linux";
 export type CookOptions = {
     target: CookingTarget;
@@ -12,6 +25,8 @@ export type CookOptions = {
     optimize: boolean;
     textureCompression?: "none" | "bc1" | "bc3" | "etc1";
     autoLod?: boolean;
+    /** One or two overrides, ordered from nearest to farthest. */
+    lodLevels?: readonly MeshLodLevel[];
     /** Target percentage of triangles to keep. */
     meshRatio?: typeof MESH_RATIOS[number];
 };
@@ -64,9 +79,35 @@ function fields(value: unknown, allowed: string[], label: string): Record<string
     return Object.assign(Object.create(null), value);
 }
 
+function parseLodLevels(value: unknown): MeshLodLevel[] {
+    if (!Array.isArray(value) || value.length < 1 || value.length > DEFAULT_LOD_LEVELS.length) {
+        throw new Error("Choose one or two mesh LOD levels.");
+    }
+    const result: MeshLodLevel[] = [];
+    for (let i = 0; i < value.length; i++) {
+        const label = "LOD " + (i + 1);
+        const { ratio, error, pixels } = fields(value[i], ["ratio", "error", "pixels"], label);
+        if (typeof ratio !== "number" || !Number.isInteger(ratio) || ratio < 1 || ratio > 99) {
+            throw new Error(label + " triangles must be a whole percentage from 1 to 99.");
+        }
+        if (typeof error !== "number" || !Number.isFinite(error) || error < 0 || error > 1) {
+            throw new Error(label + " error must be between 0 and 1.");
+        }
+        if (typeof pixels !== "number" || !Number.isInteger(pixels) || pixels < 1 || pixels > MAX_LOD_PIXELS) {
+            throw new Error(label + " diameter must be a whole number from 1 to " + MAX_LOD_PIXELS + " pixels.");
+        }
+        const previous = result[i - 1];
+        if (previous && ratio >= previous.ratio) throw new Error(label + " must keep fewer triangles than LOD 1.");
+        if (previous && pixels >= previous.pixels) throw new Error(label + " must start at a smaller diameter than LOD 1.");
+        if (previous && error < previous.error) throw new Error(label + " error must be at least the LOD 1 error.");
+        result.push({ ratio, error, pixels });
+    }
+    return result;
+}
+
 export function parseCookOptions(value: unknown): CookOptions {
-    const { target, maxTextureSize, optimize, textureCompression, meshRatio, autoLod } = fields(value,
-        ["target", "maxTextureSize", "optimize", "textureCompression", "meshRatio", "autoLod"], "cooking options");
+    const { target, maxTextureSize, optimize, textureCompression, meshRatio, autoLod, lodLevels } = fields(value,
+        ["target", "maxTextureSize", "optimize", "textureCompression", "meshRatio", "autoLod", "lodLevels"], "cooking options");
     if (target !== "web" && target !== "windows" && target !== "linux") throw new Error("Choose Web, Windows or Linux.");
     const size = TEXTURE_LIMITS.find(limit => limit === maxTextureSize);
     if (size === undefined) throw new Error("Choose a supported 3D texture limit.");
@@ -85,6 +126,10 @@ export function parseCookOptions(value: unknown): CookOptions {
         const ratio = MESH_RATIOS.find(r => r === meshRatio);
         if (!ratio) throw new Error("Choose a supported mesh percentage.");
         result.meshRatio = ratio;
+    }
+    if (lodLevels !== undefined) {
+        if (!autoLod) throw new Error("Enable automatic mesh LODs to configure custom levels.");
+        result.lodLevels = parseLodLevels(lodLevels);
     }
     return result;
 }

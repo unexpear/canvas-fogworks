@@ -126,6 +126,14 @@ Everything in the engine — now and in every future milestone — rests on thes
 - **Ephemeral editor state** (selection, hover, viewport, drag previews) does **not**
   flow through the dispatcher, so tools call the explicit `refresh()` callback for it.
 
+### Imported model geometry
+
+`MeshCollision3D` fits a local collider using the decoded, full-detail mesh and
+its instance transforms. A document edit stores the shape. The 3D viewport
+draws the selected shape using the same world transforms as runtime contacts.
+The renderer selects cooked index sets by projected diameter independently
+of physics. See [collision generation](3D-FOUNDATION.md#generate-collision-for-imported-3d-models).
+
 ## 3. Data flow (a single edit)
 
 1. A tool builds an `Action` bound to the current document.

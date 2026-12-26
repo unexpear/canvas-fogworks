@@ -35,7 +35,8 @@ writes or removes `Node.animation`.
 mutation. `animateWorld2D(doc, world)` must run after gameplay commands on each fixed step;
 `World3D` steps its adapter internally. Runtime worlds optionally carry `animations`.
 `MeshPrimitive.lods?: readonly Uint32Array[]` holds up to two additional index
-sets over the same positions and attributes. `buildFrame3D` supplies the chosen
+sets over the same positions and attributes. Optional `lodPixels` pairs each
+generated set with its maximum projected diameter. `buildFrame3D` supplies the chosen
 indices to every pass for each instance.
 
 `Draw3D.baseColorSourceRect` is a transient pixel crop; GPU texture dimensions normalize it
@@ -965,6 +966,8 @@ interface MeshPrimitive {
     normals: Float32Array | null;     // UNIT LENGTH guaranteed here
     uvs: Float32Array | null;
     indices: Uint32Array;             // always present
+    lods?: readonly Uint32Array[];
+    lodPixels?: readonly number[];
     material: number | string | null; // an index for glTF, a name for OBJ
 }
 interface MeshInstance { name: string; matrix: number[]; primitive: MeshPrimitive }
@@ -2738,6 +2741,11 @@ the original asset pipeline.
 
 The [preload contract](../src/app/ElectronAPI.ts) exposes project and game operations on `window.electronAPI`.
 Passing export options returns a path, [cache summary](STANDALONE-PLAYER.md#game-build-cache) and optional cooking report.
+For [desktop updates](STANDALONE-PLAYER.md#desktop-game-updates-and-rollback),
+`fromId` is the full previous game ID or the empty string to open a native
+file picker. Cancellation returns `null`. A successful result includes the new
+game ID and an `update` message about declared save migrations.
+
 Omitting the options preserves the original path string result.
 
 ```ts
@@ -2747,6 +2755,7 @@ type CookOptions = {
   optimize: boolean;
   textureCompression?: "none" | "bc1" | "bc3" | "etc1";
   autoLod?: boolean;
+  lodLevels?: readonly { ratio: number; error: number; pixels: number }[];
   meshRatio?: 100 | 75 | 50 | 25;
 };
 type GameExportOptions = {
@@ -2754,7 +2763,7 @@ type GameExportOptions = {
   cook?: CookOptions;
   branding?: { title: string; version: string; icon?: string };
 };
-type GameExportResult = string | { path: string; cache: string; cook?: string; gameId?: string };
+type GameExportResult = string | { path: string; cache: string; cook?: string; gameId?: string; update?: string };
 type SaveCheckResult = {
   compatible: boolean; kind: "save" | "build"; gameId: string; fromGameId: string;
   version?: number; messages: string[];
@@ -2764,6 +2773,9 @@ interface ElectronAPI {
   exportDesktopGame(folder: string, content: string, project: string | null, options: GameExportOptions,
                     mode: "2d" | "3d", fonts?: { data: string }[], stream?: boolean,
                     installer?: boolean): Promise<GameExportResult>;
+  exportGameUpdate(folder: string, content: string, project: string | null, options: GameExportOptions,
+                   mode: "2d" | "3d", fromId: string,
+                   fonts?: { data: string }[], stream?: boolean): Promise<GameExportResult | null>;
   checkGameSave(content: string, project: string | null, options: GameExportOptions, mode: "2d" | "3d",
                 fonts?: { data: string }[], stream?: boolean): Promise<SaveCheckResult | null>;
   exportGame(folder: string, content: string, project: string | null,
@@ -3039,6 +3051,9 @@ project-relative import path and is not identity.
 
 ```ts
 interface Transform3D { position: Vec3; rotation: Quaternion; scale: Vec3 }
+type Collider3D =
+    | { kind: "box"; halfExtents: Vec3; center?: Vec3 }
+    | { kind: "sphere"; radius: number; center?: Vec3 };
 interface Spatial3D {
     animation?: { clip: number; secondaryClip?: number; blend?: number; speed?: number; loop?: boolean };
     transform: Transform3D;

@@ -98,8 +98,8 @@ export function cookFallbacks(options: CookOptions, stats: CookStats, full: Cook
     const textures = (full.compressed ?? 0) - (stats.compressed ?? 0);
     const levels = (full.lodLevels ?? 0) - (stats.lodLevels ?? 0);
     if (textures) variants.push({ ...options, textureCompression: "none" });
-    if (levels) variants.push({ ...options, autoLod: false });
-    if (textures && levels) variants.push({ ...options, textureCompression: "none", autoLod: false });
+    if (levels) variants.push({ ...options, autoLod: false, lodLevels: undefined });
+    if (textures && levels) variants.push({ ...options, textureCompression: "none", autoLod: false, lodLevels: undefined });
     function account(variant: CookOptions, report: CookStats) {
         if (textures && !compressing(variant)) {
             report.compressionSkipped = (full.compressionSkipped ?? 0) + textures;

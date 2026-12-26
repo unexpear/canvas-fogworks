@@ -1,5 +1,11 @@
 # Shared player runtime — loading and session lifecycle
 
+[Offline desktop updates](STANDALONE-PLAYER.md#desktop-game-updates-and-rollback)
+start a candidate session in a hidden window. The native host waits for the first
+frame before switching. An unsuccessful install keeps the running session open.
+The host selects the active content before opening its progress slot. A rollback
+can therefore restore the previous build's own save without reverse migration.
+
 A spawned hierarchy occupies consecutive records in the existing progress format.
 Restore validates a complete tree against the level before replaying its removals,
 physics and pending behavior. Campaign restoration reuses the same path in both profiles.

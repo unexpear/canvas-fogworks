@@ -44,6 +44,10 @@ function editorBundle() {
                 window.desktopOptions = { options, mode, stream, installer };
                 return { path: "output/Copper", cache: "Build cache", cook: "Linux cook" };
             },
+            async exportGameUpdate(folder, doc, file, options, mode, fromId, fonts, stream) {
+                window.updateOptions = { options, mode, fromId, stream };
+                return { path: "output/Copper.cfupdate", cache: "Build cache" };
+            },
             async exportGame3D(folder, doc, file, fonts, options) {
                 window.exportOptions = options;
                 return { path: "output/game.html", cache: "Build cache", cook: "Linux cook" };
@@ -276,6 +280,14 @@ async function exercise(page) {
     await act('enter(field("3D texture limit"), "512")');
     await act('enter(field("GPU texture compression"), "etc1")');
     await act('field("Automatic mesh LODs").click()');
+    await act('enter(field("LOD 1 triangles (%)"), "58")');
+    await act('enter(field("LOD 1 error"), "0.015")');
+    await act('enter(field("LOD 1 pixels"), "192")');
+    await act('enter(field("LOD 2 pixels"), "48")');
+    if (process.env.FOGWORKS_SMOKE_ARTIFACTS) {
+        await act('field("LOD 1 pixels").scrollIntoView({block:"center"})');
+        fs.writeFileSync(path.join(process.env.FOGWORKS_SMOKE_ARTIFACTS, "lods.png"), (await page.capturePage()).toPNG());
+    }
     await act('field("Build desktop installer").click()');
     await act('enter(field("Mesh simplification"), "50")');
     await act('field("Stream 3D assets in desktop and CLI").click()');
@@ -312,11 +324,23 @@ async function exercise(page) {
     await wait("window.exportOptions");
     const { branding, ...settings } = await run("window.exportOptions");
     assert.deepEqual(settings, { cache: true, cook: { target: "linux", maxTextureSize: 512, optimize: true,
-        textureCompression: "etc1", meshRatio: 50, autoLod: true } });
+        textureCompression: "etc1", meshRatio: 50, autoLod: true, lodLevels: [
+            { ratio: 58, error: 0.015, pixels: 192 }, { ratio: 25, error: 0.04, pixels: 48 }
+        ] } });
     assert.equal(branding.title, "Copper");
     assert.match(branding.icon, /^iVBORw0KGgoAAAANSUhEUgAAAQAAAAEA/);
     await act(`document.querySelector('[data-export-desktop="3d"]').click()`);
     await wait("window.desktopOptions");
+    await act('field("Game update target").closest("details").open = true');
+    await act('enter(field("Game update target"), "3d")');
+    await act('enter(field("Previous game ID"), "ab".repeat(32))');
+    if (process.env.FOGWORKS_SMOKE_ARTIFACTS) {
+        await act('field("Game update target").scrollIntoView({block:"center"})');
+        fs.writeFileSync(path.join(process.env.FOGWORKS_SMOKE_ARTIFACTS, "game-update.png"), (await page.capturePage()).toPNG());
+    }
+    await act('[...document.querySelectorAll("button")].find(b => b.textContent === "Export game update…").click()');
+    await wait("window.updateOptions");
+    assert.deepEqual(await run("window.updateOptions"), { options: { ...settings, branding }, mode: "3d", fromId: "ab".repeat(32), stream: true });
     assert.deepEqual(await run("window.desktopOptions"), { options: { ...settings, branding }, mode: "3d", stream: true, installer: true });
     await act('menu("dev.folders")');
     await act('field("Open Logic editor").click()');

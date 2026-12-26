@@ -4,7 +4,7 @@
  */
 import { GLTF_LOD_MAX_INDICES as MAX_INDICES, GLTF_LOD_MAX_VERTICES as MAX_VERTICES,
     readAccessor, type GltfJson } from "../core/import/Gltf";
-import type { CookOptions } from "../core/export/ExportPresets";
+import { DEFAULT_LOD_LEVELS, type CookOptions } from "../core/export/ExportPresets";
 import type { CookStats } from "./CookTextures";
 
 type Primitive = NonNullable<GltfJson["meshes"]>[number]["primitives"][number];
@@ -19,7 +19,6 @@ export async function prepareMeshCook() {
 }
 
 const MAX_ERROR = 0.01;
-const LOD_TARGETS = [{ ratio: 50, error: 0.02 }, { ratio: 25, error: 0.04 }];
 
 /** Reducing a shared index accessor could modify another primitive, animation
  * or skin. Sharing the vertex data itself is fine, since it never changes. */
@@ -39,10 +38,11 @@ function indexOwners(json: GltfJson) {
         if (index === undefined) continue;
         const lods = prim.extras?.canvasFogworksLods;
         if (Array.isArray(lods)) {
-            if (lods.length > LOD_TARGETS.length) return new Map<number, Primitive | null>();
+            if (lods.length > DEFAULT_LOD_LEVELS.length) return new Map<number, Primitive | null>();
             for (const accessor of lods) reserved.add(accessor);
         }
-        const fixed = (prim.mode ?? 4) !== 4 || prim.targets || mesh.weights || skinned.has(id) || lods !== undefined;
+        const fixed = (prim.mode ?? 4) !== 4 || prim.targets || mesh.weights || skinned.has(id)
+            || lods !== undefined || prim.extras?.canvasFogworksLodPixels !== undefined;
         selected.set(index, fixed || selected.has(index) ? null : prim);
     }
     // JSON keys can otherwise turn a malformed string "0" into an alias
@@ -123,24 +123,32 @@ function bestWidth(max: number, options: CookOptions) {
 function appendLods(json: GltfJson, prim: Primitive, base: Uint32Array, reduce: NonNullable<ReturnType<typeof reducer>>,
                     options: CookOptions, appended: Buffer[], stats: CookStats) {
     if (prim.extras !== undefined && (!prim.extras || typeof prim.extras !== "object" || Array.isArray(prim.extras))) return;
-    const lods: number[] = [];
+    const lods: number[] = [], pixels: number[] = [];
     let previous = base.length;
-    for (const { ratio, error } of LOD_TARGETS) {
+    for (const level of options.lodLevels ?? DEFAULT_LOD_LEVELS) {
         if (previous <= 3 || json.bufferViews!.length >= 65536) break;
-        const level = reduce(base, ratio, error);
-        if (!level || level.length >= previous) break;
-        previous = level.length;
-        const width = bestWidth(level.reduce((a, b) => Math.max(a, b), 0), options);
-        const packed = Buffer.alloc(level.length * width);
-        for (let i = 0; i < level.length; i++) packed.writeUIntLE(level[i], i * width, width);
+        const indices = reduce(base, level.ratio, level.error);
+        if (!indices || indices.length >= previous) {
+            // Keep legacy recipes byte-compatible. With a custom recipe the
+            // next tolerance may still produce a usable level on its own.
+            if (!options.lodLevels) break;
+            continue;
+        }
+        previous = indices.length;
+        const width = bestWidth(indices.reduce((a, b) => Math.max(a, b), 0), options);
+        const packed = Buffer.alloc(indices.length * width);
+        for (let i = 0; i < indices.length; i++) packed.writeUIntLE(indices[i], i * width, width);
         appended.push(packed);
         lods.push(json.accessors!.length);
-        json.accessors!.push({ type: "SCALAR", count: level.length, bufferView: json.bufferViews!.length,
+        pixels.push(level.pixels);
+        json.accessors!.push({ type: "SCALAR", count: indices.length, bufferView: json.bufferViews!.length,
             componentType: width === 1 ? 5121 : width === 2 ? 5123 : 5125 });
         json.bufferViews!.push({ buffer: 0, byteLength: packed.length });
     }
     if (lods.length) {
         prim.extras = { ...prim.extras, canvasFogworksLods: lods };
+        // Only thresholds with a corresponding index set travel to the player.
+        if (pixels.some((px, i) => px !== DEFAULT_LOD_LEVELS[i].pixels)) prim.extras.canvasFogworksLodPixels = pixels;
         stats.lodLevels = (stats.lodLevels ?? 0) + lods.length;
     }
 }

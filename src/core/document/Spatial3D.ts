@@ -57,9 +57,10 @@ export interface Renderable3D {
     materialAssetIds?: string[];
 }
 
+/** Optional center is in node-local units. Older colliders remain centered at the pivot. */
 export type Collider3D =
-    | { kind: "box"; halfExtents: Vec3 }
-    | { kind: "sphere"; radius: number };
+    | { kind: "box"; halfExtents: Vec3; center?: Vec3 }
+    | { kind: "sphere"; radius: number; center?: Vec3 };
 
 export interface Spatial3D {
     /** Editable procedural solid; buffers are derived, never stored. Schema 86. */
@@ -362,6 +363,10 @@ export function spatial3DError(spatial: unknown): string | null {
     if (s.collider !== undefined) {
         const collider = s.collider as Partial<Collider3D>;
         if (!collider || typeof collider !== "object" || (collider.kind !== "box" && collider.kind !== "sphere")) return "spatial3d.collider.kind must be box or sphere";
+        if (collider.center !== undefined) {
+            const centerErr = vec3Error("spatial3d.collider.center", collider.center);
+            if (centerErr) return centerErr;
+        }
         if (collider.kind === "box") {
             const extentsErr = vec3Error("spatial3d.collider.halfExtents", collider.halfExtents, Number.MIN_VALUE);
             if (extentsErr) return extentsErr;

@@ -148,6 +148,16 @@ async function imageDataUrl(
     return `data:${imageMime(source)};base64,${payload}`;
 }
 
+/** Shared by normal hydration and collision fitting during a repeated folder import.
+ * Right-handed Z-up to Y-up maps (x, y, z) to (x, z, -y). The scale acts on
+ * the source hierarchy and leaves the authored placement unchanged. */
+export function meshImportTransform3D(settings?: AssetImportSettings): number[] | undefined {
+    const scale = settings?.unitScale ?? 1;
+    return settings?.upAxis === "Z"
+        ? [scale,0,0,0, 0,0,-scale,0, 0,scale,0,0, 0,0,0,1]
+        : scale !== 1 ? [scale,0,0,0, 0,scale,0,0, 0,0,scale,0, 0,0,0,1] : undefined;
+}
+
 export async function loadAsset3D(reader: Asset3DReader, folder: string, filePath: string,
                                   settings?: AssetImportSettings): Promise<LoadedAsset3D> {
     const error = importSettingsError("mesh", filePath, settings);
@@ -168,12 +178,7 @@ export async function loadAsset3D(reader: Asset3DReader, folder: string, filePat
     }
     if (settings?.animations === false) json = { ...json, animations: [] };
     const result = parseGltf(json, buffer);
-    // Right-handed Z-up to Y-up maps (x, y, z) to (x, z, -y). Import scale
-    // acts on the source hierarchy and never scales the authored placement.
-    const scale = settings?.unitScale ?? 1;
-    const importTransform = settings?.upAxis === "Z"
-        ? [scale,0,0,0, 0,0,-scale,0, 0,scale,0,0, 0,0,0,1]
-        : scale !== 1 ? [scale,0,0,0, 0,scale,0,0, 0,0,scale,0, 0,0,0,1] : undefined;
+    const importTransform = meshImportTransform3D(settings);
     if (importTransform) for (const instance of result.instances) {
         instance.matrix = multiplyMat4(importTransform, instance.matrix);
         if (!instance.matrix.every(Number.isFinite)) throw new Error("Model import transform is not finite.");

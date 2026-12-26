@@ -7,6 +7,7 @@
 import { ReadonlyDocument } from "../document/Document";
 import { dropHidden } from "../document/Components";
 import { Collider3D, Transform3D, Vec3 } from "../document/Spatial3D";
+import { colliderCenter3D } from "../geometry/MeshCollision3D";
 import { animateWorld3D } from "./AnimationWorld";
 import { bodyContact3D,bodyGeometry3D,localDisplacement3D,worldDisplacement3D,parentMinimumScale3D } from "./BodyContact3D";
 import { hasAreaEvents3D, materializeGameplay3D, stepRules3D, respawnCheckpoint3D, MAX_RULE_SOUNDS } from "./Gameplay3D";
@@ -120,7 +121,7 @@ function mayContact(a: Body3D, b: Body3D, sweep = false): boolean {
     // For straight walls and floors the longest dimension can span the whole
     // level. Use per-axis bounds to avoid limiting a fast move past a short wall.
     let bound: number | undefined;
-    const p = a.transform.position, q = b.transform.position;
+    const p = colliderCenter3D(a.transform, a.collider), q = colliderCenter3D(b.transform, b.collider);
     for (const axis of ["x", "y", "z"] as const) {
         const aligned = alignedOn(a, axis) && alignedOn(b, axis);
         const limit = aligned ? axisExtent(a, axis) + axisExtent(b, axis) : (bound ??= reach(a) + reach(b));

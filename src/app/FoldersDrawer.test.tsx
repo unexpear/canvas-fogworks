@@ -159,6 +159,37 @@ describe("SHELL-001 extracted folders drawer", () => {
         expect(host.querySelector('[role="status"]')?.textContent).toContain("Wrote out/game-3d.html · Skipped 1 unused");
     });
 
+    it("leaves model collision off by default and can import the same model with a fitted shape", async () => {
+        const decoder = globalThis.TextDecoder;
+        globalThis.TextDecoder = require("node:util").TextDecoder;
+        try {
+            const onImport3D = jest.fn().mockResolvedValue(undefined);
+            const data = require("node:fs").readFileSync(require("node:path")
+                .resolve(__dirname, "../core/tests/fixtures/triangle.gltf"));
+            await render({ onImport3D }, {
+                pickFolder: async () => "models",
+                read3DFolder: async () => [{ path: "model", name: "triangle.gltf", relative: "triangle.gltf", bytes: data.length }],
+                read3DFile: async () => data.toString("base64")
+            });
+            await click(buttonNamed(host, "Import"));
+            await click(buttonNamed(host, "Find glTF/GLB models…"));
+            const list = host.querySelector<HTMLSelectElement>("[data-model-3d-list]")!;
+            const importModel = () => act(async () => {
+                list.value = "model";
+                list.dispatchEvent(new Event("change", { bubbles: true }));
+                await new Promise(resolve => setTimeout(resolve, 0));
+            });
+            expect(control<HTMLSelectElement>("Generate collision").value).toBe("");
+            await importModel();
+            expect(onImport3D).toHaveBeenCalledWith("model", "triangle", expect.any(Object), undefined);
+            expect(list.value).toBe("");
+            await choose("Generate collision", "sphere");
+            await importModel();
+            expect(onImport3D).toHaveBeenLastCalledWith("model", "triangle", expect.any(Object), "sphere");
+            expect(host.textContent).toContain("Fitted sphere collider");
+        } finally { globalThis.TextDecoder = decoder; }
+    });
+
     it("reports game build cache reuse and allows a clean 2D or 3D export", async () => {
         const pickFolder = jest.fn().mockResolvedValue("out");
         const exportGame = jest.fn().mockResolvedValue({ path: "out/game.html", cache: "Build cache · 1 reused, 0 built" });
@@ -186,6 +217,54 @@ describe("SHELL-001 extracted folders drawer", () => {
             select.dispatchEvent(new Event("change", { bubbles: true }));
         });
     }
+
+    it("validates, saves, exports and resets custom mesh LODs", async () => {
+        const api = { pickFolder: jest.fn().mockResolvedValue("out"),
+            exportGame3D: jest.fn().mockResolvedValue({ path: "out/game.html" }) };
+        const open = async () => {
+            await render({}, api);
+            await click(buttonNamed(host, "Export"));
+            await click(host.querySelector("[data-export-preset-settings] summary")!);
+        };
+        const edit = (label: string, value: string) => act(async () => setValue(control(label), value));
+        const exportButton = () => host.querySelector<HTMLButtonElement>("[data-export-game-3d]")!;
+        await open();
+        await choose("Game export preset", "linux");
+        await click(control("Automatic mesh LODs"));
+        expect(control<HTMLInputElement>("LOD 1 pixels").value).toBe("160");
+        expect(control<HTMLInputElement>("LOD 2 pixels").value).toBe("64");
+        await choose("Mesh LOD levels", "1");
+        expect(control("LOD 2 pixels")).toBeNull();
+        await edit("LOD 1 triangles (%)", "70");
+        await edit("LOD 1 error", "0.015");
+        await edit("LOD 1 pixels", "220");
+        await choose("Mesh LOD levels", "2");
+        await edit("LOD 2 triangles (%)", "30");
+        await edit("LOD 2 error", "");
+        expect(exportButton().disabled).toBe(true);
+        await edit("LOD 2 error", "0.05");
+        await edit("LOD 2 pixels", "220");
+        expect(exportButton().disabled).toBe(true);
+        expect(host.querySelector('[role="alert"]')?.textContent).toContain("smaller diameter");
+        await edit("LOD 2 pixels", "90");
+        await click(buttonNamed(host, "Save as new"));
+        await act(async () => root.render(null));
+        await open();
+        expect(control<HTMLInputElement>("LOD 2 pixels").value).toBe("90");
+        await click(exportButton());
+        expect(api.exportGame3D.mock.calls[0][4].cook).toEqual({ ...BUILTIN_PRESETS.linux.cook, autoLod: true,
+            lodLevels: [{ ratio: 70, error: 0.015, pixels: 220 }, { ratio: 30, error: 0.05, pixels: 90 }] });
+        await click(buttonNamed(host, "Reset LOD defaults"));
+        expect(control<HTMLInputElement>("LOD 1 pixels").value).toBe("160");
+        await click(exportButton());
+        expect(api.exportGame3D.mock.calls[1][4].cook).toEqual({ ...BUILTIN_PRESETS.linux.cook, autoLod: true });
+        await click(buttonNamed(host, "Reset"));
+        expect(control<HTMLInputElement>("LOD 1 pixels").value).toBe("220");
+        await click(control("Automatic mesh LODs"));
+        expect(control("Mesh LOD levels")).toBeNull();
+        await click(exportButton());
+        expect(api.exportGame3D.mock.calls[2][4].cook).toEqual({ ...BUILTIN_PRESETS.linux.cook, autoLod: false });
+    });
 
     it("saves, reloads and renames a custom preset and applies only editor options to both game exports", async () => {
         const result = { path: "out/game.html", cache: "Cache status", cook: "Linux cook · 1 changed" };
@@ -259,6 +338,33 @@ describe("SHELL-001 extracted folders drawer", () => {
         expect(api.exportDesktopGame.mock.calls[0].slice(3)).toEqual([options, "2d", undefined, false, true]);
         expect(api.exportDesktopGame.mock.calls[1].slice(3)).toEqual([options, "3d", [], true, true]);
         expect(host.querySelector('[role="status"]')?.textContent).toContain("3 BC3 textures");
+    });
+
+    it("exports updates only with valid branding and confines the previous build to the native picker or a game ID", async () => {
+        const api = { pickFolder: jest.fn().mockResolvedValue("out"), exportGameUpdate: jest.fn()
+            .mockResolvedValueOnce(null)
+            .mockResolvedValueOnce({ path: "out/level.cfupdate", update: "Existing saves stay with the earlier version.", cache: "Cached" }) };
+        await render({}, api);
+        await click(buttonNamed(host, "Export"));
+        expect(host.textContent).toContain("Enable Custom game branding");
+        await click(control("Custom game branding"));
+        const exportButton = () => buttonNamed(host, "Export game update…");
+        expect(exportButton().disabled).toBe(true);
+        await act(async () => setValue(control("Game title"), "Copper"));
+        await click(exportButton());
+        expect(api.exportGameUpdate.mock.calls[0].slice(4)).toEqual(["2d", "", undefined, false]);
+        expect(host.querySelector('[role="status"]')).toBeNull();
+        await click(control("Stream 3D assets in desktop and CLI"));
+        await choose("Game update target", "3d");
+        await act(async () => setValue(control("Previous game ID"), "../previous"));
+        expect(exportButton().disabled).toBe(true);
+        const id = "af".repeat(32);
+        await act(async () => setValue(control("Previous game ID"), id));
+        await click(exportButton());
+        expect(api.exportGameUpdate.mock.calls[1].slice(4)).toEqual(["3d", id, [], true]);
+        expect(host.querySelector('[role="status"]')?.textContent).toContain("Existing saves stay");
+        await choose("Game update target", "2d");
+        expect(control<HTMLInputElement>("Previous game ID").value).toBe("");
     });
 
     it("checks the selected payload without an export folder and clears stale reports", async () => {
