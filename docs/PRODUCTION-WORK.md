@@ -205,7 +205,9 @@ writing cached products. Keep using a new destination for every export.
 For a 3D command-line build, run `npm run package:game -- game.vde out-1`, then use
 `out-2` for the next build. Add `--no-cache` for a clean build or `--cache-dir DIR`
 for a private cache outside the output folder. See [build caching](STANDALONE-PLAYER.md#game-build-cache)
-for locations and limits. Neither the project nor the exported game needs the cache.
+for locations and limits. Concurrent exports can share a cache. Each writer moves an
+old entry to a unique temporary name before deleting it so only one writer counts
+the eviction. Neither the project nor the exported game needs the cache.
 
 ## Delivered baseline (schema 78, app 0.0.5)
 

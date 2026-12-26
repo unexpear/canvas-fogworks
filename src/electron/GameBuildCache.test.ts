@@ -183,8 +183,8 @@ test("concurrent builds leave a complete entry, refuse unsafe cache links and bo
 test.each(["count", "bytes"])("concurrent writers reconcile the %s limit after publishing different records", async limit => {
     const a = new GameBuildCache(cacheBase), b = new GameBuildCache(cacheBase);
     mkdirSync(a.directory, { recursive: true });
-    // Leave room for three records. Each writer first populates its own view
-    // of the cache, then both try to claim the last slot at the same time.
+    // Leave room for three records. Both writers contend for the last slot,
+    // and must agree on a single eviction of the oldest record.
     const seed = (index: number) => join(a.directory, index.toString().padStart(64, "0") + ".cf-cache");
     for (let i = 0; i < (limit === "count" ? 509 : 1); i++) writeFileSync(seed(i), "");
     const recordSize = 64 + Buffer.byteLength(JSON.stringify("ok"));
@@ -197,6 +197,8 @@ test.each(["count", "bytes"])("concurrent writers reconcile the %s limit after p
     expect([a.stats.unavailable, b.stats.unavailable]).toEqual([false, false]);
     expect(a.stats.evicted + b.stats.evicted).toBe(1);
     const files = readdirSync(a.directory);
+    expect(files.every(file => file.endsWith(".cf-cache"))).toBe(true);
+    expect(files.map(file => join(a.directory, file))).not.toContain(seed(0));
     expect(files).toHaveLength(limit === "count" ? 512 : 4);
     expect(files.reduce((size, file) => size + statSync(join(a.directory, file)).size, 0)).toBe(4 * recordSize);
 }, 15000);

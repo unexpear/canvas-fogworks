@@ -116,8 +116,10 @@ The GPU smoke switches between two cells of an owned atlas and checks actual red
   overrides and history. The asset cache tests cover stale reads during a project
   switch, Save As, relink, undo and reimport. Scene transfer tests check dependency
   resolution, import conflicts and the browser picker.
-- `GameBuildCache.test.ts` checks reuse, invalidation, size and count limits, corruption
-  and uncached fallback. `AssetImportSettings.test.ts` checks model and HDR conversions.
+- `GameBuildCache.test.ts` checks reuse, invalidation, corruption and uncached fallback.
+  Concurrent writers at either the count or byte limit must evict the oldest record
+  exactly once and leave no temporary files behind.
+  `AssetImportSettings.test.ts` checks model and HDR conversions.
 - `NestedPrefabs.test.ts` covers shared children, cycles, overrides, structural edits
   and unsafe removals. `TransactionAction.test.ts` checks child order after moves.
   `SpawnHierarchy.test.ts` exercises both gameplay profiles and saved continuations.

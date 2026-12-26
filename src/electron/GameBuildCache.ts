@@ -146,16 +146,25 @@ export class GameBuildCache {
             const file = path.join(this.directory, victim.name);
             try {
                 if ((await fs.lstat(file)).isFile()) {
-                    await fs.unlink(file);
+                    // Two Windows writers can both successfully request deletion of
+                    // the same file. Claim its name once before counting the eviction.
+                    const retired = this.temporaryPath();
+                    await fs.rename(file, retired);
                     this.stats.evicted++;
+                    // A concurrent trim can already have reaped an old temp file.
+                    await fs.unlink(retired);
                 }
             } catch (error) { if (!missing(error)) throw error; }
         }
     }
 
+    private temporaryPath() {
+        return path.join(this.directory, `.cf-build-${randomUUID()}.tmp`);
+    }
+
     private async store(key: string, record: Buffer) {
         await this.checkDirectory();
-        const temporary = path.join(this.directory, `.cf-build-${randomUUID()}.tmp`);
+        const temporary = this.temporaryPath();
         const handle = await fs.open(temporary, "wx", 0o600);
         try {
             try { await handle.writeFile(record); } finally { await handle.close(); }
