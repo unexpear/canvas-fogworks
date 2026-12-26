@@ -3,7 +3,7 @@
  * @description Native scene-link and asset monitor checks using confined, owned temporary project fixtures.
  */
 import { createHash } from "node:crypto";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, renameSync, unlinkSync, linkSync, symlinkSync } from "node:fs";
+import { mkdtempSync, mkdirSync, realpathSync, writeFileSync, rmSync, renameSync, unlinkSync, linkSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 const { projectSourceStamps, selectedProjectScene, readProjectScene, modelSidecar } = require("./projectSources");
@@ -59,7 +59,8 @@ test("model sidecar probes and reads decode the same relative URI and stay insid
     writeFileSync(model, "model");
     writeFileSync(bitmap, "image");
     const sidecars = ["../base%20map.png", "mesh.bin", "../../outside.bin"];
-    expect(modelSidecar(root, model, sidecars[0])).toBe(bitmap);
+    // Windows can spell the temp folder with an 8.3 alias. The reader resolves it to the native path.
+    expect(modelSidecar(root, model, sidecars[0])).toBe(realpathSync.native(bitmap));
     const probes = () => projectSourceStamps(root, sidecars, "models/sample.glb");
     const first = await probes();
     expect(first[0]).toMatch(/^[a-f0-9]{64}$/);

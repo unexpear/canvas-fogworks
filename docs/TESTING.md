@@ -120,6 +120,8 @@ The GPU smoke switches between two cells of an owned atlas and checks actual red
   `PrefabGameExport.test.ts` takes the authoring commands through offline 2D and 3D
   export and player restoration. `AssetReimport.test.ts`, `ExternalScenes.test.ts`
   and `projectSources.test.ts` cover file replacement, failed reads and confinement.
+  The sidecar test compares the resolved file with its native path because Windows
+  can supply an 8.3 alias for the temporary directory.
 
 - `ProjectSwitch.test.tsx` mounts the editor to verify discard and save guards, exercise
   recovery and Save As. Switching projects during a gesture, import, path lookup
