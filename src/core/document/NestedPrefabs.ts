@@ -5,9 +5,8 @@
 import { actorHierarchyIds, remapActorNode } from "./ActorHierarchy";
 import { ReadonlyDocument } from "./Document";
 import { Node } from "./Node";
-import { instanceBase, instanceMap, positionPrefabRoot, PrefabLink, projectBinding } from "./PrefabInstances";
-import { NestedPrefab, PrefabBinding, ProjectPrefab, PREFAB_NODE_LIMIT, PREFAB_TOTAL_NODE_LIMIT, prefabOrder } from "./Prefabs";
-import { MAX_PROJECT_CHARS } from "./projectSize";
+import { instanceBase, positionPrefabRoot, projectBinding } from "./PrefabInstances";
+import { NestedPrefab, PrefabBinding, ProjectPrefab } from "./Prefabs";
 import { Vec3 } from "./Spatial3D";
 
 export function placePrefabTree(prefab: ProjectPrefab, parent: string | null, offset: Vec3, newId: () => string) {
@@ -53,50 +52,22 @@ export function captureNested(doc: ReadonlyDocument, library: ProjectPrefab[], r
     return nested;
 }
 
-/** Expand a new branch through each enclosing definition and each live occurrence, including diamonds. */
-export function nestPrefab(doc: ReadonlyDocument, library: ProjectPrefab[], child: ProjectPrefab, owner: PrefabLink,
-                           parent: string, offset: Vec3, newId: () => string): Node[] {
-    const host = library.find(p => p.id === owner.prefab.id)!;
+/** Prepare a linked child in template coordinates. The shared structural planner expands its occurrences. */
+export function nestPrefab(host: ProjectPrefab, child: ProjectPrefab, local: string, offset: Vec3, newId: () => string) {
     if (host.source) throw new Error("Unlink the external scene before adding a nested prefab.");
     if (host.id === child.id) throw new Error("A prefab cannot contain itself. Detach it first to create an independent copy.");
-    const local = owner.binding.nodeIds.find(pair => pair.nodeId === parent)!.templateId;
+    if (!host.nodes.some(node => node.id === local)) throw new Error("Choose an existing parent in this prefab.");
+    if (host.nested?.some(slot => slot.nodeIds.some(p => p.nodeId === local))) {
+        throw new Error("Choose the nested prefab to edit its own children.");
+    }
     const branch = placePrefabTree(child, local, offset, newId);
     if (branch.nodes.some(n => n.spatial3d) && !host.nodes.find(n => n.id === host.rootId)?.spatial3d) {
         throw new Error("Add a 3D transform to the parent prefab root before nesting 3D content.");
     }
     (host.nested ??= []).push({ prefabId: child.id, ...branch.binding });
-    // Check the graph before following reverse edges, including cycles through inactive definitions.
-    prefabOrder(library);
-    const added: Node[] = [];
-    const checked = new Set<string>();
-    // Stop fan-out before multiplying an embedded image by hundreds of placements.
-    // This counts just the new nodes. The action also checks the final formatted project.
-    let remaining = MAX_PROJECT_CHARS;
-    let total = library.reduce((sum, prefab) => sum + prefab.nodes.length, 0);
-    function append(target: ProjectPrefab, extra: Node[]) {
-        if (target.nodes.length + extra.length > PREFAB_NODE_LIMIT || (total += extra.length) > PREFAB_TOTAL_NODE_LIMIT) {
-            throw new Error("Nesting would exceed the prefab node limit.");
-        }
-        if (!checked.has(target.id)) {
-            for (const binding of target.instances) instanceBase(doc, target, binding);
-            checked.add(target.id);
-        }
-        remaining -= JSON.stringify(extra).length * (target.instances.length + 1);
-        if (remaining < 0) throw new Error("Nesting would exceed the project size limit.");
-        target.nodes.find(node => node.id === extra[0].parent)!.children.push(extra[0].id);
-        target.nodes.push(...extra);
-        const translate = (binding: PrefabBinding) => {
-            for (const node of extra) binding.nodeIds.push({ templateId: node.id, nodeId: newId() });
-            const map = instanceMap(binding);
-            return extra.map(node => remapActorNode(node, map, map.get(node.parent!)!));
-        };
-        for (const binding of target.instances) added.push(...translate(binding));
-        for (const outer of library) for (const nested of outer.nested ?? []) {
-            if (nested.prefabId === target.id) append(outer, translate(nested));
-        }
-    }
-    append(host, branch.nodes);
-    return added;
+    const rootId = branch.binding.rootId;
+    const nodes = host.nodes.map(n => n.id === local ? { ...n, children: [...n.children, rootId] } : n);
+    return { nodes: [...nodes, ...branch.nodes], rootId };
 }
 
 /** Disconnect one layer only. Its own child links remain usable in the enclosing scope. */

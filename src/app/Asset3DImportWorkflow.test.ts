@@ -293,3 +293,20 @@ describe("3D asset import workflow", () => {
         expect(result.failures[0]).toMatchObject({ assetId: "missing", source: "missing.glb" });
     });
 });
+
+test("another folder import of the same source inherits the current settings for its new asset ID", () => {
+    const doc = createEmptyDocument();
+    let count = 0;
+    const id = () => "new-" + ++count;
+    const mesh = { unitScale: 2 }, sky = { exposureEV: 1 };
+    doc.assets3d = [{ id: "model", kind: "mesh", source: "vase.glb", importSettings: mesh },
+        { id: "sun", kind: "texture", source: "sun.hdr", importSettings: sky }];
+    const dispatcher = new ActionDispatcher(doc);
+    const model = asset3DImportActions(doc, "vase.glb", "Vase", id);
+    expect(model.importSettings).toEqual(mesh);
+    expect(dispatcher.dispatchAction(new TransactionAction(doc, "repeat import", model.actions)).success).toBe(true);
+    const environment = environment3DImportActions(dispatcher.getDocument(), "sun.hdr", "Sun", id);
+    expect(environment.importSettings).toEqual(sky);
+    expect(dispatcher.dispatchAction(new TransactionAction(doc, "repeat import", environment.actions)).success).toBe(true);
+    expect(dispatcher.getDocument().assets3d?.map(record => record.importSettings)).toEqual([mesh, sky, mesh, sky]);
+});

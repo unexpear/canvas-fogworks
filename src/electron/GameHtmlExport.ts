@@ -4,12 +4,26 @@
  */
 import { constants, promises as fs, realpathSync } from "fs";
 import * as path from "path";
-import { prepareGameLevel, GamePackage } from "../core/export/GameExport";
+import type { GameBuildCache } from "./GameBuildCache";
+import { gameLevelContent, prepareGameLevel, GamePackage } from "../core/export/GameExport";
 const { linkedLevelPath, readLinkedLevel } = require("./linkedLevel");
 const { embedProjectImages } = require("./projectImages");
 const { saveMigrationsFromDocument } = require("../runtime/saveMigrationTable");
 
-export async function collectGameLevels(project: string | null, liveContent: string): Promise<GamePackage> {
+async function prepareLevel(source: string, cache?: GameBuildCache) {
+    if (!cache) return prepareGameLevel(source);
+    // Keep only the validated transition plan in the cache, never a playable
+    // copy of an unsaved project. The final HTML writer validates every level.
+    let content: string | undefined;
+    const targets = await cache.reuse("level2d", source, "", () => {
+        const result = prepareGameLevel(source);
+        content = result.content;
+        return result.targets;
+    });
+    return { content: content ?? gameLevelContent(source), targets };
+}
+
+export async function collectGameLevels(project: string | null, liveContent: string, cache?: GameBuildCache): Promise<GamePackage> {
     const levels: GamePackage["levels"] = Object.create(null);
     const seen = new Map<string, string>();
     let total = 0;
@@ -20,7 +34,8 @@ export async function collectGameLevels(project: string | null, liveContent: str
         const options = { includePrefabs: false };
         const source: string = live === undefined ? await readLinkedLevel(file, options)
             : project ? await embedProjectImages(file, live, options) : live;
-        const { content, targets } = prepareGameLevel(source);
+        // Embed on every build so edits to an image also invalidate its owning level.
+        const { content, targets } = await prepareLevel(source, cache);
         total += content.length;
         if (total > 64 * 1024 * 1024) throw new Error("Game export exceeds 64MB.");
         const id = `level${seen.size}`;

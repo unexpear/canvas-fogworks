@@ -5,16 +5,19 @@
 
 import { DeepReadonly, ReadonlyDocument } from "../core/document/Document";
 import type { Node } from "../core/document/Node";
-import { Asset3D, assets3DError, MATERIAL_SLOTS_MAX } from "../core/document/Spatial3D";
+import {
+    Asset3D, AssetImportSettings, animationImportError, assets3DError, compactImportSettings, importSettingsError, MATERIAL_SLOTS_MAX
+} from "../core/document/Spatial3D";
 import type { HdrEnvironmentImage } from "../renderer/HdrEnvironment";
 import type { MeshAsset3D } from "../renderer/Scene3D";
 import { rehydrateTrackedAssets3D } from "./TrackedAsset3D";
+import { CacheReader, sampleHydration } from "./AssetSourceStamps";
 import { materialAssetSource, placeModelActions, rehydrateEnvironments3D } from "./Asset3DImportWorkflow";
 import type { ElectronAPI } from "./ElectronAPI";
 
-export type AssetReload =
+export type AssetReload = { importSettings?: AssetImportSettings; baseline?: string } & (
     | { kind: "mesh"; ids: string[]; source: string; mesh: MeshAsset3D }
-    | { kind: "texture"; ids: string[]; source: string; image: HdrEnvironmentImage };
+    | { kind: "texture"; ids: string[]; source: string; image: HdrEnvironmentImage });
 
 interface Owner { label: string; nodeId?: string }
 
@@ -23,6 +26,7 @@ export interface ProjectAsset {
     kind: Asset3D["kind"] | "image";
     name: string;
     source: string;
+    importSettings?: AssetImportSettings;
     owners: Owner[];
     /** A dangling reference has owners but no editable record of the requested kind. */
     brokenReference?: boolean;
@@ -157,8 +161,7 @@ function checkPlayback(node: DeepReadonly<Node>, mesh: MeshAsset3D): void {
     }
 }
 
-type AssetReader = Pick<ElectronAPI, "project3DSource" | "projectEnvironmentSource"
-    | "readProject3DFile" | "readProject3DSidecar" | "readProjectEnvironmentFile">;
+type AssetReader = Pick<ElectronAPI, "project3DSource" | "projectEnvironmentSource"> & CacheReader;
 
 export function sourceAssetIds(doc: ReadonlyDocument, asset: Pick<ProjectAsset, "kind" | "source">): string[] {
     return (doc.assets3d ?? []).filter(record => record.kind === asset.kind && record.source === asset.source)
@@ -171,7 +174,7 @@ export function sourceAssetIds(doc: ReadonlyDocument, asset: Pick<ProjectAsset, 
  * A plain reload updates the cache without creating an undo entry.
  */
 export async function prepareAssetReload(
-    doc: ReadonlyDocument, id: string, api: AssetReader, project: string, file?: string
+    doc: ReadonlyDocument, id: string, api: AssetReader, project: string, file?: string, settings?: AssetImportSettings
 ): Promise<{ reload: AssetReload; assets?: Asset3D[] }> {
     const records = doc.assets3d ?? [];
     const asset = records.find(record => record.id === id);
@@ -193,14 +196,36 @@ export async function prepareAssetReload(
         const error = assets3DError(assets);
         if (error) throw new Error(error);
     }
-    const target = [{ ...asset, source }];
+    if (settings !== undefined) {
+        const invalid = importSettingsError(asset.kind, source, settings);
+        if (invalid) throw new Error(invalid);
+        const compact = compactImportSettings(settings);
+        assets = (assets ?? records).map(record => {
+            if (!members.has(record.id)) return record;
+            const copy = { ...record };
+            if (compact) copy.importSettings = { ...compact };
+            else delete copy.importSettings;
+            return copy;
+        });
+        const error = assets3DError(assets) ?? animationImportError(doc, assets);
+        if (error) throw new Error(error);
+    }
+    const target = [assets?.find(record => record.id === id) ?? asset];
+    // The automatic monitor samples separately. Verify manual changes before committing them.
+    const sample = settings !== undefined || file ? await sampleHydration(api, project, [source]) : undefined;
+    const reader = sample?.reader ?? api;
+    const metadata = async () => {
+        const recipe = target[0].importSettings ? { importSettings: target[0].importSettings } : {};
+        const baseline = await sample?.verify(source);
+        return baseline ? { ...recipe, baseline } : recipe;
+    };
     if (asset.kind === "texture") {
-        const result = await rehydrateEnvironments3D(api, project, target);
+        const result = await rehydrateEnvironments3D(reader, project, target);
         const image = result.environments.get(id);
         if (!image) throw result.failures[0]?.error ?? new Error("Choose a Radiance HDR file.");
-        return { assets, reload: { kind: "texture", source, ids, image } };
+        return { assets, reload: { kind: "texture", source, ids, image, ...await metadata() } };
     }
-    const result = await rehydrateTrackedAssets3D(api, project, target);
+    const result = await rehydrateTrackedAssets3D(reader, project, target);
     const mesh = result.meshes.get(id);
     if (!mesh) throw result.failures[0]?.error ?? new Error("Unable to load model.");
     for (const record of materials) {
@@ -212,5 +237,5 @@ export async function prepareAssetReload(
         const meshId = node.spatial3d?.renderable?.meshAssetId;
         if (meshId && members.has(meshId)) checkPlayback(node, mesh);
     }
-    return { assets, reload: { kind: "mesh", source, ids, mesh } };
+    return { assets, reload: { kind: "mesh", source, ids, mesh, ...await metadata() } };
 }

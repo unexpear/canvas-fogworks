@@ -21,6 +21,15 @@ parent of 3D nodes receives an identity transform on capture so its offset moves
      player plays embedded sound cues and draws screen-space text. Meshes, lighting, collision
      and import behavior are unchanged. Clean-machine EXE certification remains open. -->
 
+## Imported model and lighting units
+
+[Import settings](PRODUCTION-WORK.md#set-import-settings) convert a model’s scale
+and source up axis before scene transforms. Small models such as millimeter-scale
+parts still need correctly rotated normals. The WebGL renderer factors out column
+lengths before inverting the lighting transform, then restores relative inverse
+scales. Singular transforms retain the fallback. HDR exposure scales decoded linear
+samples before environment lighting.
+
 ## Lighting and effects in the editor
 
 Select a spatial node in the 3D workspace. Enable **Scene fog** on one node and

@@ -34,7 +34,7 @@ import { componentError, overrideAgainstMasterError, overridesError, statesError
 import { variableStoreError, THEME_MODES } from "./Variables";
 import { entityError } from "./Entity";
 import { animationControllerError } from "./AnimationController";
-import { assets3DError, spatial3DError } from "./Spatial3D";
+import { animationImportError, assets3DError, spatial3DError } from "./Spatial3D";
 
 function checkNodeRanges(node: ReadonlyNode): void {
     const g = node.geometry;
@@ -271,6 +271,8 @@ export function validateDocumentIntegrity(doc: ReadonlyDocument): void {
     validatePrefabs(doc.prefabs, (nodes, rootId) => {
         validateNodeGraph({ ...doc, nodes, rootNodeUuids: [rootId] });
     });
+    const playbackError = animationImportError(doc, doc.assets3d);
+    if (playbackError) throw new Error("Invalid document: " + playbackError);
 }
 
 function validateNodeGraph(doc: ReadonlyDocument): void {

@@ -835,10 +835,26 @@ function generatedNormals(positions: Float32Array, indices: Uint32Array): Float3
 }
 
 function normalMatrix(model: readonly number[]): Float32Array {
-    const inverse = invertMat4(model);
+    // Factor the linear part as B * diag(x, y, z). Testing B for singularity
+    // keeps the determinant threshold independent of imported units and placement scale.
+    const x = Math.max(Math.abs(model[0]), Math.abs(model[1]), Math.abs(model[2]));
+    const y = Math.max(Math.abs(model[4]), Math.abs(model[5]), Math.abs(model[6]));
+    const z = Math.max(Math.abs(model[8]), Math.abs(model[9]), Math.abs(model[10]));
+    const scale = Math.min(x, y, z);
+    const inverse = scale > 0 ? invertMat4([
+        model[0] / x, model[1] / x, model[2] / x, 0,
+        model[4] / y, model[5] / y, model[6] / y, 0,
+        model[8] / z, model[9] / z, model[10] / z, 0,
+        0, 0, 0, 1
+    ]) : null;
     if (!inverse) return new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
-    return new Float32Array([inverse[0], inverse[4], inverse[8], inverse[1], inverse[5], inverse[9],
-        inverse[2], inverse[6], inverse[10]]);
+    // Restore relative inverse scales. The shader normalizes the final direction.
+    const sx = scale / x, sy = scale / y, sz = scale / z;
+    return new Float32Array([
+        inverse[0] * sx, inverse[4] * sx, inverse[8] * sx,
+        inverse[1] * sy, inverse[5] * sy, inverse[9] * sy,
+        inverse[2] * sz, inverse[6] * sz, inverse[10] * sz
+    ]);
 }
 
 function sizePickTarget(state: State3D, width: number, height: number): boolean {

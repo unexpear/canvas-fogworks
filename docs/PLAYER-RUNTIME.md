@@ -38,6 +38,14 @@ the complete loader dependency graph and refuses app, editor, Electron, Action a
 or unresolved external imports. It also checks that the graph actually includes the shared loader
 and document deserializer so the assertion cannot pass on an empty build.
 
+## Asset settings at load time
+
+Scene mesh and environment records carry [import settings](DOCUMENT-SCHEMA.md#import-settings-schema-94).
+The shared loader applies model scale and up axis to static and animated geometry,
+and exposure and horizontal flipping to HDR samples. The runtime can reproduce these
+choices from the package alone. Editor previews and the export cache stay on the
+authoring machine.
+
 ## Play and frame preparation
 
 Each run has one simulation. In the 3D workspace the 3D world supplies the HUD

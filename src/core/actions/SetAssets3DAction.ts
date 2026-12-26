@@ -5,7 +5,7 @@
 
 import { Action } from "./Action";
 import { ReadonlyDocument } from "../document/Document";
-import { Asset3D, assets3DError } from "../document/Spatial3D";
+import { Asset3D, animationImportError, assets3DError } from "../document/Spatial3D";
 import { ActionPayload, documentDeltaKey, MutationResult } from "./types";
 
 export class SetAssets3DAction extends Action {
@@ -14,7 +14,7 @@ export class SetAssets3DAction extends Action {
     }
 
     public validate(): boolean {
-        return assets3DError(this.assets3d) === null;
+        return assets3DError(this.assets3d) === null && animationImportError(this.document, this.assets3d) === null;
     }
 
     public execute(): MutationResult {

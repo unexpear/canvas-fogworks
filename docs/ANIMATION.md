@@ -98,6 +98,11 @@ stored driver.
 
 ## 3D boundary and next work
 
+For glTF or GLB, [import settings](PRODUCTION-WORK.md#set-import-settings) apply the
+same scale and axis conversion to the model and its sampled poses. To use only the
+bind pose, clear clip assignments on all users of that source, including prefab
+definitions. Then turn off **Import animations** and apply the change in the Library.
+
 Composed 2D visuals now sample timeline tracks and image source rectangles in the 3D renderer.
 Sprite atlas crops share one uploaded texture and preserve nearest-neighbor filtering when authored.
 Schema 78 additionally imports native glTF TRS tracks and four-influence skins. Choose a clip in the 3D inspector, Run to play or scrub an enabled timeline to preview. STEP, LINEAR and CUBICSPLINE sampling and two-clip pose blending are supported. CPU skinning is bounded to 100,000 vertices and 128 joints per skin. Morph weights (at most 8 targets) are applied before skinning. Skins of at most 16 joints upload a palette and deform in the vertex shader; larger skins stay on the CPU path, which is the reference for the same formula. A 3D `fade` crossfades from the previous clip when the selected clip changes during a run. This is not a complete character-animation system.

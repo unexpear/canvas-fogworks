@@ -3,19 +3,19 @@
  * @description Moves one self-contained hierarchy between a project's prefab library and a normal .vde file.
  */
 import { Action } from "../core/actions/Action";
-import { snapshotPrefabNodes } from "../core/actions/PrefabAction";
+import { checkSpawnPlacements, snapshotPrefabNodes } from "../core/actions/PrefabAction";
+import { planPrefabUpdate } from "../core/actions/PrefabStructure";
 import { applyMutationsToDocument } from "../core/actions/applyMutations";
 import { ActionPayload, documentDeltaKey, MutationResult, NodeDelta } from "../core/actions/types";
 import { captureActorBehaviors } from "../core/document/ActorBehaviors";
 import { FunctionSource } from "../core/document/BehaviorFunctions";
 import { createEmptyDocument, DeepReadonly, ProjectDocument, ReadonlyDocument } from "../core/document/Document";
-import { checkSpawnPlacements } from "../core/actions/PrefabAction";
 import { validateDocumentIntegrity } from "../core/document/Integrity";
 import { StateDefinition } from "../core/document/Node";
 import { PREFAB_NAME_LIMIT, PrefabSource, ProjectPrefab } from "../core/document/Prefabs";
-import { propagatePrefabUpdate } from "../core/document/PrefabInstances";
 import { assertProjectSize } from "../core/document/projectSize";
 import { deserializeDocument, serializeDocument } from "../core/document/Serializer";
+import type { Asset3D } from "../core/document/Spatial3D";
 import { isTokenRef } from "../core/document/Variables";
 import { gameAssetOwners } from "../core/export/GameAssets3D";
 import { generateUUID } from "../core/ids/UUID";
@@ -165,6 +165,22 @@ function merge<T>(label: string, existing: readonly T[] = [], incoming: readonly
     return records.size === existing.length ? undefined : [...records.values()];
 }
 
+/** An import recipe belongs to the host's source, including newly introduced aliases.
+ * A new source brings its own recipe. Other dependency conflicts remain explicit. */
+function mergeSceneAssets(existing: Asset3D[] = [], incoming: Asset3D[] = []) {
+    const key = (asset: Asset3D) => `${asset.kind}/${asset.source}`;
+    const sources = new Map(existing.map(asset => [key(asset), asset]));
+    const assets = incoming.map(asset => {
+        const match = sources.get(key(asset));
+        if (!match || asset.kind === "material") return asset;
+        const result = { ...asset };
+        if (match.importSettings) result.importSettings = { ...match.importSettings };
+        else delete result.importSettings;
+        return result;
+    });
+    return merge("3D asset", existing, assets, asset => asset.id);
+}
+
 function uniqueName(doc: ReadonlyDocument, name: string): string {
     const names = new Set(doc.prefabs?.map(item => item.name));
     const base = name.trim().slice(0, PREFAB_NAME_LIMIT) || "Imported scene";
@@ -182,18 +198,30 @@ interface SceneLink {
     replace?: { prefabId: string; previous: PrefabSource };
 }
 
-function checkHierarchy(previous: ProjectPrefab, scene: ProjectDocument) {
-    // Replacing a node's type or identity can invalidate overrides or live targets
-    // outside this prefab. Any ambiguous mapping requires a separate import.
-    if (previous.rootId !== scene.rootNodeUuids[0] || previous.nodes.length !== scene.nodes.size ||
-        previous.nodes.some(old => {
-            const node = scene.nodes.get(old.id);
-            return !node || node.type !== old.type || (old.parent ?? null) !== (node.parent ?? null) ||
-                (old.id === previous.rootId && !!old.spatial3d !== !!node.spatial3d) ||
-                node.children.length !== old.children.length || node.children.some((id, i) => id !== old.children[i]);
-        })) {
-        throw new Error("The source hierarchy changed. Restore the original IDs, types and child order, or import it as a new prefab.");
+/** Count changes in the source once, regardless of how many copies a project contains. */
+function describeStructure(previous: ProjectPrefab, scene: ProjectDocument): string {
+    if (previous.rootId !== scene.rootNodeUuids[0]) {
+        throw new Error(`The linked scene needs its original root “${previous.rootId}”. Restore that ID or import the new scene separately.`);
     }
+    let removed = 0, moved = 0, reordered = 0;
+    for (const old of previous.nodes) {
+        const node = scene.nodes.get(old.id);
+        if (!node) { removed++; continue; }
+        if (node.type !== old.type) {
+            throw new Error(`Node “${old.id}” changed type. Restore its original type or import the new scene separately.`);
+        }
+        if (node.id === previous.rootId && !!old.spatial3d !== !!node.spatial3d) {
+            throw new Error("The linked scene root changed between 2D and 3D. Import it as a new prefab to keep existing placements.");
+        }
+        if ((old.parent ?? null) !== (node.parent ?? null)) moved++;
+        // Inserting, removing or reparenting a sibling alone leaves the order of survivors intact.
+        const retained = old.children.filter(id => scene.nodes.get(id)?.parent === node.id);
+        const survivors = new Set(retained);
+        if (node.children.filter(id => survivors.has(id)).some((id, i) => id !== retained[i])) reordered++;
+    }
+    const added = scene.nodes.size - previous.nodes.length + removed;
+    return [added && `${added} added`, removed && `${removed} removed`, moved && `${moved} reparented`,
+        reordered && `${reordered} child list${reordered === 1 ? "" : "s"} reordered`].filter(Boolean).join(" · ");
 }
 
 /** Stages the full merge before dispatch. A conflict or a size limit leaves all tables and history intact. */
@@ -201,7 +229,9 @@ export class ImportSceneAction extends Action {
     readonly prefabId: string;
     private readonly link?: SceneLink;
     private readonly scene: ProjectDocument;
+    private readonly ids: string[] = [];
     private prepared?: MutationResult;
+    private structure = "";
     error?: string;
 
     constructor(doc: ReadonlyDocument, content: string, link?: SceneLink) {
@@ -223,6 +253,7 @@ export class ImportSceneAction extends Action {
     }
 
     get hasRelativeAssets(): boolean { return !!this.scene.assets3d?.length; }
+    get structureSummary(): string { return this.structure; }
 
     private plan(): MutationResult {
         const host = deserializeDocument(serializeDocument(this.document));
@@ -238,12 +269,12 @@ export class ImportSceneAction extends Action {
             if (!target?.source || target.source.path !== previous.path || target.source.digest !== previous.digest) {
                 throw new Error("The scene link changed during the read. Try again.");
             }
-            checkHierarchy(target, scene);
+            this.structure = describeStructure(target, scene);
         }
         const deltas = new Map<string, NodeDelta>();
         const set = (delta: NodeDelta) => deltas.set(documentDeltaKey(delta.kind), delta);
         const byId = (item: { id: string }) => item.id;
-        const assets3d = merge("3D asset", host.assets3d, scene.assets3d, byId);
+        const assets3d = mergeSceneAssets(host.assets3d, scene.assets3d);
         const tilesets = merge("tileset", host.tilesets, scene.tilesets, byId);
         const behaviorAssets = merge("behavior asset", host.behaviorAssets, scene.behaviorAssets, byId);
         const behaviorFunctions = merge("behavior function", host.behaviorFunctions, scene.behaviorFunctions, byId);
@@ -266,11 +297,11 @@ export class ImportSceneAction extends Action {
         const updatedNodeIds = new Set<string>();
         const nodes = [...scene.nodes.values()];
         if (previous && target && source) {
-            const replacements = propagatePrefabUpdate(this.document, library, target.id, nodes);
-            for (const node of replacements) {
-                deltas.set(node.id, { kind: "replaceNode", node });
-                updatedNodeIds.add(node.id);
-            }
+            let index = 0;
+            const nextId = () => this.ids[index++] ??= generateUUID();
+            const update = planPrefabUpdate(this.document, library, target.id, nodes, nextId);
+            for (const [id, delta] of update.deltas) deltas.set(id, delta);
+            for (const id of update.updatedNodeIds) updatedNodeIds.add(id);
             library.find(item => item.id === target.id)!.source = { ...source };
         } else {
             library.push({

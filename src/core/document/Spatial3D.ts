@@ -13,6 +13,8 @@
 import {BlockoutShape,blockoutError} from "../geometry/Blockout3D";
 import {SolidTree3D,solidTreeError} from "../geometry/SolidTree3D";
 import { Fog3D, fog3DError, LightString3D, lightString3DError, ParticleEmitter3D, particles3DError } from "./Effects3D";
+import type { ReadonlyNode } from "./SceneGraph";
+import type { ReadonlyDocument } from "./Document";
 
 export interface Vec3 { x: number; y: number; z: number }
 /** Quaternion component order matches glTF: x, y, z, w. */
@@ -84,6 +86,15 @@ export interface Spatial3D {
 
 export type Asset3DKind = "mesh" | "material" | "texture";
 
+/** Schema 94. Recipes belong to a model or HDR source, independent of its placements. */
+export interface AssetImportSettings {
+    unitScale?: number;
+    upAxis?: "Y" | "Z";
+    animations?: boolean;
+    exposureEV?: number;
+    flipHorizontal?: boolean;
+}
+
 export interface Asset3D {
     /** Stable authored identity. Reimporting or moving the source keeps this id. */
     id: string;
@@ -91,6 +102,73 @@ export interface Asset3D {
     /** Project-relative source path. Never used as identity. */
     source: string;
     name?: string;
+    importSettings?: AssetImportSettings;
+}
+
+/** Strip defaults in a fixed field order for storage and cache comparisons. */
+export function compactImportSettings(settings?: AssetImportSettings): AssetImportSettings | undefined {
+    if (!settings) return undefined;
+    const result: AssetImportSettings = {};
+    if (settings.unitScale !== undefined && settings.unitScale !== 1) result.unitScale = settings.unitScale;
+    if (settings.upAxis === "Z") result.upAxis = "Z";
+    if (settings.animations === false) result.animations = false;
+    if (settings.exposureEV !== undefined && settings.exposureEV !== 0) result.exposureEV = settings.exposureEV;
+    if (settings.flipHorizontal) result.flipHorizontal = true;
+    return Object.keys(result).length ? result : undefined;
+}
+
+export function importSettingsKey(settings?: AssetImportSettings): string {
+    const compact = compactImportSettings(settings);
+    return compact ? JSON.stringify(compact) : "";
+}
+
+export function importSettingsError(kind: Asset3DKind, source: string, settings?: AssetImportSettings): string | null {
+    if (settings === undefined) return null;
+    if (!settings || typeof settings !== "object" || Array.isArray(settings) ||
+        ![Object.prototype, null].includes(Object.getPrototypeOf(settings))) return "Import settings must be an object.";
+    if (kind === "mesh" && /\.gl(tf|b)$/i.test(source)) {
+        if (Object.keys(settings).some(k => !["unitScale", "upAxis", "animations"].includes(k))) {
+            return "Unknown model import setting.";
+        }
+        const { unitScale, upAxis, animations } = settings;
+        if (unitScale !== undefined && (!Number.isFinite(unitScale) || unitScale < 0.0001 || unitScale > 10000)) {
+            return "Model unit scale must be between 0.0001 and 10000.";
+        }
+        if (upAxis !== undefined && upAxis !== "Y" && upAxis !== "Z") return "Source up axis must be Y or Z.";
+        if (animations !== undefined && typeof animations !== "boolean") return "Import animations must be a boolean.";
+    } else if (kind === "texture" && /\.hdr$/i.test(source)) {
+        if (Object.keys(settings).some(k => !["exposureEV", "flipHorizontal"].includes(k))) {
+            return "Unknown HDR import setting.";
+        }
+        const { exposureEV, flipHorizontal } = settings;
+        if (exposureEV !== undefined && (!Number.isFinite(exposureEV) || exposureEV < -16 || exposureEV > 16)) {
+            return "HDR exposure must be between −16 and 16 EV.";
+        }
+        if (flipHorizontal !== undefined && typeof flipHorizontal !== "boolean") return "Flip HDR horizontally must be a boolean.";
+    } else return "Only glTF, GLB and HDR sources support import settings.";
+    return null;
+}
+
+/** A clip may stay on a temporarily unresolved mesh, but not on a deliberately clipless import. */
+export function animationImportError(doc: ReadonlyDocument, assets: ReadonlyDocument["assets3d"]): string | null {
+    const disabled = new Set(assets?.filter(a => a.kind === "mesh" && a.importSettings?.animations === false).map(a => a.id));
+    if (!disabled.size) return null;
+    const check = (node: ReadonlyNode) => {
+        const s = node.spatial3d;
+        if (s?.animation && s.renderable && disabled.has(s.renderable.meshAssetId)) {
+            return `Keep Import animations enabled or choose Bind pose on ${node.name || node.id} first.`;
+        }
+        return null;
+    };
+    for (const node of doc.nodes.values()) {
+        const error = check(node);
+        if (error) return error;
+    }
+    for (const prefab of doc.prefabs ?? []) for (const node of prefab.nodes) {
+        const error = check(node);
+        if (error) return `Prefab “${prefab.name}”. ${error}`;
+    }
+    return null;
 }
 
 export const ASSETS_3D_MAX = 4096;
@@ -147,6 +225,7 @@ export function assets3DError(assets: unknown): string | null {
     if (!Array.isArray(assets)) return "assets3d must be an array or absent";
     if (assets.length > ASSETS_3D_MAX) return `assets3d exceeds ${ASSETS_3D_MAX} records`;
     const ids = new Set<string>();
+    const recipes = new Map<string, string>();
     for (let i = 0; i < assets.length; i++) {
         const asset = assets[i] as Partial<Asset3D> | null;
         if (!asset || typeof asset !== "object" || Array.isArray(asset)) return `assets3d[${i}] must be an object`;
@@ -157,6 +236,16 @@ export function assets3DError(assets: unknown): string | null {
         if (!ASSET_KINDS.has(asset.kind as Asset3DKind)) return `assets3d[${i}].kind must be mesh, material or texture`;
         const sourceErr = asset3DSourceError(asset.source);
         if (sourceErr) return `assets3d[${i}] ${sourceErr}`;
+        const recipeError = importSettingsError(asset.kind!, asset.source!, asset.importSettings);
+        if (recipeError) return `assets3d[${i}] ${recipeError}`;
+        if (asset.kind !== "material") {
+            const key = asset.kind + "/" + asset.source;
+            const settings = importSettingsKey(asset.importSettings);
+            if (recipes.has(key) && recipes.get(key) !== settings) {
+                return `Use the same import settings for all records sharing ${asset.source}.`;
+            }
+            recipes.set(key, settings);
+        }
         if (asset.name !== undefined && (typeof asset.name !== "string" || asset.name.trim() === "" || asset.name.length > ASSET_3D_ID_MAX)) {
             return `assets3d[${i}].name must be a non-empty string up to ${ASSET_3D_ID_MAX} characters or absent`;
         }

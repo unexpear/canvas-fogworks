@@ -6,8 +6,12 @@ import { createEmptyDocument } from "../document/Document";
 import { prefabInstancePath, prefabOverrides } from "../document/PrefabInstances";
 import { deserializeDocument, serializeDocument } from "../document/Serializer";
 import { ActionDispatcher } from "./ActionDispatcher";
+import { AddNodeAction } from "./AddNodeAction";
+import { IDENTITY_TRANSFORM_3D } from "../document/Spatial3D";
+import { SetSpatial3DAction } from "./SetSpatial3DAction";
+import { ReparentNodeAction } from "./ReparentNodeAction";
 import { PrefabAction, PrefabCommand } from "./PrefabAction";
-import { styleActionFor } from "./nodeEdit";
+import { contentActionFor, styleActionFor } from "./nodeEdit";
 
 function scene() {
     const doc = createEmptyDocument();
@@ -162,4 +166,168 @@ test("adding a child cannot silently break a prepared Play hierarchy", () => {
     const before = save();
     expect(() => place(lamp, "car")).toThrow(/rotated or scaled/);
     expect(save()).toEqual(before);
+});
+
+test("apply new children from the second nested slot, retain their IDs and translate internal references in siblings", () => {
+    const { dispatcher, live, capture, place, run, node, child, path, save, edit } = setup();
+    const lamp = capture("lamp"), car = capture("car"), fleet = capture("fleet");
+    place(lamp, "car");
+    place(lamp, "car", 60);
+    place(car, "fleet");
+    const other = place(fleet);
+    const source = child(child(other), 1);
+    edit(child(child(other)), { fill: "#abc" });
+    for (const [id, parent] of [["glass", source], ["filament", "glass"], ["pin", source]]) {
+        expect(dispatcher.dispatchAction(new AddNodeAction(live(), "core.rectangle", 3, 4, 5, 6, "#aaa", id, parent)).success).toBe(true);
+    }
+    dispatcher.dispatchAction(contentActionFor(live(), "glass", { entity: { respawnAt: "filament" } })!);
+    const before = save();
+    run({ kind: "apply", id: lamp, rootId: source });
+    expect(node(source).children).toEqual(["glass", "pin"]);
+    expect(path("filament")).toEqual(["fleet", "car", "lamp"]);
+    const ids = ["lamp", ...node("car").children, ...node(child("fleet")).children, ...node(child(other)).children];
+    expect(new Set(ids.map(id => child(id))).size).toBe(7);
+    for (const root of ids) {
+        expect(node(child(root)).entity?.respawnAt).toBe(child(child(root)));
+        expect(node(root).children).toHaveLength(2);
+    }
+    expect(node(child(child(other))).style.fill).toBe("#abc");
+    const after = save();
+    dispatcher.undo();
+    expect(save()).toBe(before);
+    dispatcher.redo();
+    expect(save()).toBe(after);
+    const restored = setup(deserializeDocument(after));
+    const first = restored.child(restored.child(restored.place(fleet)));
+    expect(restored.node(restored.child(first)).entity?.respawnAt).toBe(restored.child(restored.child(first)));
+});
+
+test("reparent into a newly created container, reorder and remove nested slots without breaking other links", () => {
+    const { dispatcher, live, capture, place, run, node, child, path, save, prefab } = setup();
+    const lamp = capture("lamp"), car = capture("car"), fleet = capture("fleet");
+    const first = place(lamp, "car"), second = place(lamp, "car", 42);
+    const copy = place(car, "fleet"), replica = place(fleet);
+    const [a, b] = node(copy).children;
+    expect(dispatcher.dispatchAction(new AddNodeAction(live(), "core.rectangle", 0, 0, 3, 3, "#fff", "bar", "car")).success).toBe(true);
+    expect(dispatcher.dispatchAction(new ReparentNodeAction(live(), first, "bar")).success).toBe(true);
+    run({ kind: "apply", id: car, rootId: "car" });
+    expect(node(copy).children[0]).toBe(b);
+    expect(node(child(copy, 1)).children).toEqual([a]);
+    expect(path(a)).toEqual(["fleet", "car", "lamp"]);
+    const [slot1, slot2] = prefab(car).nested!;
+    run({ kind: "moveBranch", id: car, nodeId: slot1.rootId, parentId: "car", index: 0 });
+    expect(node("car").children).toEqual([first, second, "bar"]);
+    run({ kind: "moveBranch", id: car, nodeId: slot2.rootId, parentId: "car", index: 0 });
+    expect(node(copy).children.slice(0, 2)).toEqual([b, a]);
+    const before = save();
+    run({ kind: "removeBranch", id: car, nodeId: slot2.rootId });
+    expect(node(b)).toBeUndefined();
+    expect(node(second)).toBeUndefined();
+    expect(node(copy).children[0]).toBe(a);
+    expect(node(child(replica)).children).toHaveLength(2);
+    expect(path(a)).toEqual(["fleet", "car", "lamp"]);
+    expect(prefab(lamp).instances).toHaveLength(1);
+    expect(() => deserializeDocument(save())).not.toThrow();
+    dispatcher.undo();
+    expect(save()).toBe(before);
+});
+
+test("branch deletion guards overridden nodes, outside references and player control", () => {
+    const { dispatcher, live, capture, place, run, edit, prefab, child, save } = setup();
+    const lamp = capture("lamp"), car = capture("car");
+    place(lamp, "car");
+    const copy = place(car), target = child(copy);
+    const remove = () => run({ kind: "removeBranch", id: car, nodeId: prefab(car).nested![0].rootId });
+    edit(target, { fill: "#99f" });
+    const before = save();
+    expect(remove).toThrow(/override/);
+    expect(save()).toBe(before);
+    dispatcher.undo();
+    dispatcher.dispatchAction(contentActionFor(live(), "truck", { entity: { respawnAt: target } })!);
+    expect(remove).toThrow(/references/);
+    dispatcher.undo();
+    dispatcher.dispatchAction(contentActionFor(live(), target, { entity: { player: true, body: "dynamic" } })!);
+    expect(remove).toThrow(/player/);
+    dispatcher.undo();
+    expect(remove).not.toThrow();
+});
+
+test("cannot move into a descendant, edit inside another definition, steal a placement or drop a mapped child by accident", () => {
+    const { dispatcher, live, capture, place, run, prefab, save, child } = setup();
+    const bulb = capture("bulb"), lamp = capture("lamp"), car = capture("car");
+    place(bulb, "lamp");
+    place(lamp, "car");
+    const nested = prefab(car).nested![0], inner = nested.nodeIds[1].nodeId;
+    expect(() => run({ kind: "moveBranch", id: car, nodeId: nested.rootId, parentId: inner, index: 0 })).toThrow(/nested|cycle/);
+    expect(() => run({ kind: "removeBranch", id: car, nodeId: inner })).toThrow(/nested/);
+    dispatcher.dispatchAction(new ReparentNodeAction(live(), "lamp", "car"));
+    const before = save();
+    expect(() => run({ kind: "apply", id: car, rootId: "car" })).toThrow(/adopt/);
+    expect(save()).toBe(before);
+    dispatcher.undo();
+    dispatcher.dispatchAction(new ReparentNodeAction(live(), child("car"), null));
+    expect(() => run({ kind: "apply", id: car, rootId: "car" })).toThrow(/left this hierarchy/);
+});
+
+test("restore local tree order independently from overrides and reject undoing an unmapped addition", () => {
+    const { capture, place, child, node, live, dispatcher, run, edit, save } = setup();
+    const lamp = capture("lamp"), car = capture("car");
+    const a = place(lamp, "car"), b = place(lamp, "car");
+    dispatcher.dispatchAction(new ReparentNodeAction(live(), b, "car", 0));
+    edit(a, { fill: "#123" });
+    const before = save();
+    run({ kind: "restoreHierarchy", id: car, rootId: "car" });
+    expect(node("car").children).toEqual([a, b]);
+    expect(node(a).style.fill).toBe("#123");
+    dispatcher.undo();
+    expect(save()).toBe(before);
+    expect(child("car")).toBe(b);
+    dispatcher.dispatchAction(new AddNodeAction(live(), "core.rectangle", 0, 0, 2, 2, "#fff", "extra", "car"));
+    expect(() => run({ kind: "restoreHierarchy", id: car, rootId: "car" })).toThrow(/new children/);
+});
+
+test("a template with no placements can gain linked children and still reject cycles", () => {
+    const { capture, run, place, path, child } = setup();
+    const car = capture("car"), lamp = capture("lamp");
+    run({ kind: "detach", id: car, rootId: "car" });
+    run({ kind: "nestBranch", id: car, childId: lamp, parentId: "car" });
+    expect(() => run({ kind: "nestBranch", id: lamp, childId: car, parentId: "lamp" })).toThrow(/cycle/);
+    expect(path(child(place(car)))).toEqual(["car", "lamp"]);
+});
+
+test("a stored prefab reference protects live branches even when its instance overrides the reference", () => {
+    const { capture, place, run, live, dispatcher, prefab, save } = setup();
+    const car = capture("car"), lamp = capture("lamp");
+    const target = place(lamp, "car");
+    dispatcher.dispatchAction(contentActionFor(live(), "truck", { entity: { respawnAt: target } })!);
+    capture("truck");
+    dispatcher.dispatchAction(contentActionFor(live(), "truck", { entity: { respawnAt: "bulb" } })!);
+    const before = save();
+    expect(() => run({ kind: "removeBranch", id: car, nodeId: prefab(car).nested![0].rootId })).toThrow(/references/);
+    expect(save()).toBe(before);
+});
+
+test("a new child's external reference cannot be silently captured by its enclosing template", () => {
+    const { capture, place, run, live, dispatcher, child, save } = setup();
+    const car = capture("car"), lamp = capture("lamp");
+    place(lamp, "car");
+    const source = child(place(car));
+    dispatcher.dispatchAction(new AddNodeAction(live(), "core.rectangle", 0, 0, 2, 2, "#fff", "glass", source));
+    dispatcher.dispatchAction(contentActionFor(live(), "glass", { entity: { respawnAt: "car" } })!);
+    const before = save();
+    expect(() => run({ kind: "apply", id: lamp, rootId: source })).toThrow(/external reference/i);
+    expect(save()).toBe(before);
+});
+
+test("a 2D parent cannot gain nested 3D content until its own transform has been authored", () => {
+    const { capture, place, run, live, dispatcher, save } = setup();
+    const car = capture("car"), lamp = capture("lamp");
+    const source = place(lamp, "car");
+    dispatcher.dispatchAction(new SetSpatial3DAction(live(), source, { transform: IDENTITY_TRANSFORM_3D }));
+    const before = save();
+    expect(() => run({ kind: "apply", id: lamp, rootId: source })).toThrow(/3D transform/);
+    expect(save()).toBe(before);
+    dispatcher.dispatchAction(new SetSpatial3DAction(live(), "car", { transform: IDENTITY_TRANSFORM_3D }));
+    run({ kind: "apply", id: car, rootId: "car" });
+    expect(() => run({ kind: "apply", id: lamp, rootId: source })).not.toThrow();
 });

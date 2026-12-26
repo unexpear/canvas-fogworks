@@ -2,7 +2,7 @@
  * @module ProjectAssetCache
  * @description Keeps transient mesh and environment data aligned with the current project and asset table across history edits.
  */
-import type { Asset3D } from "../core/document/Spatial3D";
+import { Asset3D, importSettingsKey } from "../core/document/Spatial3D";
 import type { MeshAsset3D } from "../renderer/Scene3D";
 import type { HdrEnvironmentImage } from "../renderer/HdrEnvironment";
 import { assetSidecars, rehydrateTrackedAssets3D } from "./TrackedAsset3D";
@@ -10,7 +10,7 @@ import { rehydrateEnvironments3D } from "./Asset3DImportWorkflow";
 import { CacheReader, sampleHydration } from "./AssetSourceStamps";
 import type { AssetReload } from "./ProjectAssetIndex";
 
-type ReadKey = Pick<Asset3D, "kind" | "source"> & { path: string; sidecars?: readonly string[]; baseline?: string };
+type ReadKey = Pick<Asset3D, "kind" | "source"> & { path: string; settings: string; sidecars?: readonly string[]; baseline?: string };
 
 export class ProjectAssetCache {
     readonly meshes = new Map<string, MeshAsset3D>();
@@ -51,7 +51,8 @@ export class ProjectAssetCache {
         for (const id of payload.ids) {
             this.drop(id);
             const sidecars = payload.kind === "mesh" ? assetSidecars(payload.mesh) : [];
-            this.keys.set(id, { path, kind: payload.kind, source: payload.source, sidecars });
+            this.keys.set(id, { path, kind: payload.kind, source: payload.source, sidecars,
+                settings: importSettingsKey(payload.importSettings), baseline: payload.baseline });
             if (payload.kind === "mesh") this.meshes.set(id, payload.mesh);
             else this.environments.set(id, payload.image);
         }
@@ -64,7 +65,8 @@ export class ProjectAssetCache {
         let changed = false;
         for (const [id, key] of this.keys) {
             const asset = wanted.get(id);
-            if (!asset || path !== key.path || key.kind !== asset.kind || key.source !== asset.source) {
+            if (!asset || path !== key.path || key.kind !== asset.kind || key.source !== asset.source ||
+                key.settings !== importSettingsKey(asset.importSettings)) {
                 this.drop(id);
                 changed = true;
             }
@@ -75,8 +77,8 @@ export class ProjectAssetCache {
         // Object identity distinguishes two successive reads even across A → B → A
         // relinks, explicit reimports, undo and reopening the same project path.
         const reads = new Map<string, ReadKey>();
-        for (const { id, kind, source } of pending) {
-            const key = { path, kind, source };
+        for (const { id, kind, source, importSettings } of pending) {
+            const key = { path, kind, source, settings: importSettingsKey(importSettings) };
             this.keys.set(id, key);
             reads.set(id, key);
         }

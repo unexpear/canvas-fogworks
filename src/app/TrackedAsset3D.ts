@@ -11,7 +11,7 @@ export function assetSidecars(result?: object): readonly string[] {
     return (result && dependencies.get(result)) ?? [];
 }
 
-export const loadTrackedAsset3D: typeof loadAsset3D = async (reader, folder, file) => {
+export const loadTrackedAsset3D: typeof loadAsset3D = async (reader, folder, file, settings) => {
     const paths = new Set<string>();
     const result = await loadAsset3D({
         read3DFile: (root, model) => reader.read3DFile(root, model),
@@ -19,7 +19,7 @@ export const loadTrackedAsset3D: typeof loadAsset3D = async (reader, folder, fil
             paths.add(uri);
             return reader.read3DSidecar(root, model, uri);
         }
-    }, folder, file);
+    }, folder, file, settings);
     dependencies.set(result.mesh, [...paths]);
     return result;
 };

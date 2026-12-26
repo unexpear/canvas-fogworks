@@ -38,6 +38,10 @@ export async function sampleHydration(reader: CacheReader, project: string, path
     const roots = await sourceStamps(api, project, [...new Set(paths)]).catch(() => undefined);
     if (!roots) return;
     const dependencies = new Map<string, Map<string, string>>();
+    const baseline = (source: string) => {
+        const root = roots.get(source);
+        return root && signature(root, dependencies.get(source) ?? new Map());
+    };
     return {
         reader: {
             readProject3DFile: (path, model) => reader.readProject3DFile(path, model),
@@ -52,9 +56,14 @@ export async function sampleHydration(reader: CacheReader, project: string, path
                 return reader.readProject3DSidecar(path, model, uri);
             }
         } satisfies CacheReader,
-        baseline(source: string) {
-            const root = roots.get(source);
-            return root && signature(root, dependencies.get(source) ?? new Map());
+        baseline,
+        async verify(source: string) {
+            const before = baseline(source);
+            if (!before) return;
+            const sidecars = await sourceStamps(api, project, [...(dependencies.get(source)?.keys() ?? [])], source);
+            const [stamp] = await probe(api, project, [source]);
+            if (before !== signature(stamp, sidecars)) throw new Error("Source changed during import. Try again.");
+            return before;
         }
     };
 }

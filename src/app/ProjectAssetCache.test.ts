@@ -72,3 +72,25 @@ test("a failed source reports every alias once until a successful manual reimpor
     expect(cache.failures.size).toBe(0);
     expect(cache.meshes.size).toBe(2);
 });
+
+test("changed settings invalidate pending reads and undo rehydrates despite unchanged source paths", async () => {
+    const { reader, cache, refresh, invalidate } = setup();
+    let finish!: (value: string) => void;
+    reader.readProject3DFile.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const initial = cache.sync(reader, "project", [model, sky], refresh);
+    const adjusted = [{ ...model, importSettings: { unitScale: 3 } }, { ...sky, importSettings: { exposureEV: -1 } }];
+    await cache.sync(reader, "project", adjusted, refresh);
+    finish(triangle);
+    await initial;
+    expect(cache.meshes.get(model.id)!.instances[0].matrix[12]).toBe(3);
+    expect(cache.environments.get(sky.id)!.rgb[0]).toBe(.5);
+    expect(invalidate.mock.calls).toEqual([[model.source], [sky.id]]);
+    const modelRead = cache.meshes.get(model.id)!;
+    await cache.sync(reader, "project", [{ ...model, importSettings: { animations: true, unitScale: 3 } }, adjusted[1]], refresh);
+    expect(cache.meshes.get(model.id)).toBe(modelRead);
+    await cache.sync(reader, "project", [model, sky], refresh);
+    expect(cache.meshes.get(model.id)!.instances[0].matrix[12]).toBe(1);
+    expect(cache.environments.get(sky.id)!.rgb[0]).toBe(1);
+    expect(reader.readProject3DFile).toHaveBeenCalledTimes(3);
+    expect(reader.readProjectEnvironmentFile).toHaveBeenCalledTimes(3);
+});

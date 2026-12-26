@@ -160,6 +160,11 @@ Schema 93 adds nested definitions, hidden spawn placements and synchronized scen
 files. Both players spawn whole hierarchies. Save and campaign tests restore actor-local
 targets and resume delayed function calls. Full campaign acceptance remains open.
 
+Shared hierarchy edits reach hidden spawn templates too. Each new child receives a
+distinct placement ID, and references follow that placement. A branch removal fails
+if it would strand an actor target or discard player control. A running game still
+uses the hierarchy in its own level snapshot.
+
 `ActorHierarchy.ts` bounds owned traversal to 256 nodes, deep-copies authored data and remaps
 internal scene references without changing function IDs, score keys or level paths. Malformed
 ownership, cycles, colliding mappings and override paths are refused. `ActorBehaviors.ts` captures

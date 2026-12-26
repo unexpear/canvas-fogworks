@@ -14,6 +14,9 @@ export class SetSpatial3DAction extends Action {
     }
 
     public validate(): boolean {
+        const meshId = this.spatial3d?.renderable?.meshAssetId;
+        if (meshId && this.spatial3d?.animation && this.document.assets3d?.some(asset =>
+            asset.id === meshId && asset.kind === "mesh" && asset.importSettings?.animations === false)) return false;
         return this.document.nodes.has(this.nodeId) && spatial3DError(this.spatial3d) === null;
     }
 

@@ -18,7 +18,7 @@
      sentence about a grid inheriting an object layer's opacity lived in the code comment, the
      mutant note and ACTION-SYSTEM.md — not here; `TilePlacement` is not part of this surface. -->
 
-> 🔒 Frozen contract · schema v93 (app v0.0.5) · current through gameplay rules, native mesh playback and production workflow seams. The public surface each layer depends on.
+> 🔒 Frozen contract · schema v94 (app v0.0.5) · current through gameplay rules, native mesh playback and production workflow seams. The public surface each layer depends on.
 
 `ProjectSession` owns acknowledged saves and recovery; `stepGameplay` is shared by the editor and offline 2D player. `readGltfMotion`/`sampleGltfMotion` handle bounded imported TRS/skin playback, and `contact3D` supplies oriented collision contacts. Current scope and limits: [Production workflows](PRODUCTION-WORK.md).
 
@@ -2720,10 +2720,17 @@ function renderScene(container: HTMLElement, doc: ReadonlyDocument, state: Rende
 
 ## Electron bridge
 
-Preload (`electron/preload.js`) exposes on `window.electronAPI`:
+The [preload contract](../src/app/ElectronAPI.ts) exposes project and game operations on `window.electronAPI`.
+Passing export options returns a path with a [cache summary](STANDALONE-PLAYER.md#game-build-cache).
+Omitting the options preserves the original path string result.
 
 ```ts
+type GameExportResult = string | { path: string; cache: string };
 interface ElectronAPI {
+  exportGame(folder: string, content: string, project: string | null,
+             options?: { cache: boolean }): Promise<GameExportResult>;
+  exportGame3D(folder: string, content: string, project: string | null,
+               fonts?: { data: string }[], options?: { cache: boolean }): Promise<GameExportResult>;
   // ONE channel for every menu entry, carrying a command string ("file.save", "edit.undo",
   // "view.backend.canvas"...). It replaced a channel per item, which meant main, preload and
   // App.tsx all had to change to add one line to a menu. An unrecognised command is IGNORED:
@@ -2732,7 +2739,7 @@ interface ElectronAPI {
   onMenuCommand(cb: (command: string) => void): () => void;   // returns disposer
   onFileOpened(cb: (p: { filePath: string; content: string }) => void): () => void;
   onRequestSave(cb: (filePath: string) => void): () => void;
-  saveFile(filePath: string, content: string): Promise<boolean>;
+  saveFile(filePath: string, content: string, sourceProjectPath?: string | null): Promise<WriteResult>;
   requestSaveAs(): Promise<boolean>;   // prompts Save As for an unsaved document
   readImageDataUrl(folder: string, filePath: string): Promise<string>; // confined to the user-picked folder
   writeIntoFolder(folder: string, filename: string, content: string): Promise<string>;
@@ -2990,7 +2997,14 @@ interface Spatial3D {
     environment?: Environment3D;
     composition2d?: { mode: "plane" | "billboard"; pixelsPerUnit: number; lit: boolean };
 }
-interface Asset3D { id: string; kind: "mesh" | "material" | "texture"; source: string; name?: string }
+interface AssetImportSettings {
+    unitScale?: number; upAxis?: "Y" | "Z"; animations?: boolean;
+    exposureEV?: number; flipHorizontal?: boolean;
+}
+interface Asset3D {
+    id: string; kind: "mesh" | "material" | "texture"; source: string;
+    name?: string; importSettings?: AssetImportSettings;
+}
 
 function spatial3DError(value: unknown): string | null;
 function assets3DError(value: unknown): string | null;
@@ -3095,13 +3109,15 @@ fragments discard below cutoff, OPAQUE ignores source alpha, and BLEND draws bac
 source-over blending and depth writes disabled. Texture bytes and GPU handles never enter the
 document.
 
-`loadAsset3D(reader, folder, filePath)` is the pure import boundary used by the Electron UI. It
+`loadAsset3D(reader, folder, filePath, settings?)` is the pure import boundary used by the Electron UI. It
 accepts GLB, embedded-buffer glTF and confined external-buffer glTF, returning decoded mesh and
 material descriptors for the transient library plus import notes.
 `asset3DImportActions(document, source, name, newId, materials)` creates stable mesh/material records,
 the slot-bound renderable model node and—only when needed—the first perspective camera as Actions
 that the caller commits in one `TransactionAction`. Persisted asset records retain
-only normalized project-relative source paths; decoded mesh arrays remain session-local.
+normalized project-relative paths and optional [source settings](DOCUMENT-SCHEMA.md#import-settings-schema-94).
+Decoded mesh arrays remain session-local. `importSettingsError` checks fields by kind and source.
+`importSettingsKey` gives equivalent default settings the same key for alias and cache checks.
 
 `rehydrateAssets3D(reader, projectFilePath, assets)` reloads persisted mesh records sequentially
 through the project-confined Electron channels. It returns a fresh transient mesh map and per-asset

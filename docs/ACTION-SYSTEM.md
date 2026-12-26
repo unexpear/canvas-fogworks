@@ -13,7 +13,7 @@
      terrain's material LIST position by position, because reordering two materials redraws every
      shore while touching no cell — an edit a set-comparison would refuse as nothing. -->
 
-> 🔒 Frozen contract · schema v93 (app v0.0.5) · includes animation-controller, gameplay-rule and native 3D playback authoring. Code in `src/core/actions/`.
+> 🔒 Frozen contract · schema v94 (app v0.0.5) · includes animation-controller, gameplay-rule and native 3D playback authoring. Code in `src/core/actions/`.
 
 Reusable behavior tables use `SetBehaviorAssetsAction`; promotion may bind an entity in the same
 mutation. Transactions preserve the independent `behaviorAssets` document delta. Referenced assets
@@ -36,7 +36,13 @@ and it is what makes undo/redo, and later AI, plugins, and collaboration, safe.
 combined document before committing. Dependency order lets each parent merge changes
 after its children. Independent local overrides are retained. Undo restores placements,
 bindings and definitions together. A compatible file revision uses `ImportSceneAction`
-with a prior source guard. An asset reload only updates decoded cache entries.
+with a prior source guard. `planPrefabUpdate` maps surviving template IDs through each
+occurrence, allocates IDs for new branches and checks removed IDs for references and
+overrides. Moves retain local transforms. The transaction records sibling order even
+when a node changes position within one parent. A conflict leaves history unchanged.
+
+A plain asset reload only refreshes decoded cache entries. Applying import settings
+validates the replacement first and changes all aliases in one undoable edit.
 
 ## PaintSurfaceAction — a stroke through the dispatcher (schema 55)
 

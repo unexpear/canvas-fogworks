@@ -3,7 +3,12 @@
 > The engine is built in **layers**, where each milestone proves **one new
 > architectural capability** before the next begins. This is the canonical roadmap.
 > Status reconciled **2026-09-05** against the shared animation-controller implementation and the 2026-08-21
-> mutation-battery close-out; engine **v0.0.5**, schema **93**.
+> mutation-battery close-out; engine **v0.0.5**, schema **94**.
+
+**2026-12-26 structural editing and imports.** Schema 94 saves model and HDR
+[import settings](docs/PRODUCTION-WORK.md#set-import-settings). Nested prefab edits
+and linked scene updates propagate branch changes while protecting local overrides.
+Desktop and CLI game exports can reuse verified build products.
 
 **2026-12-26 nested scenes and runtime actors.** Schema 93 adds nested links,
 hidden spawn templates and file-backed scene snapshots. [Library](docs/PRODUCTION-WORK.md#project-library)

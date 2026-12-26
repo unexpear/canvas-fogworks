@@ -45,6 +45,10 @@ function editorBundle() {
             async pickProjectScene() { return "scenes/panel.vde"; },
             async readProjectScene() {
                 panel.style = { ...panel.style, opacity: window.sourceVersion / 10 };
+                if (window.sourceVersion === 2) {
+                    panel.children = ["indicator"];
+                    linked.nodes.set("indicator", { ...panel, id: "indicator", name: "Indicator", parent: "panel", children: [] });
+                }
                 window.lastRead = window.sourceVersion;
                 return { content: serializeDocument(linked), stamp: String(window.sourceVersion),
                     digest: String(window.sourceVersion).repeat(64) };
@@ -109,6 +113,14 @@ async function exercise(page) {
     await wait('button("Check now")');
     await act("window.modelReady = true");
     await wait('button("Assets")');
+    await act('enter(field("Search project assets"), "")');
+    await act(`document.querySelector('[aria-label="Project assets"] button[aria-expanded]').click()`);
+    await click("Import settings");
+    await act('enter(field("Model unit scale"), "0.01")');
+    await act('enter(field("Source up axis"), "Z")');
+    await click("Apply & reimport");
+    await wait('document.querySelector("dialog").innerText.includes("Applied import settings")');
+    assert.deepEqual((await save()).assets3d[0].importSettings, { unitScale: 0.01, upAxis: "Z" });
     await click("Scenes & prefabs");
     await click("Link .vde…");
     await wait('button("Sync now")');
@@ -118,11 +130,16 @@ async function exercise(page) {
     await wait('window.lastRead === 2');
     const synced = await save();
     assert.equal(synced.nodes[panelId].style.opacity, 0.2);
+    assert.equal(synced.nodes[synced.nodes[panelId].children[0]].name, "Indicator");
     await act('menu("edit.undo")');
     await wait('document.querySelector("dialog").innerText.includes("Local snapshot retained")');
-    assert.equal((await save()).nodes[panelId].style.opacity, 0.1);
+    const undone = await save();
+    assert.equal(undone.nodes[panelId].style.opacity, 0.1);
+    assert.deepEqual(undone.nodes[panelId].children, []);
     await click("Sync now");
-    assert.equal((await save()).nodes[panelId].style.opacity, 0.2);
+    const resynced = await save();
+    assert.equal(resynced.nodes[panelId].style.opacity, 0.2);
+    assert.equal(resynced.nodes[panelId].children.length, 1);
     await click("Unlink");
     await click("Remove");
     await click("Remove prefab");
@@ -172,6 +189,25 @@ async function exercise(page) {
     assert.equal(nested.nodes.lever.children.length, 1);
     assert.equal(nested.nodes[id].children.length, 1);
     await click("Vault door");
+    await act('document.querySelector(".cl-hierarchy summary").click()');
+    await act('enter(field("Nested child prefab"), ' + JSON.stringify(nested.prefabs[1].id) + ')');
+    await click("Add branch");
+    const branches = (await save()).nodes.lever.children;
+    assert.equal(branches.length, 2);
+    const rows = `document.querySelectorAll('[aria-label="Prefab hierarchy"] button')`;
+    await act(rows + '[2].click()');
+    await click("Move up");
+    assert.deepEqual((await save()).nodes.lever.children, [branches[1], branches[0]]);
+    if (process.env.FOGWORKS_SMOKE_ARTIFACTS) {
+        await act('document.querySelector(".cl-hierarchy").scrollIntoView({block:"center"})');
+        fs.writeFileSync(path.join(process.env.FOGWORKS_SMOKE_ARTIFACTS, "hierarchy.png"), (await page.capturePage()).toPNG());
+    }
+    await click("Remove branch…");
+    await click("Remove branch");
+    const reduced = await save();
+    assert.deepEqual(reduced.nodes.lever.children, [branches[0]]);
+    assert.deepEqual(reduced.nodes[id].children, nested.nodes[id].children);
+    assert.equal(reduced.assets3d[0].importSettings.unitScale, 0.01);
     await click("Place spawn template");
     const prepared = await save();
     const template = prepared.prefabs[0].instances.find(i => i.spawnTemplate);
@@ -192,7 +228,7 @@ app.whenReady().then(async () => {
     const win = new BrowserWindow({ width: 1280, height: 800, useContentSize: true, show: false, enableLargerThanScreen: true,
         webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, offscreen: true, backgroundThrottling: false } });
     try { await exercise(win.webContents); } finally { win.destroy(); }
-    console.log("Project library smoke passed. Tested failed asset search and automatic reimport, scene sync and undo, prefab placement, inspector edits, propagation, save, reopen, property revert, detach, undo, nested placement and selection of a saved spawn template in Logic.");
+    console.log("Project library smoke passed. Tested failed asset search and automatic reimport, import settings, structural scene sync and undo, prefab placement, inspector edits, propagation, save, reopen, property revert, detach, undo, branch addition, reorder, removal and selection of a saved spawn template in Logic.");
     clearTimeout(timeout);
     app.exit(0);
 }).catch(error => { clearTimeout(timeout); console.error(error); app.exit(1); });

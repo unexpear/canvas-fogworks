@@ -20,6 +20,8 @@ interface Morph { node: number; targets: { positions: Float32Array; normals: Flo
 export interface GltfMotion {
     nodes: GltfNode[]; parents: number[]; clips: Clip[]; skins: Skin[]; influences: Map<MeshInstance, Influence>;
     morphs: Map<MeshInstance, Morph>;
+    /** Applied once outside the animated source hierarchy and mesh-local skin palette. */
+    importTransform?: readonly number[];
 }
 export interface MotionPlayback { clip: number; secondaryClip?: number; blend?: number; speed?: number; loop?: boolean; }
 export type SkinningMode = "cpu" | "gpu";
@@ -274,13 +276,17 @@ export function sampleGltfMotion(motion: GltfMotion, instances: readonly MeshIns
         return mix(from, to, blend, false);
     };
     return instances.map(instance => {
-        const matrix = instance.nodeIndex === undefined ? instance.matrix : world(instance.nodeIndex);
+        const sourceMatrix = instance.nodeIndex === undefined ? instance.matrix : world(instance.nodeIndex);
+        // Unindexed instances already carry their imported static matrix. A sampled
+        // node rebuilds its transform from the source, including animated translations.
+        const matrix = instance.nodeIndex !== undefined && motion.importTransform
+            ? multiplyMat4(motion.importTransform, sourceMatrix) : sourceMatrix;
         const morph = motion.morphs.get(instance);
         const morphed = morph ? applyMorph(instance.primitive, morph, weightsFor(morph)) : null;
         const base: MeshPrimitive = morphed ? { ...instance.primitive, ...morphed } : instance.primitive;
         const skinData = motion.influences.get(instance);
         if (!skinData) return { ...instance, matrix, primitive: base, skin: undefined };
-        const skin = motion.skins[skinData.skin], invMesh = inverse(matrix);
+        const skin = motion.skins[skinData.skin], invMesh = inverse(sourceMatrix);
         const joints = skin.joints.map((id, i) => multiplyMat4(invMesh, multiplyMat4(world(id), skin.inverseBind[i])));
         const gpu = skinning === "gpu" && joints.length <= GPU_SKIN_JOINTS;
         if (gpu) {

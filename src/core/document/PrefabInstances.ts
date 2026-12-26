@@ -4,7 +4,7 @@
  */
 import { DeepReadonly, ReadonlyDocument } from "./Document";
 import { Node, StateDefinition } from "./Node";
-import { PrefabBinding, ProjectPrefab, prefabOrder } from "./Prefabs";
+import { PrefabBinding, ProjectPrefab } from "./Prefabs";
 import { remapActorNode } from "./ActorHierarchy";
 
 type Template = DeepReadonly<ProjectPrefab>;
@@ -97,7 +97,7 @@ export function instanceBase(doc: Pick<ReadonlyDocument, "nodes">, prefab: Templ
         const node = remapActorNode(template, ids, parent);
         if (!live || (live.parent ?? null) !== parent || node.children.length !== live.children.length ||
             node.children.some((child, index) => child !== live.children[index])) {
-            throw new Error(`The hierarchy of instance “${binding.rootId}” changed. Restore the child order or detach that instance first.`);
+            throw new Error(`The hierarchy of instance “${binding.rootId}” changed. Review the local hierarchy in the Library or detach that instance first.`);
         }
         if (live.parent === undefined) delete node.parent;
         retainPlacement(node, live, root);
@@ -139,6 +139,13 @@ export function mergePrefabNode(base: Node, live: DeepReadonly<Node>, next: Node
     return JSON.parse(JSON.stringify(merge(base, live, next, []))) as Node;
 }
 
+/** Compare properties independently of insertion order in a JSON object. */
+export function hasPrefabOverride(base: Node, live: DeepReadonly<Node>): boolean {
+    let changed = false;
+    merge(base, live, base, [], () => { changed = true; });
+    return changed;
+}
+
 export function prefabOverrides(doc: ReadonlyDocument, prefab: Template, binding: Binding): PrefabOverride[] {
     const changes: PrefabOverride[] = [];
     for (const base of instanceBase(doc, prefab, binding)) {
@@ -159,53 +166,4 @@ export function revertPrefabProperty(base: Node, live: DeepReadonly<Node>, field
     };
     restore(base, node, 0);
     return node;
-}
-
-/**
- * A parent stores the resolved child plus any edits made at that level. Merge a
- * leaf change up each edge once, then merge each changed template into its live
- * instances. This also handles a shared descendant reached via multiple paths.
- * Only the caller's working library is written. A conflict discards the whole plan.
- */
-export function propagatePrefabUpdate(doc: ReadonlyDocument, library: ProjectPrefab[], id: string,
-                                      nodes: Node[], applyRootId?: string): Node[] {
-    const previous = new Map(library.map(p => [p.id, p]));
-    const changed = new Map<string, ProjectPrefab>();
-    const replacements: Node[] = [];
-    const selected = previous.get(id);
-    if (!selected) throw new Error("The prefab no longer exists.");
-    const original = new Map(selected.nodes.map(n => [n.id, n]));
-    if (original.size !== nodes.length || nodes.some(n => {
-        const base = original.get(n.id);
-        return !base || (n.parent ?? null) !== (base.parent ?? null) ||
-            JSON.stringify(n.children) !== JSON.stringify(base.children);
-    })) throw new Error("The source hierarchy changed. Import the revised scene as a separate prefab.");
-    for (const prefab of prefabOrder(library)) {
-        let next: ProjectPrefab | undefined = prefab.id === id ? { ...prefab, nodes } : undefined;
-        for (const nested of prefab.nested ?? []) {
-            const child = changed.get(nested.prefabId);
-            if (!child) continue;
-            const host = { nodes: new Map((next ?? prefab).nodes.map(n => [n.id, n])) };
-            const old = new Map(instanceBase(host, previous.get(child.id)!, nested).map(n => [n.id, n]));
-            for (const base of instanceBase(host, child, nested)) {
-                host.nodes.set(base.id, mergePrefabNode(old.get(base.id)!, host.nodes.get(base.id)!, base));
-            }
-            next = { ...prefab, nodes: [...host.nodes.values()] };
-        }
-        if (!next) continue;
-        changed.set(prefab.id, next);
-        for (const binding of prefab.instances) {
-            const old = new Map(instanceBase(doc, prefab, binding).map(n => [n.id, n]));
-            for (const base of instanceBase(doc, next, binding)) {
-                const live = doc.nodes.get(base.id)!;
-                const result = binding.rootId === applyRootId ? base : mergePrefabNode(old.get(base.id)!, live, base);
-                if (JSON.stringify(result) !== JSON.stringify(live)) replacements.push(result);
-            }
-        }
-    }
-    for (const prefab of library) {
-        const next = changed.get(prefab.id);
-        if (next) prefab.nodes = next.nodes;
-    }
-    return replacements;
 }

@@ -8,8 +8,9 @@ import { applyMutationsToDocument } from "./applyMutations";
 import { ReadonlyDocument } from "../document/Document";
 import { Node } from "../document/Node";
 import { captureNested, detachPlacement, nestPrefab, placePrefabTree, unlinkNested } from "../document/NestedPrefabs";
+import { editBranch, editedBinding, planPrefabUpdate, restoreHierarchy } from "./PrefabStructure";
 import { PrefabBinding, ProjectPrefab } from "../document/Prefabs";
-import { findPrefabInstance, instanceBase, propagatePrefabUpdate, prefabOverrides, PrefabOverride, retainPlacement, revertPrefabProperty } from "../document/PrefabInstances";
+import { findPrefabInstance, instanceBase, prefabOverrides, PrefabOverride, retainPlacement, revertPrefabProperty } from "../document/PrefabInstances";
 import { actorHierarchyIds, remapActorNode } from "../document/ActorHierarchy";
 import { captureActorBehaviors } from "../document/ActorBehaviors";
 import { deserializeDocument, serializeDocument } from "../document/Serializer";
@@ -22,8 +23,11 @@ import { spawnTemplateError } from "../runtime/SpawnHierarchy";
 export type PrefabCommand =
     | { kind: "capture"; rootId: string; name: string }
     | { kind: "place"; id: string; offset: Vec3; parentId?: string | null; spawnTemplate?: boolean }
+    | { kind: "nestBranch"; id: string; childId: string; parentId: string }
+    | { kind: "moveBranch"; id: string; nodeId: string; parentId: string; index: number }
+    | { kind: "removeBranch"; id: string; nodeId: string }
     | { kind: "unlinkNested"; id: string; rootId: string }
-    | { kind: "apply" | "detach"; id: string; rootId: string }
+    | { kind: "apply" | "detach" | "restoreHierarchy"; id: string; rootId: string }
     | { kind: "revert"; id: string; rootId: string; field?: PrefabOverride }
     | { kind: "rename"; id: string; name: string }
     | { kind: "remove"; id: string };
@@ -61,7 +65,8 @@ export function snapshotPrefabNodes(doc: ReadonlyDocument, binding: PrefabBindin
             if (JSON.stringify(back) !== JSON.stringify(source)) {
                 throw new Error("An external reference conflicts with an internal prefab ID. Change that target or detach the instance.");
             }
-            retainPlacement(node, old.get(templateId)!, root);
+            const prior = old.get(templateId);
+            if (prior) retainPlacement(node, prior, root);
             if (root && binding.spawnTemplate) {
                 const hidden = old.get(templateId)!.hidden;
                 if (hidden === undefined) delete node.hidden;
@@ -109,6 +114,14 @@ export class PrefabAction extends Action {
         const doc = this.document, command = this.command;
         const library: ProjectPrefab[] = JSON.parse(JSON.stringify(doc.prefabs ?? []));
         const deltas = new Map<string, NodeDelta>(), updated = new Set<string>();
+        let index = 0;
+        const nextId = () => this.ids[index++] ??= generateUUID();
+        const mergePlan = (plan: ReturnType<typeof planPrefabUpdate>) => {
+            for (const [key, delta] of plan.deltas) deltas.set(key, delta);
+            for (const key of plan.updatedNodeIds) updated.add(key);
+        };
+        const propagate = (id: string, nodes: Node[], origin?: PrefabBinding) =>
+            mergePlan(planPrefabUpdate(doc, library, id, nodes, nextId, origin));
         const replace = (node: Node) => {
             if (JSON.stringify(doc.nodes.get(node.id)) === JSON.stringify(node)) return;
             deltas.set(node.id, { kind: "replaceNode", node });
@@ -128,7 +141,14 @@ export class PrefabAction extends Action {
             if (!prefab) throw new Error("That prefab is no longer available.");
             if (command.kind === "rename") prefab.name = command.name.trim();
             else if (command.kind === "unlinkNested") unlinkNested(library, prefab, command.rootId);
-            else if (command.kind === "remove") {
+            else if (command.kind === "nestBranch") {
+                const child = library.find(p => p.id === command.childId);
+                if (!child) throw new Error("Choose an existing child prefab.");
+                const branch = nestPrefab(prefab, child, command.parentId, { x: 0, y: 0, z: 0 }, nextId);
+                propagate(prefab.id, branch.nodes);
+            } else if (command.kind === "moveBranch" || command.kind === "removeBranch") {
+                propagate(prefab.id, editBranch(prefab, command.nodeId, command.kind === "moveBranch" ? command : undefined));
+            } else if (command.kind === "remove") {
                 for (const parent of library) for (const nested of [...(parent.nested ?? [])]) {
                     if (nested.prefabId === prefab.id) unlinkNested(library, parent, nested.rootId);
                 }
@@ -138,25 +158,26 @@ export class PrefabAction extends Action {
                 const parent = command.parentId ?? null;
                 if (parent !== null && !doc.nodes.has(parent)) throw new Error("Choose an existing parent.");
                 if (command.spawnTemplate && parent !== null) throw new Error("Spawn templates must be scene roots.");
-                let index = 0;
-                const nextId = () => this.ids[index++] ??= generateUUID();
                 const host = parent ? findPrefabInstance(doc, parent) : null;
-                let nodes: Node[];
                 if (host) {
-                    nodes = nestPrefab(doc, library, prefab, host, parent!, command.offset, nextId);
-                    this.createdRootId = nodes.find(node => node.parent === parent)!.id;
+                    const owner = library.find(p => p.id === host.prefab.id)!;
+                    const local = host.binding.nodeIds.find(pair => pair.nodeId === parent)!.templateId;
+                    const branch = nestPrefab(owner, prefab, local, command.offset, nextId);
+                    propagate(owner.id, branch.nodes);
+                    const placement = findPrefabInstance({ ...doc, prefabs: library }, parent!)!;
+                    this.createdRootId = placement.binding.nodeIds.find(p => p.templateId === branch.rootId)!.nodeId;
                 } else {
                     const placement = placePrefabTree(prefab, parent, command.offset, nextId);
-                    nodes = placement.nodes;
+                    const { nodes } = placement;
                     this.createdRootId = placement.binding.rootId;
                     if (command.spawnTemplate) nodes[0].hidden = true;
                     prefab.instances.push({ ...placement.binding, ...(command.spawnTemplate && { spawnTemplate: true }) });
-                }
-                for (const node of nodes) {
-                    if (doc.nodes.has(node.id) || deltas.has(node.id)) throw new Error("Instance ID already in use.");
-                    deltas.set(node.id, { kind: "add", node });
-                    updated.add(node.id);
-                    if (node.parent) updated.add(node.parent);
+                    for (const node of nodes) {
+                        if (doc.nodes.has(node.id) || deltas.has(node.id)) throw new Error("Instance ID already in use.");
+                        deltas.set(node.id, { kind: "add", node });
+                        updated.add(node.id);
+                        if (node.parent) updated.add(node.parent);
+                    }
                 }
             } else {
                 const direct = prefab.instances.find(instance => instance.rootId === command.rootId);
@@ -167,8 +188,9 @@ export class PrefabAction extends Action {
                 if (command.kind === "detach") {
                     if (!direct) throw new Error("Detach the containing instance or unlink the child on its parent prefab.");
                     detachPlacement(library, prefab, direct);
-                }
-                else if (command.kind === "revert") {
+                } else if (command.kind === "restoreHierarchy") {
+                    mergePlan(restoreHierarchy(doc, prefab, binding));
+                } else if (command.kind === "revert") {
                     const field = command.field;
                     if (field && !prefabOverrides(doc, prefab, binding).some(change =>
                         change.nodeId === field.nodeId && JSON.stringify(change.path) === JSON.stringify(field.path))) {
@@ -180,13 +202,13 @@ export class PrefabAction extends Action {
                     }
                 } else if (command.kind === "apply") {
                     if (prefab.source) throw new Error("Unlink the external scene before applying local changes to its definition.");
-                    instanceBase(doc, prefab, binding);
-                    const nodes = snapshotPrefabNodes(doc, binding, prefab);
-                    for (const node of propagatePrefabUpdate(doc, library, prefab.id, nodes, binding.rootId)) replace(node);
+                    const edited = editedBinding(doc, binding, nextId);
+                    const nodes = snapshotPrefabNodes(doc, edited, prefab);
+                    propagate(prefab.id, nodes, edited);
                 } else throw new Error("Unknown prefab command.");
             }
         }
-        if (command.kind !== "revert") {
+        if (command.kind !== "revert" && command.kind !== "restoreHierarchy") {
             deltas.set(documentDeltaKey("prefabs"), { kind: "prefabs", prefabs: library.length ? library : undefined });
         }
         if (!deltas.size) throw new Error("This instance already matches its prefab.");
@@ -194,7 +216,7 @@ export class PrefabAction extends Action {
         const staged = deserializeDocument(serializeDocument(doc));
         applyMutationsToDocument(staged, deltas);
         validateDocumentIntegrity(staged);
-        if (command.kind === "place" || command.kind === "apply" || command.kind === "revert") {
+        if (updated.size) {
             checkSpawnPlacements(doc, staged);
         }
         assertProjectSize(serializeDocument(staged));

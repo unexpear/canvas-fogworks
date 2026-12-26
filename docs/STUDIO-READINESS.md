@@ -21,15 +21,17 @@ and remote branch inventory are preserved below as the pre-fix snapshot.
   See [lighting and effects](3D-FOUNDATION.md#lighting-and-effects-in-the-editor).
   The backlog and roadmap entries were reconciled with the base revision and renderer work.
 
-### Asset and scene follow-up on schema 93
+### Asset and scene follow-up on schema 94
 
 The [project library](PRODUCTION-WORK.md#project-library) now tracks users of images,
 models, materials and environment textures, including unplaced templates. Actors can be
 saved as named hierarchies, placed with local overrides and shared as single-root scenes.
 The desktop editor follows model, sidecar, HDR and linked scene file changes.
 Nested instances propagate through shared parents. Both players spawn and restore
-hierarchies. Arbitrary structural merges, persistent import recipes and production
-asset cooking remain open. File links currently require sources under the project folder.
+hierarchies. Branch edits and file sync preserve surviving IDs and local overrides.
+Conflicting hierarchy changes need manual resolution. The editor stores glTF and HDR
+import settings. Game exports cache dependency analysis and provenance. Platform-specific
+asset cooking remains open. File links currently require sources under the project folder.
 
 ## Original findings
 

@@ -718,6 +718,10 @@ export function App() {
     };
 
     const refresh = useCallback(() => {
+        // A linked scene can remove selected descendants while the library is closed.
+        if (es.selectedNodeIds.some(id => !dispatcher.getDocument().nodes.has(id))) {
+            es.selectedNodeIds = es.selectedNodeIds.filter(id => dispatcher.getDocument().nodes.has(id));
+        }
         setUi(prev => ({
             tick: prev.tick + 1,
             selectedNodeId: es.selectedNodeIds[0] ?? null,
@@ -2239,7 +2243,7 @@ export function App() {
         const doc = dispatcher.getDocument();
         const plan = asset3DImportActions(doc, relative, name, generateUUID, loaded.materials);
         if (dispatcher.dispatchAction(new TransactionAction(doc, "import-3d", plan.actions)).success) {
-            assetCache.install(projectFilePath, { kind: "mesh", source: relative, ids: [plan.assetId], mesh: loaded.mesh });
+            if (!plan.importSettings) assetCache.install(projectFilePath, { kind: "mesh", source: relative, ids: [plan.assetId], mesh: loaded.mesh });
             es.selectedNodeIds = [plan.modelId];
             setWorkspace("3d");
         }
@@ -2259,7 +2263,7 @@ export function App() {
         const doc = dispatcher.getDocument();
         const plan = environment3DImportActions(doc, relative, name, generateUUID);
         if (dispatcher.dispatchAction(new TransactionAction(doc, "import-hdr-environment", plan.actions)).success) {
-            assetCache.install(projectFilePath, { kind: "texture", source: relative, ids: [plan.assetId], image });
+            if (!plan.importSettings) assetCache.install(projectFilePath, { kind: "texture", source: relative, ids: [plan.assetId], image });
             es.selectedNodeIds = [plan.nodeId]; setWorkspace("3d"); refresh();
         }
     }, [assetCache, dispatcher, es, refresh]);

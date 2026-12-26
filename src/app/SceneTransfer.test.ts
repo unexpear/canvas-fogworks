@@ -1,6 +1,7 @@
 /** @module SceneTransfer.test @description Portable scene dependency closure, isolated identifiers and atomic undo. */
 import { ActionDispatcher } from "../core/actions/ActionDispatcher";
 import { PrefabAction } from "../core/actions/PrefabAction";
+import { TransactionAction } from "../core/actions/TransactionAction";
 import { createEmptyDocument, ProjectDocument } from "../core/document/Document";
 import { restMesh } from "../core/document/Mesh";
 import { Node } from "../core/document/Node";
@@ -215,4 +216,153 @@ test("linked scenes rebase 3D dependencies and reject stale reads or changed sha
     expect(dispatcher.getDocument().assets3d).toHaveLength(3);
     dispatcher.undo();
     expect(serializeDocument(dispatcher.getDocument())).toBe(before);
+});
+
+function hierarchy(children: Record<string, string[]>): string {
+    const scene = createEmptyDocument();
+    scene.rootNodeUuids = ["box"];
+    scene.nodes.set("box", { ...rectangle("box"), children: children.box });
+    for (const [parent, ids] of Object.entries(children)) {
+        for (const id of ids) scene.nodes.set(id, { ...rectangle(id), parent, children: children[id] ?? [] });
+    }
+    return serializeDocument(scene);
+}
+
+test.each<[string, Record<string, string[]>, Record<string, string[]>]>([
+    ["prepend", { box: ["a", "b"] }, { box: ["new", "a", "b"] }],
+    ["insert and reorder", { box: ["c", "b", "a"] }, { box: ["a", "new", "b", "c"] }],
+    ["replace a parent", { box: ["old", "a", "b"], old: ["c"] }, { box: ["b", "new", "a"], new: ["c", "d"] }]
+])("transactional scene sync preserves IDs and sibling order through undo and redo when sources %s", (_, from, to) => {
+    const serial = new ActionDispatcher(createEmptyDocument());
+    const previous = { path: "box.vde", digest: "a".repeat(64) };
+    const link = new ImportSceneAction(serial.getDocument(), hierarchy(from), { source: previous });
+    expect(serial.dispatchAction(link).success).toBe(true);
+    for (const x of [0, 30]) {
+        expect(serial.dispatchAction(new PrefabAction(serial.getDocument(), {
+            kind: "place", id: link.prefabId, offset: { x, y: 0, z: 0 }
+        })).success).toBe(true);
+    }
+    const before = serializeDocument(serial.getDocument());
+    const atomic = new ActionDispatcher(deserializeDocument(before));
+    const steps = [
+        new ImportSceneAction(serial.getDocument(), hierarchy(to), {
+            source: { ...previous, digest: "b".repeat(64) }, replace: { prefabId: link.prefabId, previous }
+        }),
+        new PrefabAction(serial.getDocument(), { kind: "rename", id: link.prefabId, name: "Updated box" })
+    ];
+    for (const action of steps) expect(serial.dispatchAction(action).success).toBe(true);
+    const expected = serializeDocument(serial.getDocument());
+    expect(atomic.dispatchAction(new TransactionAction(atomic.getDocument(), "Refresh library", steps)).success).toBe(true);
+    expect(serializeDocument(atomic.getDocument())).toBe(expected);
+    expect(deserializeDocument(expected).nodes).toEqual(atomic.getDocument().nodes);
+    atomic.undo();
+    expect(serializeDocument(atomic.getDocument())).toBe(before);
+    atomic.redo();
+    expect(serializeDocument(atomic.getDocument())).toBe(expected);
+});
+
+test("source additions merge dependencies once, with project import settings shared across rebased aliases", () => {
+    const scene = fixture();
+    scene.assets3d![0].importSettings = { unitScale: .01 };
+    const host = createEmptyDocument();
+    host.assets3d = [{ id: "body", kind: "mesh", source: "parts/art/cart.glb", importSettings: { upAxis: "Z" } }];
+    host.rootNodeUuids = ["axle"];
+    host.nodes.set("axle", rectangle("axle"));
+    const dispatcher = new ActionDispatcher(host);
+    const live = () => dispatcher.getDocument();
+    const previous = { path: "parts/cart.vde", digest: "a".repeat(64) };
+    const link = new ImportSceneAction(live(), serializeDocument(scene), { source: previous });
+    expect(dispatcher.dispatchAction(link).success).toBe(true);
+    expect(live().assets3d![0].importSettings).toEqual({ upAxis: "Z" });
+    const place = new PrefabAction(live(), { kind: "place", id: link.prefabId, offset: { x: 1, y: 1, z: 1 } });
+    expect(dispatcher.dispatchAction(place).success).toBe(true);
+    const before = serializeDocument(live());
+    const rootId = place.getCreatedRootId()!;
+    const wheel = live().nodes.get(rootId)!.children[0];
+    const source = { path: previous.path, digest: "b".repeat(64) };
+    const replace = { prefabId: link.prefabId, previous };
+    scene.assets3d!.push({ ...scene.assets3d![0], id: "body-alias" });
+    scene.assets3d![3].importSettings = { unitScale: 2 };
+    scene.nodes.set("axle", { ...rectangle("axle"), parent: "cart", children: ["wheel", "guard"],
+        spatial3d: { transform: IDENTITY_TRANSFORM_3D, renderable: { meshAssetId: "body-alias" } } });
+    scene.nodes.set("guard", { ...rectangle("guard"), parent: "axle",
+        spatial3d: { transform: IDENTITY_TRANSFORM_3D, renderable: { meshAssetId: "spare" } } });
+    scene.nodes.get("cart")!.children = ["axle"];
+    scene.nodes.get("wheel")!.parent = "axle";
+    const refresh = new ImportSceneAction(live(), serializeDocument(scene), { source, replace });
+    expect(refresh.validate()).toBe(true);
+    const planned = refresh.execute();
+    expect(refresh.structureSummary).toBe("2 added · 1 reparented");
+    const synced = dispatcher.dispatchAction(refresh);
+    expect(synced.success).toBe(true);
+    expect(synced.updatedNodeIds).toEqual(planned.updatedNodeIds);
+    const axle = live().nodes.get(rootId)!.children[0];
+    expect(axle).not.toBe("axle");
+    expect(live().nodes.get("axle")).toEqual(rectangle("axle"));
+    expect(live().nodes.get(axle)!.children[0]).toBe(wheel);
+    expect(live().nodes.get(wheel)!.parent).toBe(axle);
+    expect(live().nodes.get(rootId)!.animation!.driver).toBe(wheel);
+    expect(live().assets3d!.find(a => a.id === "body-alias")!.importSettings).toEqual({ upAxis: "Z" });
+    expect(live().assets3d!.find(a => a.id === "spare")).toMatchObject({
+        source: "parts/art/spare.glb", importSettings: { unitScale: 2 }
+    });
+    const exported = deserializeDocument(exportPrefabScene(live(), link.prefabId));
+    expect(exported.nodes.get("axle")!.children).toEqual(["wheel", "guard"]);
+    expect(exported.assets3d!.find(a => a.id === "body")!.importSettings).toEqual({ upAxis: "Z" });
+    const after = serializeDocument(live());
+    dispatcher.undo();
+    expect(serializeDocument(live())).toBe(before);
+    dispatcher.redo();
+    expect(serializeDocument(live())).toBe(after);
+});
+
+test("existing node types and the root dimension stay stable when syncing a linked hierarchy", () => {
+    const scene = createEmptyDocument();
+    scene.nodes.set("cart", { ...rectangle("cart"), children: ["sign"] });
+    scene.nodes.set("sign", { ...rectangle("sign"), parent: "cart" });
+    scene.rootNodeUuids = ["cart"];
+    const dispatcher = new ActionDispatcher(createEmptyDocument());
+    const previous = { path: "cart.vde", digest: "a".repeat(64) };
+    const link = new ImportSceneAction(dispatcher.getDocument(), serializeDocument(scene), { source: previous });
+    expect(dispatcher.dispatchAction(link).success).toBe(true);
+    const before = serializeDocument(dispatcher.getDocument());
+    const attempt = () => {
+        const action = new ImportSceneAction(dispatcher.getDocument(), serializeDocument(scene), {
+            source: { path: "cart.vde", digest: "b".repeat(64) }, replace: { prefabId: link.prefabId, previous }
+        });
+        expect(dispatcher.dispatchAction(action).success).toBe(false);
+        expect(serializeDocument(dispatcher.getDocument())).toBe(before);
+        return action.error;
+    };
+    scene.nodes.get("sign")!.type = "core.ellipse";
+    expect(attempt()).toMatch(/sign.*changed type/);
+    scene.nodes.get("sign")!.type = "core.rectangle";
+    scene.nodes.get("cart")!.spatial3d = { transform: IDENTITY_TRANSFORM_3D };
+    expect(attempt()).toMatch(/2D and 3D/);
+});
+
+test("a new camera cannot invalidate a prepared spawn template or leave its incoming assets behind", () => {
+    const scene = fixture();
+    const dispatcher = new ActionDispatcher(createEmptyDocument());
+    const previous = { path: "cart.vde", digest: "a".repeat(64) };
+    const link = new ImportSceneAction(dispatcher.getDocument(), serializeDocument(scene), { source: previous });
+    expect(dispatcher.dispatchAction(link).success).toBe(true);
+    const place = new PrefabAction(dispatcher.getDocument(), {
+        kind: "place", id: link.prefabId, spawnTemplate: true, offset: { x: 0, y: 0, z: 0 }
+    });
+    expect(dispatcher.dispatchAction(place).success).toBe(true);
+    const before = serializeDocument(dispatcher.getDocument());
+    scene.nodes.get("cart")!.children.push("camera", "spare");
+    scene.nodes.set("camera", { ...rectangle("camera"), parent: "cart",
+        spatial3d: { transform: IDENTITY_TRANSFORM_3D,
+            camera: { kind: "perspective", near: .1, far: 100, verticalFovDegrees: 60 } } });
+    scene.nodes.set("spare", { ...rectangle("spare"), parent: "cart",
+        spatial3d: { transform: IDENTITY_TRANSFORM_3D, renderable: { meshAssetId: "spare" } } });
+    const update = new ImportSceneAction(dispatcher.getDocument(), serializeDocument(scene), {
+        source: { path: "cart.vde", digest: "b".repeat(64) }, replace: { prefabId: link.prefabId, previous }
+    });
+    expect(dispatcher.dispatchAction(update).success).toBe(false);
+    expect(update.error).toMatch(/spawn template.*camera/i);
+    expect(serializeDocument(dispatcher.getDocument())).toBe(before);
+    expect(dispatcher.getDocument().assets3d?.some(asset => asset.id === "spare")).toBe(false);
 });

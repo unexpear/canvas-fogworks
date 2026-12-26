@@ -6,8 +6,9 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ActionDispatcher } from "../core/actions/ActionDispatcher";
 import { SetAssets3DAction } from "../core/actions/SetAssets3DAction";
-import { ASSET_3D_ID_MAX, Asset3D } from "../core/document/Spatial3D";
+import { ASSET_3D_ID_MAX, Asset3D, AssetImportSettings } from "../core/document/Spatial3D";
 import "./ElectronAPI";
+import { AssetImportPanel, importSummary } from "./AssetImportPanel";
 import type { AssetReimportControls } from "./AssetReimport";
 import { AssetReload, prepareAssetReload, ProjectAsset, projectAssetIndex, sourceAssetIds, unusedAssetIds } from "./ProjectAssetIndex";
 
@@ -69,6 +70,7 @@ export function ProjectAssets({ dispatcher, getProjectPath, isProjectCurrent, on
     const [rename, setRename] = useState<string | null>(null);
     const [review, setReview] = useState<string | null>(null);
     const [picker, setPicker] = useState<RelinkPicker | null>(null);
+    const [settings, setSettings] = useState<{ id: string; project: string; revision: string }>();
     const [notice, setNotice] = useState("");
     const [busy, setBusy] = useState(false);
     const mounted = useRef(false);
@@ -92,6 +94,7 @@ export function ProjectAssets({ dispatcher, getProjectPath, isProjectCurrent, on
         setRename(null);
         setPicker(null);
         setReview(null);
+        setSettings(undefined);
     }
 
     function commit(assets: Asset3D[]) {
@@ -120,18 +123,18 @@ export function ProjectAssets({ dispatcher, getProjectPath, isProjectCurrent, on
         } finally { setBusy(false); }
     }
 
-    async function reload(asset: ProjectAsset, file?: string) {
+    async function reload(asset: ProjectAsset, file?: string, recipe?: AssetImportSettings) {
         if (!api || !project || busy) return;
         const resume = reimport?.beginManual();
         setBusy(true);
         setNotice(`Reading ${asset.name}…`);
         let plan;
         try {
-            plan = await prepareAssetReload(doc, asset.id, api, project, file);
+            plan = await prepareAssetReload(doc, asset.id, api, project, file, recipe);
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
-            // A failed replacement says nothing about the health of the current file.
-            if (!file && current()) onReloadFailed?.(sourceAssetIds(doc, asset), message);
+            // Rejecting candidate settings or a replacement must preserve the previous cache.
+            if (!file && !recipe && current()) onReloadFailed?.(sourceAssetIds(doc, asset), message);
             setNotice(current() ? `Could not load ${asset.name}. ${message}` : "Project changed during the read.");
             return;
         } finally { resume?.(); setBusy(false); }
@@ -143,7 +146,8 @@ export function ProjectAssets({ dispatcher, getProjectPath, isProjectCurrent, on
         closeEditor();
         onReloaded(plan.reload);
         onChanged();
-        setNotice(`${plan.assets ? "Relinked" : "Reloaded"} ${plan.reload.source}.`);
+        setNotice(recipe ? `Applied import settings to ${plan.reload.source}. Undo restores the previous settings.`
+            : `${plan.assets ? "Relinked" : "Reloaded"} ${plan.reload.source}.`);
     }
 
     return <section aria-label="Project assets" style={{ fontSize: 12 }}>
@@ -208,10 +212,11 @@ export function ProjectAssets({ dispatcher, getProjectPath, isProjectCurrent, on
             const image = asset.kind === "image", open = key === expanded;
             const reloadable = !asset.brokenReference &&
                 (asset.kind === "mesh" || asset.kind === "texture" && /\.hdr$/i.test(asset.source));
+            const summary = importSummary(asset.importSettings);
             const status = asset.error ? (asset.cached ? "Failed · cached" : "Missing / failed")
                 : image ? "" : asset.cached ? "Loaded" : "Unchecked";
             return <div key={key} className="cl-card" style={open ? { ...box, borderColor: "#457772" } : box}>
-                <button aria-expanded={open} className="cl-row" style={{ padding: 0, background: "none", border: 0, textAlign: "left" }}
+                <button aria-expanded={open} disabled={busy} className="cl-row" style={{ padding: 0, background: "none", border: 0, textAlign: "left" }}
                     onClick={() => { closeEditor(); setExpanded(open ? "" : key); }}>
                     <span aria-hidden style={{ color: "#a2f1df" }}>{open ? "▾" : "▸"}</span>
                     {image && /^data:image\/(png|jpeg|gif|webp);/i.test(asset.source) &&
@@ -219,6 +224,7 @@ export function ProjectAssets({ dispatcher, getProjectPath, isProjectCurrent, on
                     <span style={{ flex: 1, minWidth: 100, overflowWrap: "anywhere" }}>
                         <strong style={{ fontSize: 13 }}>{asset.name}</strong>
                         {!!asset.source && <small style={{ display: "block" }}>{sourceLabel(asset)}</small>}
+                        {summary && <small style={{ display: "block", color: "#a2f1df" }}>{summary}</small>}
                     </span>
                     <span style={{ color: dim }}>{kinds[asset.kind]} · {asset.owners.length ? `Used by ${asset.owners.length}` : "Unused"}</span>
                     {status && <span style={{ color: asset.error ? warn : asset.cached ? "#a2f1df" : dim }}>{status}</span>}
@@ -233,11 +239,21 @@ export function ProjectAssets({ dispatcher, getProjectPath, isProjectCurrent, on
                             onClick={() => onPlaceMesh(asset.id)}>Place model</button>}
                         {!image && <button disabled={busy} onClick={() => { closeEditor(); setRename(asset.name); }}>Rename</button>}
                         {reloadable && api && project && <>
+                            {(asset.kind === "texture" || /\.gl(tf|b)$/i.test(asset.source)) && <button disabled={busy}
+                                aria-expanded={settings?.id === asset.id && settings.revision === revision && settings.project === project}
+                                onClick={() => {
+                                    closeEditor();
+                                    setNotice("");
+                                    setSettings({ id: asset.id, revision, project });
+                                }}>Import settings</button>}
                             <button disabled={busy} onClick={() => reload(asset)}>Reload</button>
                             <button disabled={busy} onClick={() => chooseFolder(asset)}>Relink…</button>
                         </>}
                     </div>}
-                    {reloadable && (!api || !project) && <span>Save the project in the desktop app to reload or relink.</span>}
+                    {settings?.id === asset.id && settings.revision === revision && settings.project === project &&
+                        <AssetImportPanel asset={asset} count={sourceAssetIds(doc, asset).length} busy={busy}
+                            onApply={recipe => reload(asset, undefined, recipe)} onCancel={closeEditor} />}
+                    {reloadable && (!api || !project) && <span>Save the project in the desktop app to reload or relink, or change import settings.</span>}
                     {asset.donorId && <button onClick={() => {
                         closeEditor();
                         setSearch(asset.donorId!);

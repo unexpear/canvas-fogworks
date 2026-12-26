@@ -154,3 +154,33 @@ it("refuses invalid paths, group collisions, missing sidecars and insufficient m
     await expect(relink()).rejects.toThrow("animation clip used by light");
     expect(doc.assets3d).toEqual(catalog().assets3d);
 });
+
+it("changes all source aliases in one settings plan, preserving materials through relink and reset", async () => {
+    const doc = catalog(), api = readers();
+    const options = { unitScale: .01, upAxis: "Z" as const };
+    const update = await prepareAssetReload(doc, "lamp-copy", api, project, undefined, { ...options, animations: true });
+    expect(update.assets?.slice(0, 2).map(record => record.importSettings)).toEqual([options, options]);
+    expect(update.assets?.slice(2)).toEqual(doc.assets3d?.slice(2));
+    expect(update.reload).toMatchObject({ kind: "mesh", importSettings: options, ids: ["lamp", "lamp-copy"] });
+    if (update.reload.kind !== "mesh") throw new Error("Expected model.");
+    expect(update.reload.mesh.instances[0].matrix.slice(12, 15)).toEqual([.01, .03, -.02]);
+    expect(doc.assets3d![0].importSettings).toBeUndefined();
+    doc.assets3d = update.assets;
+    const relinked = await prepareAssetReload(doc, "lamp", api, project, "/game/models/new.gltf");
+    expect(relinked.assets?.[1]).toMatchObject({ source: "models/new.gltf", importSettings: options });
+    expect(relinked.reload).toMatchObject({ source: "models/new.gltf", importSettings: options });
+    const reset = await prepareAssetReload(doc, "lamp-copy", api, project, undefined, {});
+    expect(reset.assets).toEqual(catalog().assets3d);
+    expect(reset.reload).not.toHaveProperty("importSettings");
+});
+
+it("refuses invalid settings and disabled clips used by unplaced prefab owners before reading", async () => {
+    const doc = catalog(), api = readers();
+    const light = node("light");
+    light.spatial3d = { transform: IDENTITY_TRANSFORM_3D, renderable: { meshAssetId: "lamp-copy" }, animation: { clip: 0 } };
+    doc.prefabs = [{ id: "fixture", name: "Lamp fixture", rootId: light.id, nodes: [light], instances: [] }];
+    await expect(prepareAssetReload(doc, "lamp", api, project, undefined, { unitScale: -1 })).rejects.toThrow(/scale/);
+    await expect(prepareAssetReload(doc, "lamp", api, project, undefined, { animations: false })).rejects.toThrow(/Lamp fixture/);
+    expect(api.readProject3DFile).not.toHaveBeenCalled();
+    expect(doc.assets3d).toEqual(catalog().assets3d);
+});

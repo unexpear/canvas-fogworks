@@ -232,8 +232,9 @@ a comparison, not its implementation: [Epic packaging documentation](https://dev
 
 **Current work** includes project asset search, dependency owners, undoable relinking,
 manual reload, missing-source diagnostics and unused record cleanup. Desktop polling refreshes
-models, sidecars and HDR environments. Importer settings, build caching and production
-cooking remain open.
+models, sidecars and HDR environments. Schema 94 adds per-source model and HDR
+settings. Game exports reuse level analysis, model dependency lists and package
+provenance. Platform-specific texture and mesh cooking remains open.
 **Phases:** minimal F1; F4/F5. **Role:** tools/asset engineering.
 
 - **First slice:** explicit reachable-dependency manifest with asset ID, kind, source,
@@ -500,7 +501,9 @@ Reference: [Epic networking overview](https://dev.epicgames.com/documentation/en
 
 **Current work** includes linked scene placement, individual property overrides, apply,
 revert, detach and standalone scene exchange. Nested prefab placement propagates to every
-instance. Linked scene files sync compatible edits. General structural merges remain open.
+instance. Branch insertion, removal, reparenting and reordering propagate through
+nested placements and linked scene updates. Conflicts preserve the last good snapshot.
+Interactive resolution of concurrent structural edits remains open.
 **Phases:** incremental F3; F5. **Role:** editor/tools engineering and UX.
 
 - **First slice:** reusable scene templates, searchable hierarchy/assets, multi-selection

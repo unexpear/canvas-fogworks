@@ -15,6 +15,24 @@ export interface GamePackage {
     saveMigrations?: { fromGameId: string; versions: readonly number[] }[];
 }
 
+function runtimeLevelPayload(content: string) {
+    const raw = JSON.parse(content);
+    if (raw.document.prefabs !== undefined || raw.document.assets3d !== undefined) {
+        delete raw.document.assets3d;
+        delete raw.document.prefabs;
+        // Progress slots hash the shipped text. Keep the editor's two-space formatting
+        // or the image embedder's compact formatting when adding/removing a library.
+        const indent = content.startsWith("{\n  \"version\": ") ? 2 : undefined;
+        content = JSON.stringify(raw, null, indent);
+    }
+    return { raw, content };
+}
+
+/** Recreate a previously checked level from the current source bytes without retaining its artwork on disk. */
+export function gameLevelContent(content: string): string {
+    return runtimeLevelPayload(content).content;
+}
+
 /** A placed prefab already exists as ordinary live nodes. Unplaced templates have no runtime dependencies. */
 export function prepareGameLevel(content: string): { content: string; targets: string[] } {
     if (content.length > 32 * 1024 * 1024) throw new Error("A game level exceeds 32MB.");
@@ -33,18 +51,10 @@ export function prepareGameLevel(content: string): { content: string; targets: s
             inspect(child);
         }
     };
-    const raw = JSON.parse(content);
-    if (raw.document.prefabs !== undefined || raw.document.assets3d !== undefined) {
-        delete raw.document.assets3d;
-        delete raw.document.prefabs;
-        // Progress slots hash the shipped text. Keep the editor's two-space formatting
-        // or the image embedder's compact formatting when adding/removing a library.
-        const indent = content.startsWith("{\n  \"version\": ") ? 2 : undefined;
-        content = JSON.stringify(raw, null, indent);
-    }
-    inspect(raw);
+    const prepared = runtimeLevelPayload(content);
+    inspect(prepared.raw);
     const targets = [...new Set([...doc.nodes.values()].flatMap(n => n.entity?.transitionTo ? [n.entity.transitionTo] : []))];
-    return { content, targets };
+    return { content: prepared.content, targets };
 }
 
 export function gameDocumentTargets(content: string): string[] {

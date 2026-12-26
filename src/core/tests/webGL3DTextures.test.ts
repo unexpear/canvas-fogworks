@@ -30,9 +30,10 @@ function viewport() {
         return image;
     });
     jest.spyOn(window, "requestAnimationFrame").mockImplementation(callback => animation.push(callback));
-    const draw = jest.fn();
+    const draw = jest.fn(), normalMatrices: Float32Array[] = [];
     const calls: Record<string, unknown> = {
         getShaderParameter: () => true, getProgramParameter: () => true,
+        uniformMatrix3fv: (_location: unknown, _transpose: boolean, value: Float32Array) => normalMatrices.push(value),
         FRAMEBUFFER_COMPLETE: 1, checkFramebufferStatus: () => 1, drawElements: draw,
         texImage2D: (...args: unknown[]) => {
             if (args[5] instanceof HTMLImageElement) uploaded.push(args[5]);
@@ -42,10 +43,26 @@ function viewport() {
         target[key] ?? (key.startsWith("create") ? () => ({}) : () => undefined) });
     Object.defineProperty(canvas, "getContext", { value: () => gl });
     const tick = () => animation.splice(0).forEach(callback => callback(0));
-    return { canvas, images, uploaded, tick, draw, animation };
+    return { canvas, images, uploaded, tick, draw, animation, normalMatrices };
 }
 
 afterEach(() => jest.restoreAllMocks());
+
+test("normal uploads preserve Z-up orientation, reflection and inverse scale at tiny model units", () => {
+    const { canvas, normalMatrices } = viewport();
+    const scene = frame(["uniform", "reflected", "collapsed"]);
+    const s = 0.0001 * 0.5; // Minimum model import scale followed by an instance scale.
+    scene.draws[0].model = [s, 0, 0, 0, 0, 0, -s, 0, 0, s, 0, 0, 2, 3, 4, 1];
+    scene.draws[1].model = [-s, 0, 0, 0, 0, 0, -2 * s, 0, 0, 4 * s, 0, 0, 2, 3, 4, 1];
+    scene.draws[2].model[0] = 0;
+    expect(emitWebGL3D(canvas, scene)).toBe(true);
+    // The vertex shader normalizes the result, so compare up to a positive scalar.
+    const direction = (matrix: Float32Array) => Array.from(matrix, v => v === 0 ? 0 : v / Math.abs(matrix[0]));
+    expect(direction(normalMatrices[0])).toEqual([1, 0, 0, 0, 0, -1, 0, 1, 0]);
+    expect(direction(normalMatrices[1])).toEqual([-1, 0, 0, 0, 0, -.5, 0, .25, 0]);
+    expect(direction(normalMatrices[2])).toEqual([1, 0, 0, 0, 1, 0, 0, 0, 1]);
+    disposeWebGL3D(canvas);
+});
 
 test("a burst of textures eventually reaches the GPU in bounded batches without external repaints", () => {
     const { canvas, images, uploaded, tick, animation } = viewport();

@@ -22,7 +22,7 @@ const { gameHtml } = require("../core/export/GameExport");
 const { projectSource, projectSourceStamps, selectedProjectScene, readProjectScene, modelSidecar } = require("./projectSources");
 const { linkedLevelPath, readLinkedLevel } = require("./linkedLevel");
 const { collectGameLevels, publishGameHtml } = require("./GameHtmlExport");
-const { collectGamePackage, fontPayloadsFromJson, game3DHtml, gameProvenance } = require("./GamePackageExport");
+const { collectGamePackage, fontPayloadsFromJson, game3DHtml, buildGameProvenance, GameBuildCache } = require("./GamePackageExport");
 const fs = require("fs");
 const zlib = require("zlib");
 const pkg = require("../../package.json");
@@ -991,25 +991,38 @@ ipcMain.handle("save-file", async (event, filePath, content, sourceProjectPath) 
     return true;
 });
 
-ipcMain.handle("export-game", async (_event, folder, content, sourceProjectPath) => {
+function gameCache(options) {
+    return options?.cache === false ? undefined : new GameBuildCache(app.getPath("userData"));
+}
+
+function gameExportResult(file, cache, options) {
+    return options ? { path: file, cache: cache?.summary() ?? "Build cache disabled" } : file;
+}
+
+ipcMain.handle("export-game", async (event, folder, content, sourceProjectPath, options) => {
+    if (event.sender !== mainWindow?.webContents) throw new Error("Unapproved game export sender.");
     if (!approvedExportFolders.has(folder)) throw new Error("Choose an export folder first.");
     const destination = resolveInsideFolder(folder, "game.html");
     if (sourceProjectPath && !approvedSavePaths.has(sourceProjectPath)) throw new Error("Unapproved game project path.");
-    const game = await collectGameLevels(sourceProjectPath, content);
+    const cache = gameCache(options);
+    const game = await collectGameLevels(sourceProjectPath, content, cache);
     const bundle = await fs.promises.readFile(path.join(__dirname, "..", "app", "player.js"));
-    return publishGameHtml(destination, gameHtml(game, bundle.toString("base64")));
+    const file = await publishGameHtml(destination, gameHtml(game, bundle.toString("base64")));
+    return gameExportResult(file, cache, options);
 });
 
-ipcMain.handle("export-game-3d", async (event, folder, content, sourceProjectPath, fonts) => {
+ipcMain.handle("export-game-3d", async (event, folder, content, sourceProjectPath, fonts, options) => {
     if (event.sender !== mainWindow?.webContents) throw new Error("Unapproved game export sender.");
     if (!approvedExportFolders.has(folder)) throw new Error("Choose an export folder first.");
     if (!sourceProjectPath || !approvedSavePaths.has(sourceProjectPath)) throw new Error("Save the project before exporting a 3D game.");
-    const sources = { fontPayloads: fontPayloadsFromJson(fonts) };
+    const cache = gameCache(options);
+    const sources = { fontPayloads: fontPayloadsFromJson(fonts), cache };
     const serialized = await collectGamePackage(sourceProjectPath, content, sources);
     const bundle = await fs.promises.readFile(path.join(__dirname, "..", "app", "player3d.js"));
-    const provenance = gameProvenance(serialized, { appVersion: pkg.version, sourceRevision: null });
+    const provenance = await buildGameProvenance(serialized, { appVersion: pkg.version, sourceRevision: null }, cache);
     const destination = resolveInsideFolder(folder, "game-3d.html");
-    return publishGameHtml(destination, game3DHtml(serialized, bundle, provenance));
+    const file = await publishGameHtml(destination, game3DHtml(serialized, bundle, provenance));
+    return gameExportResult(file, cache, options);
 });
 
 ipcMain.on("confirm-discard", event => {

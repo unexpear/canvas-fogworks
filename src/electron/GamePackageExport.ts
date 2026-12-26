@@ -1,6 +1,6 @@
 /**
  * @module GamePackageExport
- * @description Collects only a saved 3D project's referenced graph into a bounded inline package; never writes or scans folders.
+ * @description Collects a saved 3D project’s referenced graph, with optional reuse of native export work.
  */
 import { playerStyles } from "../core/export/PlayerStyles";
 import { gameAssetOwners } from "../core/export/GameAssets3D";
@@ -8,6 +8,8 @@ import { promises as fs, realpathSync } from "fs";
 import * as path from "path";
 import { createHash } from "crypto";
 import { CURRENT_VERSION } from "../core/document/Document";
+import { GameBuildCache } from "./GameBuildCache";
+import { importSettingsKey } from "../core/document/Spatial3D";
 import { deserializeDocument } from "../core/document/Serializer";
 import { parseGlb } from "../core/import/Gltf";
 import { fontFileError, parseFontFile } from "../core/import/FontFile";
@@ -25,7 +27,10 @@ const { readBounded } = require("./readBounded") as {
 };
 const decode = (data: Uint8Array) => new TextDecoder("utf-8", { fatal: true }).decode(data);
 
+export { GameBuildCache };
+
 export interface GamePackageSources {
+    cache?: GameBuildCache;
     fontsDirectory?: string;
     fontPayloads?: Uint8Array[];
     onUnusedAssets?: (level: string, ids: string[]) => void;
@@ -80,6 +85,45 @@ async function readFontDirectory(directory: string): Promise<Uint8Array[]> {
     return payloads;
 }
 
+/** Only the level's own derived metadata is reusable. Resolve its dependencies again on every build. */
+function analyzeLevel(content: string) {
+    const doc = deserializeDocument(content);
+    const owners = gameAssetOwners(doc);
+    const fonts = new Map<string, { name: string; subject: string }>();
+    const targets = new Set<string>();
+    for (const node of doc.nodes.values()) {
+        if (node.entity?.transitionTo) targets.add(node.entity.transitionTo);
+        if (typeof node.style?.fontFamily !== "string") continue;
+        for (const name of fontStackFamilies(node.style.fontFamily)) {
+            if (isGenericFontFamily(name)) continue;
+            const key = normalizeFontFamily(name);
+            if (!fonts.has(key)) fonts.set(key, { name, subject: node.id });
+        }
+    }
+    return {
+        owners: [...owners], targets: [...targets], fonts: [...fonts], saveMigrations: doc.saveMigrations,
+        assets: (doc.assets3d ?? []).filter(asset => owners.has(asset.id)),
+        omitted: (doc.assets3d ?? []).filter(asset => !owners.has(asset.id)).map(asset => asset.id)
+    };
+}
+
+function modelDependencies(data: string, kind: "glb" | "gltf") {
+    const bytes = Buffer.from(data, "base64");
+    const json = kind === "glb" ? parseGlb(bytes).json : JSON.parse(decode(bytes));
+    const result: { uri: string; kind: "buffer" | "image" }[] = [];
+    for (const [field, sidecarKind] of [["buffers", "buffer"], ["images", "image"]] as const) {
+        const entries = json[field] ?? [];
+        if (!Array.isArray(entries) || entries.length > LIMIT.files) throw new Error("Invalid model dependency table.");
+        for (const item of entries) {
+            const uri = item?.uri;
+            if (uri === undefined) continue;
+            if (typeof uri !== "string") throw new Error("Invalid model URI.");
+            if (!uri.startsWith("data:")) result.push({ uri, kind: sidecarKind });
+        }
+    }
+    return result;
+}
+
 export async function collectGamePackage(project: string, liveContent: string, sources: GamePackageSources = {}): Promise<string> {
     if (typeof project !== "string" || !project) throw new Error("Save the project before exporting a 3D game.");
     const entryPath = realpathSync.native(project);
@@ -88,16 +132,7 @@ export async function collectGamePackage(project: string, liveContent: string, s
     const seenLevels = new Map<string, string>(), seenFiles = new Map<string, PackageFile>();
     const neededFonts = new Map<string, { name: string; subject: string }>();
     let assetBytes = 0, textBytes = 0, resources = 0, imageBytes = 0;
-    function noteFonts(doc: { nodes: { values(): Iterable<{ id: string; style?: { fontFamily?: string } }> } }): void {
-        for (const node of doc.nodes.values()) {
-            if (typeof node.style?.fontFamily !== "string") continue;
-            for (const name of fontStackFamilies(node.style.fontFamily)) {
-                if (isGenericFontFamily(name)) continue;
-                const key = normalizeFontFamily(name);
-                if (!neededFonts.has(key)) neededFonts.set(key, { name, subject: node.id });
-            }
-        }
-    }
+    const cache = sources.cache;
 
     async function visit(file: string, content?: string): Promise<string> {
         const seen = seenLevels.get(file); if (seen) return seen;
@@ -106,19 +141,20 @@ export async function collectGamePackage(project: string, liveContent: string, s
         const root = path.dirname(file);
         content ??= decode(await readBounded(file, LIMIT.levelBytes));
         if (typeof content !== "string" || Buffer.byteLength(content) > LIMIT.levelBytes) throw new Error("Package level exceeds its text limit.");
-        const doc = deserializeDocument(content);
+        const input = content;
+        const plan = cache ? await cache.reuse("level3d", input, "", () => analyzeLevel(input)) : analyzeLevel(input);
         if (id === manifest.entry) {
-            const table = validateSaveMigrationTable(sources.saveMigrations === undefined ? doc.saveMigrations : sources.saveMigrations);
+            const table = validateSaveMigrationTable(sources.saveMigrations === undefined ? plan.saveMigrations : sources.saveMigrations);
             if (table.length) manifest.saveMigrations = table;
         }
         const raw = JSON.parse(content), pending: unknown[] = [raw.document.nodes, raw.document.tilesets];
         // Instances are live nodes. The project library stays in the editor.
         delete raw.document.prefabs;
-        const owners = gameAssetOwners(doc);
-        const assets = (doc.assets3d ?? []).filter(asset => owners.has(asset.id));
-        if (doc.assets3d && doc.assets3d.length !== assets.length) {
+        const owners = new Map(plan.owners);
+        const assets = plan.assets;
+        if (plan.omitted.length) {
             raw.document.assets3d = assets;
-            sources.onUnusedAssets?.(id, doc.assets3d.filter(asset => !owners.has(asset.id)).map(asset => asset.id));
+            sources.onUnusedAssets?.(id, plan.omitted);
         }
         const images = new Map<string, string>(); let visited = 0;
         while (pending.length) {
@@ -146,7 +182,7 @@ export async function collectGamePackage(project: string, liveContent: string, s
                 (value as Record<string, unknown>)[key] = images.get(source)!;
             }
         }
-        noteFonts(doc);
+        for (const [key, face] of plan.fonts) if (!neededFonts.has(key)) neededFonts.set(key, face);
         content = JSON.stringify(raw); textBytes += Buffer.byteLength(content);
         if (Buffer.byteLength(content) > LIMIT.levelBytes || textBytes > LIMIT.jsonBytes) throw new Error("Package exceeds its text limit.");
         const level: PackageLevel = { id, content, links: [], resources: [] }; manifest.levels.push(level);
@@ -173,6 +209,7 @@ export async function collectGamePackage(project: string, liveContent: string, s
             return payload;
         }
         const models = new Set<string>();
+        const settings = new Map(assets.filter(a => a.kind === "mesh").map(a => [a.source, importSettingsKey(a.importSettings)]));
         for (const asset of assets) {
             const owner = owners.get(asset.id)!;
             const source = asset.kind === "material" ? asset.source.replace(/#material-\d+$/, "") : asset.source;
@@ -183,24 +220,16 @@ export async function collectGamePackage(project: string, liveContent: string, s
             const payload = await resource(source, kind, owner);
             if (kind === "hdr" || models.has(packageLocalPath(source))) continue;
             models.add(packageLocalPath(source));
-            const bytes = Buffer.from(payload.data, "base64");
-            const json = kind === "glb" ? parseGlb(bytes).json : JSON.parse(decode(bytes));
-            for (const [field, sidecarKind] of [["buffers", "buffer"], ["images", "image"]] as const) {
-                const entries = json[field] ?? [];
-                if (!Array.isArray(entries) || entries.length > LIMIT.files) throw new Error("Invalid model dependency table.");
-                for (const item of entries) {
-                    const uri = item?.uri;
-                    if (uri === undefined) continue;
-                    if (typeof uri !== "string") throw new Error("Invalid model URI.");
-                    if (uri.startsWith("data:")) continue;
-                    packageLocalPath(uri, source.split("/").slice(0, -1), true);
-                    await resource(path.posix.join(path.posix.dirname(source), decodeURIComponent(uri)), sidecarKind, owner);
-                }
+            const dependencies = cache ? await cache.reuse("model", payload.data,
+                JSON.stringify([kind, settings.get(source)]), () => modelDependencies(payload.data, kind))
+                : modelDependencies(payload.data, kind);
+            for (const { uri, kind: sidecarKind } of dependencies) {
+                packageLocalPath(uri, source.split("/").slice(0, -1), true);
+                await resource(path.posix.join(path.posix.dirname(source), decodeURIComponent(uri)), sidecarKind, owner);
             }
         }
         const links = new Map<string, string>();
-        for (const node of doc.nodes.values()) {
-            const target = node.entity?.transitionTo; if (!target) continue;
+        for (const target of plan.targets) {
             const key = packageLocalPath(target);
             const next = resolveConfined(root, root, target, "a linked package level");
             if (!/\.(vde|json)$/i.test(next)) throw new Error("Linked levels must be .vde or .json projects.");
@@ -296,6 +325,16 @@ export function gameProvenance(serialized: string, identity: ProvenanceIdentity)
             return { family: font.family, weight: font.weight, italic: font.italic, file: font.file, sha256: sha256(payload.data) };
         }),
         warnings: reader.warnings.map(warning => ({ code: warning.code, feature: warning.feature, subject: warning.subject, detail: warning.detail })) };
+}
+
+/**
+ * After collection and independent validation, identical final manifests may reuse
+ * diagnostics and per-file hashes. Every payload, stream digest, font, partition,
+ * import setting and migration is part of this key. Player code is always bundled fresh.
+ */
+export async function buildGameProvenance(serialized: string, identity: ProvenanceIdentity, cache?: GameBuildCache) {
+    return cache ? cache.reuse("provenance", serialized, JSON.stringify(identity), () => gameProvenance(serialized, identity))
+        : gameProvenance(serialized, identity);
 }
 
 /** Stamp a caller-supplied cell table onto an already streamed package. This does not invent cells or load their bytes. */

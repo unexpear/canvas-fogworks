@@ -407,6 +407,9 @@ export function migrateIfNeeded(raw: any, currentSchema: string = SCHEMA_VERSION
     // 92 -> 93: existing prefabs retain their concrete placements without new source links.
     if (version === "92") { raw = { ...raw, version: "93" }; version = "93"; }
 
+    // 93 -> 94: assets without settings keep their original scale, orientation and exposure.
+    if (version === "93") { raw = { ...raw, version: "94" }; version = "94"; }
+
     // 4. Fully migrated?
     if (version === currentSchema) {
         return raw as SerializedDocument;

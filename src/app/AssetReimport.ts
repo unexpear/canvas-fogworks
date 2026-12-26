@@ -4,6 +4,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ActionDispatcher } from "../core/actions/ActionDispatcher";
+import { importSettingsKey } from "../core/document/Spatial3D";
 import { probe, signature, sourceStamps, SOURCE_BATCH } from "./AssetSourceStamps";
 import type { ElectronAPI } from "./ElectronAPI";
 import type { ProjectAssetCache } from "./ProjectAssetCache";
@@ -28,12 +29,13 @@ const INTERVAL_MS = 2000;
 
 function sources({ dispatcher, cache, project }: Options): Group[] {
     const groups = new Map<string, Group>();
-    for (const { id, kind, source } of dispatcher.getDocument().assets3d ?? []) {
+    for (const { id, kind, source, importSettings } of dispatcher.getDocument().assets3d ?? []) {
         if (kind !== "mesh" && !(kind === "texture" && /\.hdr$/i.test(source))) continue;
         const group = groups.get(source) ?? { source, ids: [], keys: [] };
         group.ids.push(id);
         const key = cache.observation(id);
-        if (key && key.path === project && key.source === source && key.kind === kind) group.keys.push(key);
+        if (key && key.path === project && key.source === source && key.kind === kind &&
+            key.settings === importSettingsKey(importSettings)) group.keys.push(key);
         groups.set(source, group);
     }
     // An initial load or relink for any alias takes priority over polling.

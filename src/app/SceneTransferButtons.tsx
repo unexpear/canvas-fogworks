@@ -109,7 +109,7 @@ export function SceneTransferButtons({ dispatcher, prefabId, isProjectCurrent, e
             title={"Download the selected prefab as a .vde scene. " + sourceHint}>Export .vde</button>
         {externalScenes?.available && <button type="button" style={button} disabled={busy || !externalScenes.link}
             onClick={() => void changeLink("link")} title={externalScenes.link ?
-                "Keep a single-root scene in this project folder synced with its prefab." :
+                "Sync a single-root scene in this project folder, including edits to its children." :
                 "Save your project and stop Play before linking a file."}>Link .vde…</button>}
     </div>
     {externalScenes && prefabs.some(p => p.source) && <div className="cl-row" style={{ flexBasis: "100%" }} aria-busy={busy}>
@@ -119,7 +119,7 @@ export function SceneTransferButtons({ dispatcher, prefabId, isProjectCurrent, e
             Auto-sync scenes
         </label>}
         {source && <>
-            <small style={{ flex: "1 1 160px" }}>
+            <small style={{ flex: "1 1 160px", overflowWrap: "anywhere" }}>
                 <strong>{source.path}</strong> · <span role={status?.error ? "alert" : "status"}
                     style={{ color: status?.error ? "#ffb19e" : undefined }}>
                     {!externalScenes.sync ? "Sync requires a saved project in the desktop editor with Play stopped." :
@@ -127,9 +127,10 @@ export function SceneTransferButtons({ dispatcher, prefabId, isProjectCurrent, e
                 </span>
             </small>
             <button type="button" style={button} disabled={busy || !externalScenes.sync}
+                title="Refresh properties and child structure in every placement. Resolve conflicting overrides before retrying."
                 onClick={() => void changeLink("sync")}>Sync now</button>
             <button type="button" style={button} disabled={busy || !externalScenes.link}
-                onClick={() => void changeLink("relink")} title="Choose a replacement file with the same node IDs and hierarchy.">
+                onClick={() => void changeLink("relink")} title="Choose a replacement file with the same root ID. Keep IDs for nodes you want to update in place.">
                 Relink…
             </button>
             <button type="button" style={button} disabled={busy} onClick={() => void changeLink("unlink")}

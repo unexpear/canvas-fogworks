@@ -4,6 +4,8 @@
  * @description Asset browser filtering, navigation, history and safe project-bound file operations.
  */
 import React, { act } from "react";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { TextDecoder } from "node:util";
 import { createRoot, Root } from "react-dom/client";
 import { ActionDispatcher } from "../core/actions/ActionDispatcher";
@@ -192,6 +194,75 @@ describe("project assets", () => {
         expect(dispatcher.getDocument().assets3d).toHaveLength(3);
         dispatcher.undo();
         expect(dispatcher.getDocument().assets3d?.[0].name).toBe("Castle");
+    });
+
+    it("checks HDR settings, applies decoded data once and resets through undoable changes", async () => {
+        await click("Sunset");
+        await click("Import settings");
+        expect(button("Apply & reimport").disabled).toBe(true);
+        await change("HDR exposure (EV)", "17");
+        expect(button("Apply & reimport").disabled).toBe(true);
+        expect(host.querySelector('[role="alert"]')?.textContent).toMatch(/exposure/);
+        await change("HDR exposure (EV)", "2");
+        await act(async () => host.querySelector<HTMLInputElement>('[aria-label="Flip HDR horizontally"]')!.click());
+        await click("Apply & reimport");
+        const saved = { exposureEV: 2, flipHorizontal: true };
+        expect(dispatcher.getDocument().assets3d![1].importSettings).toEqual(saved);
+        expect(host.textContent).toContain("+2 EV · Mirrored");
+        expect(props.onReloaded).toHaveBeenCalledWith(expect.objectContaining({
+            importSettings: saved, image: { width: 1, height: 1, rgb: new Float32Array([4, 2, 1]) }
+        }));
+        await click("Import settings");
+        await click("Reset to defaults");
+        expect(dispatcher.getDocument().assets3d![1].importSettings).toEqual(saved);
+        await click("Apply & reimport");
+        expect(dispatcher.getDocument().assets3d![1]).not.toHaveProperty("importSettings");
+        dispatcher.undo();
+        expect(dispatcher.getDocument().assets3d![1].importSettings).toEqual(saved);
+        dispatcher.undo();
+        expect(dispatcher.getDocument().assets3d![1]).not.toHaveProperty("importSettings");
+    });
+
+    it("sets model units, axes and clip import for all records together", async () => {
+        const doc = dispatcher.getDocument();
+        const mesh = { ...doc.assets3d![0], source: "castle.gltf" };
+        dispatcher.dispatchAction(new SetAssets3DAction(doc, [mesh, { ...mesh, id: "castle-alias", name: "Other" }, doc.assets3d![1]]));
+        const data = readFileSync(join(__dirname, "../core/tests/fixtures/triangle.gltf"));
+        window.electronAPI!.readProject3DFile = jest.fn().mockResolvedValue(data.toString("base64"));
+        await render();
+        await click("Castle");
+        await click("Import settings");
+        expect(host.textContent).toContain("2 records");
+        await change("Model unit scale", "0.01");
+        await change("Source up axis", "Z");
+        await act(async () => host.querySelector<HTMLInputElement>('[aria-label="Import animations"]')!.click());
+        await click("Apply & reimport");
+        const settings = { unitScale: 0.01, upAxis: "Z", animations: false };
+        expect(dispatcher.getDocument().assets3d!.map(a => a.importSettings)).toEqual([settings, settings, undefined]);
+        expect(window.electronAPI!.readProject3DFile).toHaveBeenCalledTimes(1);
+        expect(props.onReloaded).toHaveBeenCalledWith(expect.objectContaining({
+            ids: ["mesh", "castle-alias"], importSettings: settings
+        }));
+        dispatcher.undo();
+        expect(dispatcher.getDocument().assets3d!.every(a => !a.importSettings)).toBe(true);
+    });
+
+    it("ignores failed settings previews and late candidate reads after switching projects", async () => {
+        let finish!: (value: string) => void;
+        window.electronAPI!.readProjectEnvironmentFile = jest.fn().mockRejectedValueOnce(new Error("No source"))
+            .mockImplementationOnce(() => new Promise<string>(resolve => { finish = resolve; }));
+        await click("Sunset");
+        await click("Import settings");
+        await change("HDR exposure (EV)", "-1");
+        await click("Apply & reimport");
+        expect(host.textContent).toContain("No source");
+        expect(props.onReloadFailed).not.toHaveBeenCalled();
+        await click("Apply & reimport");
+        current = false;
+        await act(async () => finish(hdr));
+        expect(props.onReloaded).not.toHaveBeenCalled();
+        expect(dispatcher.canUndo()).toBe(false);
+        expect(dispatcher.getDocument().assets3d![1]).not.toHaveProperty("importSettings");
     });
 
     it("cancels relink safely and reloads the verified replacement without a second undo step", async () => {

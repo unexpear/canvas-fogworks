@@ -50,6 +50,25 @@ The native HTML write uses exclusive creation; a disk/write failure can leave an
 export, which should not be distributed. No existing file is overwritten. Validation currently
 runs synchronously in bounded portions; background-worker validation remains future performance work.
 
+## Game build cache
+
+Desktop exports use `game-build-cache-v1` under the editor’s user data directory.
+The command-line packager uses `Canvas-Fogworks/game-build-cache-v1` under the
+per-user cache directory. Use `--cache-dir DIR` to put `game-build-cache-v1`
+under a different, private directory outside the output. Use `--no-cache` or turn
+off **Use game build cache** in the editor to bypass both reads and writes.
+
+The cache stores 2D transition targets, 3D level analysis, model dependency lists
+and package provenance. Keys include the exporter fingerprint, input content and
+relevant options. Builds still read source files and sidecars, enforce path and size
+limits and validate the final package. A sidecar edit changes the final package even
+if the model’s dependency list is reusable.
+
+The cache checks each record before reuse. Damaged records are rebuilt and unavailable
+storage falls back to uncached work. Entries over 8 MiB are skipped. After publishing
+a record, the exporter trims the cache to 512 records and 64 MiB. Delete the cache
+folder between builds to reclaim space. Keep the cache private and out of distribution.
+
 ## Build a standalone Windows executable
 
 From the repository, using a **new**, nonexistent output directory whose parent exists:

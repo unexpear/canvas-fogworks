@@ -13,6 +13,10 @@ single-root `.vde` files. Unity binary prefab import remains outside this workfl
 For playable tilemaps, the exported 2D HTML includes [keyboard, gamepad and touch controls](GAMEPLAY-FOUNDATIONS.md#named-input-actions).
 These are player preferences. Exporting a map as TMX leaves them out.
 
+The [game build cache](STANDALONE-PLAYER.md#game-build-cache) can reuse transition
+analysis on desktop HTML export. Pixel and tile interchange still runs independently.
+Model and HDR import settings apply only to the 3D pipeline.
+
 <!-- describes: src/editor/tools, src/core/paint, src/core/import, src/core/export -->
 <!-- Reviewed 2026-12-19. The pixel codec now encodes in bounded blocks. Existing tools and version 1 raster interchange stay compatible. -->
 <!-- re-read 2026-10-04: 2D game HTML stamps the entry document's saveMigrations list. Pixelorama and Tiled comparison rows are unchanged. -->

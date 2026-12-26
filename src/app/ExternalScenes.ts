@@ -15,6 +15,7 @@ interface Observation {
     stamp?: string;
     digest?: string;
     issue?: string;
+    structure?: string;
 }
 interface SceneStatus {
     error: boolean;
@@ -56,7 +57,7 @@ export class ExternalSceneMonitor {
         if (source.digest !== seen.digest) {
             return { error: false, message: "Local snapshot retained. Choose Sync now to restore the latest file." };
         }
-        return { error: false, message: "Up to date" };
+        return { error: false, message: seen.structure ? `Up to date · ${seen.structure}` : "Up to date" };
     }
 
     private source(id: string) {
@@ -91,7 +92,7 @@ export class ExternalSceneMonitor {
             // A metadata-only touch after Undo must not silently replay the revision.
             if (id && previous?.path === path && (previous.digest === file.digest ||
                 stamp !== undefined && seen?.path === path && seen.digest === file.digest)) {
-                this.observations.set(id, observation);
+                this.observations.set(id, { ...observation, structure: seen?.digest === file.digest ? seen.structure : undefined });
                 if (!seen || seen.issue || seen.digest !== file.digest) this.refresh();
                 return id;
             }
@@ -100,7 +101,7 @@ export class ExternalSceneMonitor {
                 source, ...(previous && id && { replace: { prefabId: id, previous } })
             });
             if (!this.dispatcher.dispatchAction(action).success) throw new Error(action.error ?? "Scene update failed.");
-            this.observations.set(action.prefabId, observation);
+            this.observations.set(action.prefabId, { ...observation, structure: action.structureSummary });
             this.refresh();
             return action.prefabId;
         } catch (error) {
@@ -172,8 +173,13 @@ export class ExternalSceneMonitor {
                 if (!active() || reads >= 4) break;
                 if (this.source(id)?.path !== path) continue;
                 reads++;
+                const beforeRead = this.guard(active);
                 try { await this.read(path, id, active, stamps[i]); }
-                catch { /* The status belongs to the affected link. Other files can still sync. */ }
+                catch {
+                    // Another file may still sync after a bad read. If the user edited
+                    // or undid anything, the whole batch is stale, including later links.
+                    if (!beforeRead()) break;
+                }
             }
         } finally { this.polling = false; }
     }

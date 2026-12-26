@@ -5,7 +5,7 @@
  */
 
 import { ReadonlyDocument } from "../core/document/Document";
-import { ASSET_3D_ID_MAX, Asset3D, IDENTITY_TRANSFORM_3D } from "../core/document/Spatial3D";
+import { ASSET_3D_ID_MAX, Asset3D, AssetImportSettings, IDENTITY_TRANSFORM_3D } from "../core/document/Spatial3D";
 import { copySpatial3D } from "../renderer/Gizmo3D";
 import { Action } from "../core/actions/Action";
 import { SetAssets3DAction } from "../core/actions/SetAssets3DAction";
@@ -23,23 +23,30 @@ export interface Asset3DImportPlan {
     materialIds: string[];
     modelId: string;
     cameraId: string | null;
+    importSettings?: AssetImportSettings;
 }
 
-export interface Environment3DImportPlan { actions: Action[]; assetId: string; nodeId: string }
+export interface Environment3DImportPlan { actions: Action[]; assetId: string; nodeId: string; importSettings?: AssetImportSettings }
+
+/** Repeated folder imports share the project's source settings, including after relinking. */
+function sourceRecord(doc: ReadonlyDocument, id: string, kind: "mesh" | "texture", source: string, name: string): Asset3D {
+    const settings = doc.assets3d?.find(asset => asset.kind === kind && asset.source === source)?.importSettings;
+    return { id, kind, source, name, ...(settings && { importSettings: { ...settings } }) };
+}
 
 export function environment3DImportActions(doc: ReadonlyDocument, relative: string, name: string,
                                            newId: () => string): Environment3DImportPlan {
     const assetId = newId();
     const existing = [...doc.nodes.values()].find(node => node.spatial3d?.environment);
     const nodeId = existing?.id ?? newId();
-    const asset: Asset3D = { id: assetId, kind: "texture", source: relative, name };
+    const asset = sourceRecord(doc, assetId, "texture", relative, name);
     // Changing the environment must preserve every other component on the same node.
     const spatial = copySpatial3D(existing?.spatial3d ?? { transform: IDENTITY_TRANSFORM_3D });
     spatial.environment = { intensity: 1, rotationDegrees: 0, ...spatial.environment, textureAssetId: assetId };
     const actions: Action[] = [new SetAssets3DAction(doc, [...(doc.assets3d ?? []) as Asset3D[], asset])];
     if (!existing) actions.push(new AddNodeAction(doc, "core.rectangle", 0, 0, 1, 1, "none", nodeId));
     actions.push(new SetSpatial3DAction(doc, nodeId, spatial));
-    return { actions, assetId, nodeId };
+    return { actions, assetId, nodeId, importSettings: asset.importSettings };
 }
 
 
@@ -52,7 +59,7 @@ export function asset3DImportActions(
     materials: readonly { name: string }[] = []
 ): Asset3DImportPlan {
     const assetId = newId(), modelId = newId();
-    const asset: Asset3D = { id: assetId, kind: "mesh", source: relative, name };
+    const asset = sourceRecord(doc, assetId, "mesh", relative, name);
     const materialAssets: Asset3D[] = materials.map((material, slot) => ({
         id: newId(), kind: "material", source: materialAssetSource(relative, slot),
         name: (material.name.trim() || `Material ${slot + 1}`).slice(0, ASSET_3D_ID_MAX)
@@ -60,7 +67,7 @@ export function asset3DImportActions(
     const materialIds = materialAssets.map(material => material.id);
     const placed = placeModelActions(doc, assetId, materialIds, modelId, newId);
     return {
-        ...placed, assetId, materialIds,
+        ...placed, assetId, materialIds, importSettings: asset.importSettings,
         actions: [new SetAssets3DAction(doc, [...(doc.assets3d ?? []), asset, ...materialAssets]), ...placed.actions]
     };
 }

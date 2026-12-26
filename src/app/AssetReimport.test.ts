@@ -12,6 +12,7 @@ import { Asset3D } from "../core/document/Spatial3D";
 import { AssetMonitor } from "./AssetReimport";
 import { assetSidecars, loadTrackedAsset3D } from "./TrackedAsset3D";
 import { ProjectAssetCache } from "./ProjectAssetCache";
+import { prepareAssetReload } from "./ProjectAssetIndex";
 const { projectSourceStamps, modelSidecar } = require("../electron/projectSources");
 
 const triangle = JSON.parse(readFileSync(join(__dirname, "../core/tests/fixtures/triangle.gltf"), "utf8"));
@@ -73,6 +74,26 @@ test.each([model.source, "mesh.bin", sky.source])("an edit to %s after hydration
         expect(cache.meshes.get(model.id)).not.toBe(before);
         expect(api.readProjectEnvironmentFile).toHaveBeenCalledTimes(1);
     }
+});
+
+test("settings reject mid-import edits and still detect sidecar changes before the first poll", async () => {
+    const { cache, api, check, dispatcher, options } = await setup();
+    const plan = () => prepareAssetReload(dispatcher.getDocument(), model.id, api, options.project, undefined, { unitScale: 2 });
+    api.readProject3DSidecar.mockImplementationOnce(async () => {
+        const original = read("mesh.bin");
+        replace("mesh.bin", bin);
+        return original;
+    });
+    await expect(plan()).rejects.toThrow(/changed during import/);
+    const { reload, assets } = await plan();
+    dispatcher.dispatchAction(new SetAssets3DAction(dispatcher.getDocument(), assets!));
+    cache.install(options.project, reload);
+    const initial = cache.meshes.get(model.id);
+    replace("mesh.bin", bin);
+    await check();
+    expect(cache.meshes.get(model.id)).not.toBe(initial);
+    expect(cache.meshes.get(model.id)).toBe(cache.meshes.get(alias.id));
+    expect(cache.meshes.get(model.id)?.instances[0].matrix[0]).toBe(2);
 });
 
 test("atomic sidecar and HDR replacements reload each source once for all aliases without edits", async () => {
@@ -187,4 +208,26 @@ test("fresh imports retain only external dependencies actually read by the decod
         read3DSidecar: async () => "AA=="
     }, root, file(model.source));
     expect(assetSidecars(loaded.mesh)).toEqual(["base%20map.png"]);
+});
+
+test("automatic changes honor source settings, refresh all aliases once and do not cause a second decode", async () => {
+    const models = [model, alias].map(record => ({ ...record, importSettings: { unitScale: 5 } }));
+    const env = { ...sky, importSettings: { exposureEV: 2 } };
+    const assets = [...models, env];
+    const { cache, check, api, options, refresh } = await setup(assets);
+    const first = cache.meshes.get(model.id);
+    await check();
+    replace("mesh.bin", bin);
+    replace(sky.source, hdr);
+    await check();
+    const next = cache.meshes.get(model.id)!;
+    expect(next).not.toBe(first);
+    expect(cache.meshes.get(alias.id)).toBe(next);
+    expect(next.instances[0].matrix.slice(12, 15)).toEqual([5, 10, 15]);
+    expect(cache.environments.get(sky.id)!.rgb[0]).toBe(4);
+    await cache.sync(api, options.project, assets, refresh);
+    await check();
+    expect(cache.meshes.get(model.id)).toBe(next);
+    expect(api.readProject3DFile).toHaveBeenCalledTimes(2);
+    expect(api.readProjectEnvironmentFile).toHaveBeenCalledTimes(2);
 });

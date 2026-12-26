@@ -4,6 +4,7 @@ import { styleActionFor } from "../core/actions/nodeEdit";
 import { PrefabAction, PrefabCommand } from "../core/actions/PrefabAction";
 import { createEmptyDocument } from "../core/document/Document";
 import { Node } from "../core/document/Node";
+import { findPrefabInstance } from "../core/document/PrefabInstances";
 import { deserializeDocument, serializeDocument } from "../core/document/Serializer";
 import { ExternalSceneMonitor } from "./ExternalScenes";
 import { UnlinkSceneAction } from "./SceneTransfer";
@@ -14,27 +15,26 @@ function box(id: string): Node {
     return { id, type: "core.rectangle", parent: null, children: [], layout: {},
         geometry: { x: 0, y: 0, width: 12, height: 12 }, style: { fill: "#888", opacity: 1 } };
 }
-function file(revision: string, child = true) {
+function file(revision: string, children: Record<string, string[]> = { box: ["lid"] }, rootId = "box") {
     const source = createEmptyDocument();
     source.metadata.project_name = "Box";
-    source.rootNodeUuids = ["box"];
-    const root = box("box");
-    if (child) {
-        root.children.push("lid");
-        source.nodes.set("lid", { ...box("lid"), parent: "box" });
+    source.rootNodeUuids = [rootId];
+    const root = { ...box(rootId), children: children[rootId] ?? [] };
+    for (const [parent, siblings] of Object.entries(children)) {
+        for (const id of siblings) source.nodes.set(id, { ...box(id), parent, children: children[id] ?? [] });
     }
     if (revision !== "a") {
         root.geometry.x = 90;
         root.style = { fill: "#fff", opacity: 0.8 };
     }
-    source.nodes.set("box", root);
+    source.nodes.set(rootId, root);
     return { content: serializeDocument(source), digest: revision.repeat(64), stamp: revision };
 }
 
 async function harness() {
     const host = createEmptyDocument();
-    host.nodes.set("room", box("room"));
-    host.rootNodeUuids = ["room"];
+    host.rootNodeUuids = ["room", "barn", "camp"];
+    for (const id of host.rootNodeUuids) host.nodes.set(id, box(id));
     const dispatcher = new ActionDispatcher(host);
     const state = { disk: file("a"), current: true };
     const api = {
@@ -111,7 +111,7 @@ test("Undo retains a local snapshot through unchanged, touched and temporarily m
     expect(serialize()).toBe(synced);
 });
 
-test("failed imports and structural changes retain the last working snapshot and do not keep parsing bad files", async () => {
+test("failed imports and a replaced root retain the last working snapshot and do not keep parsing bad files", async () => {
     const { dispatcher, state, api, monitor, id, serialize, prefab } = await harness();
     const before = serialize(), checkpoint = dispatcher.getHistoryCheckpoint();
     await expect(monitor.link(active)).rejects.toThrow(/already linked/);
@@ -120,9 +120,9 @@ test("failed imports and structural changes retain the last working snapshot and
     expect(monitor.status(id)?.error).toBe(true);
     await monitor.poll();
     expect(api.readProjectScene).toHaveBeenCalledTimes(3);
-    state.disk = file("c", false);
+    state.disk = file("c", {}, "other");
     await monitor.poll();
-    expect(monitor.status(id)?.message).toMatch(/hierarchy/);
+    expect(monitor.status(id)?.message).toMatch(/original root/);
     expect(serialize()).toBe(before);
     expect(dispatcher.getHistoryCheckpoint()).toBe(checkpoint);
     state.disk = file("d");
@@ -137,13 +137,15 @@ test("relink verifies compatibility and never changes the original link on cance
     api.pickProjectScene.mockResolvedValueOnce(null);
     expect(await monitor.link(active, id)).toBeNull();
     api.pickProjectScene.mockResolvedValue("Box.vde");
-    state.disk = file("b", false);
-    await expect(monitor.link(active, id)).rejects.toThrow(/hierarchy/);
+    state.disk = file("b", {}, "new-box");
+    await expect(monitor.link(active, id)).rejects.toThrow(/original root/);
     expect(serialize()).toBe(before);
     expect(monitor.status(id)?.error).toBe(false);
-    state.disk = file("b");
+    state.disk = file("b", { box: ["lid", "knob"] });
     expect(await monitor.link(active, id)).toBe(id);
     expect(prefab().source!.path).toBe("Box.vde");
+    expect(prefab().nodes).toHaveLength(3);
+    expect(monitor.status(id)?.message).toContain("1 added");
     dispatcher.undo();
     expect(serialize()).toBe(before);
 });
@@ -197,4 +199,120 @@ test("an in-flight file update waits for an active edit and cannot clear the red
     expect(serialize()).toBe(before);
     dispatcher.redo();
     expect(serialize()).toBe(synced);
+});
+
+test("structural edits cross shared parent definitions and retain live IDs, placement, overrides and local targets", async () => {
+    const { dispatcher, state, monitor, id, run, serialize } = await harness();
+    const live = () => dispatcher.getDocument();
+    const node = (id: string) => live().nodes.get(id)!;
+    const capture = (rootId: string) => run({ kind: "capture", name: rootId, rootId }).getPrefabId();
+    const place = (id: string, parentId?: string, spawnTemplate = false) =>
+        run({ kind: "place", id, parentId, spawnTemplate, offset: { x: 34, y: 0, z: 0 } }).getCreatedRootId()!;
+    const front = place(id, "room");
+    const frontLid = node(front).children[0];
+    expect(dispatcher.dispatchAction(styleActionFor(live(), frontLid, { fill: "#a70" })!).success).toBe(true);
+    const room = capture("room");
+    const back = place(id, "barn"), barn = capture("barn"), camp = capture("camp");
+    place(room, "camp");
+    place(barn, "camp");
+    const next = place(camp), hidden = place(camp, undefined, true);
+    const nested = (parent: string) => node(parent).children.map(id => node(id).children[0]);
+    const direct = place(id);
+    const boxes = [direct, front, back, ...nested("camp"), ...nested(next), ...nested(hidden)];
+    const lids = boxes.map(id => node(id).children[0]);
+    expect(new Set(lids).size).toBe(9);
+    expect(dispatcher.dispatchAction(styleActionFor(live(), lids[5], { opacity: .55 })!).success).toBe(true);
+    const before = serialize();
+    const added = file("b", { box: ["knob", "hinge"], hinge: ["lid"] });
+    const changed = deserializeDocument(added.content);
+    changed.nodes.get("lid")!.style = { fill: "#1eb", opacity: .75 };
+    changed.nodes.get("lid")!.entity = { respawnAt: "knob" };
+    state.disk = { ...added, content: serializeDocument(changed) };
+    await monitor.poll();
+    expect(monitor.status(id)?.message).toContain("2 added · 1 reparented");
+    const hinges: string[] = [], knobs: string[] = [];
+    for (const [i, boxId] of boxes.entries()) {
+        const [knob, hinge] = node(boxId).children;
+        hinges.push(hinge);
+        knobs.push(knob);
+        expect(node(boxId).geometry.x).toBe(34);
+        expect(node(hinge).children).toEqual([lids[i]]);
+        expect(node(lids[i])).toMatchObject({
+            parent: hinge,
+            style: { fill: i % 2 ? "#a70" : "#1eb", opacity: i === 5 ? .55 : .75 },
+            entity: { respawnAt: knob }
+        });
+        expect(findPrefabInstance(live(), knob)?.prefab.id).toBe(id);
+    }
+    expect(new Set([...hinges, ...knobs]).size).toBe(18);
+    expect(node(hidden).hidden).toBe(true);
+    const after = serialize();
+    dispatcher.undo();
+    expect(serialize()).toBe(before);
+    dispatcher.redo();
+    expect(serialize()).toBe(after);
+    expect(deserializeDocument(after).nodes.size).toBe(live().nodes.size);
+
+    state.disk = file("c", { box: ["hinge", "knob"], hinge: ["lid"] });
+    await monitor.sync(id, active);
+    expect(monitor.status(id)?.message).toContain("1 child list reordered");
+    for (const [i, boxId] of boxes.entries()) expect(node(boxId).children).toEqual([hinges[i], knobs[i]]);
+    const reordered = serialize();
+    state.disk = file("d");
+    await monitor.poll();
+    expect(monitor.status(id)?.message).toContain("2 removed · 1 reparented");
+    for (const [i, boxId] of boxes.entries()) {
+        expect(node(boxId).children).toEqual([lids[i]]);
+        expect(node(lids[i]).parent).toBe(boxId);
+        expect(live().nodes.has(hinges[i])).toBe(false);
+        expect(live().nodes.has(knobs[i])).toBe(false);
+    }
+    const restored = deserializeDocument(serialize());
+    expect(restored.prefabs!.map(p => p.nodes.length)).toEqual([2, 3, 3, 7]);
+    dispatcher.undo();
+    expect(serialize()).toBe(reordered);
+});
+
+test("removing an overridden child in any placement blocks the entire revision until the conflict is resolved", async () => {
+    const { dispatcher, state, monitor, id, run, serialize } = await harness();
+    const child = () => {
+        const root = run({ kind: "place", id, offset: { x: 20, y: 0, z: 0 } }).getCreatedRootId()!;
+        return dispatcher.getDocument().nodes.get(root)!.children[0];
+    };
+    const first = child(), last = child();
+    const edit = styleActionFor(dispatcher.getDocument(), last, { opacity: .25 })!;
+    expect(dispatcher.dispatchAction(edit).success).toBe(true);
+    const before = serialize(), checkpoint = dispatcher.getHistoryCheckpoint();
+    state.disk = file("b", {});
+    await monitor.poll();
+    expect(monitor.status(id)?.error).toBe(true);
+    expect(serialize()).toBe(before);
+    expect(dispatcher.getHistoryCheckpoint()).toBe(checkpoint);
+    dispatcher.undo();
+    await monitor.sync(id, active);
+    expect(monitor.status(id)?.message).toContain("1 removed");
+    expect(dispatcher.getDocument().nodes.has(first)).toBe(false);
+    expect(dispatcher.getDocument().nodes.has(last)).toBe(false);
+});
+
+test("Undo during a batch of structural updates stops later links from clearing the user's redo history", async () => {
+    const { dispatcher, state, monitor, id, run, api, serialize } = await harness();
+    api.pickProjectScene.mockResolvedValueOnce("props/Spare.vde");
+    const other = (await monitor.link(active))!;
+    const before = serialize();
+    run({ kind: "rename", id, name: "Locally renamed" });
+    const renamed = serialize();
+    state.disk = file("b", { box: ["lid", "knob"] });
+    api.projectSourceStamps.mockResolvedValue(["b", "b"]);
+    api.readProjectScene.mockImplementationOnce(async () => {
+        dispatcher.undo();
+        return state.disk;
+    });
+    await monitor.poll();
+    expect(serialize()).toBe(before);
+    expect(api.readProjectScene).toHaveBeenCalledTimes(3);
+    dispatcher.redo();
+    expect(serialize()).toBe(renamed);
+    await monitor.poll();
+    for (const linked of [id, other]) expect(monitor.status(linked)?.message).toContain("1 added");
 });

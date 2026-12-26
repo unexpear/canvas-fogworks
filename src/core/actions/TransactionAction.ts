@@ -58,6 +58,45 @@ function mergePatch(target: PatchDelta, source: PatchDelta): PatchDelta {
     };
 }
 
+/** Place each node relative to siblings already in their final order. A component's
+ * index describes a different list once adds, replacements and moves are grouped.
+ * Shadow only touched lists, leaving both the original and the simulation intact. */
+function orderPlacements(before: ReadonlyDocument, after: ReadonlyDocument,
+    deltas: Map<string, NodeDelta>, added: Set<string>, pending: Set<string>): void {
+    const groups = new Map<string | null, { ids: string[]; rank: Map<string, number> }>();
+    function siblings(parent: string | null) {
+        let group = groups.get(parent);
+        if (!group) {
+            const original = parent ? before.nodes.get(parent)?.children ?? [] : before.rootNodeUuids;
+            const target = parent ? after.nodes.get(parent)?.children ?? [] : after.rootNodeUuids;
+            group = { ids: [...original], rank: new Map(target.map((id, index) => [id, index])) };
+            groups.set(parent, group);
+        }
+        return group;
+    }
+
+    for (const [id, delta] of deltas) {
+        if (delta.kind !== "add" && !((delta.kind === "patch" || delta.kind === "replaceNode") && delta.reparent)) continue;
+        if (delta.kind !== "add") {
+            const old = siblings(before.nodes.get(id)!.parent ?? null).ids;
+            old.splice(old.indexOf(id), 1);
+        }
+        pending.delete(id);
+        const parent = after.nodes.get(id)!.parent ?? null;
+        const { ids, rank } = siblings(parent);
+        let index = rank.get(id)!;
+        // A new parent carries its final children already. Elsewhere a sibling
+        // still awaiting a move or deletion must count toward the current index
+        // but cannot determine which two siblings we settle between.
+        if (!parent || !added.has(parent)) {
+            const next = ids.findIndex(other => !pending.has(other) && (rank.get(other) ?? -1) > index);
+            index = next === -1 ? ids.length : next;
+            ids.splice(index, 0, id);
+        }
+        deltas.set(id, delta.kind === "add" ? { ...delta, index } : { ...delta, reparent: { parent, index } });
+    }
+}
+
 export class TransactionAction extends Action {
     private componentActions: Array<Action>;
     private transactionName: string;
@@ -89,12 +128,7 @@ export class TransactionAction extends Action {
 
         const addedIds = new Set<string>();
         const deletedIds = new Set<string>();
-        // Nodes created at ANY point in this transaction. `addedIds` is the live
-        // set (the delete branch removes from it), so it cannot answer "did this
-        // node exist before the transaction?" — and without that, a node added
-        // then deleted emitted a __deleteNode for a node the real document never
-        // had. This set makes the documented net-no-op skip actually fire.
-        const everAdded = new Set<string>();
+        let indexedAdd = false;
         const propertyEdits = new Map<string, PatchDelta>();
         const replacements = new Set<string>();
         const initialPrefabs = working.prefabs;
@@ -118,8 +152,14 @@ export class TransactionAction extends Action {
 
             for (const [nodeId, delta] of result.propertyDeltas) {
                 if (delta.kind === "add") {
-                    addedIds.add(nodeId);
-                    everAdded.add(nodeId);
+                    if (this.document.nodes.has(nodeId)) {
+                        // Deleted and recreated. The original still occupies a slot in the live tree.
+                        replacements.add(nodeId);
+                        propertyEdits.set(nodeId, { kind: "patch", reparent: { parent: delta.node.parent ?? null } });
+                    } else {
+                        addedIds.add(nodeId);
+                        if (delta.index !== undefined) indexedAdd = true;
+                    }
                     deletedIds.delete(nodeId);
                 } else if (delta.kind === "delete") {
                     deletedIds.add(nodeId);
@@ -146,9 +186,20 @@ export class TransactionAction extends Action {
         // Nodes created (and not later deleted) in this transaction: emit a
         // single __addNode carrying their final simulated state, so any edits
         // applied afterward are already baked in.
+        // A later action may move a new child into a parent created after it.
+        // Emit that parent first so the add resolves its destination.
+        const chain: Node[] = [];
         for (const id of addedIds) {
-            const node = working.nodes.get(id);
-            if (node) finalDeltas.set(id, { kind: "add", node });
+            let node = working.nodes.get(id);
+            while (node && addedIds.has(node.id) && !finalDeltas.has(node.id)) {
+                chain.push(node);
+                if (chain.length > addedIds.size) throw new Error("Cycle among newly created nodes.");
+                node = node.parent ? working.nodes.get(node.parent) : undefined;
+            }
+            while (chain.length) {
+                const next = chain.pop()!;
+                finalDeltas.set(next.id, { kind: "add", node: next });
+            }
         }
         // A replacement carries the final simulated state, including patches that ran
         // before or after it. Forward any explicit move separately from the node's links.
@@ -165,9 +216,13 @@ export class TransactionAction extends Action {
         // Pre-existing nodes that were deleted (a node added then deleted in the
         // same transaction is a net no-op and is skipped).
         for (const id of deletedIds) {
-            if (everAdded.has(id)) continue; // created and destroyed within the transaction
+            if (!this.document.nodes.has(id)) continue;
             finalDeltas.set(id, { kind: "delete" });
         }
+        const moves = new Set<string>();
+        for (const [id, patch] of propertyEdits) if (patch.reparent) moves.add(id);
+        if (indexedAdd || moves.size) orderPlacements(this.document, working, finalDeltas, addedIds, moves);
+
         // A delete may have detached one instance since the last explicit library edit.
         if (working.prefabs !== initialPrefabs) {
             documentDeltas.set("prefabs", { kind: "prefabs", prefabs: working.prefabs });

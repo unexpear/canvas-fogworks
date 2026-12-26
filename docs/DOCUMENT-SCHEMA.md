@@ -21,7 +21,7 @@
 <!-- re-read 2026-08-10 for schema 64: `Node.className` and `Node.userData` are documented
      below. The earlier note stands — the rectangle gesture added no field. -->
 
-> 🔒 Frozen contract · schema v93 (app v0.0.5). Types are in `src/core/document/`.
+> 🔒 Frozen contract · schema v94 (app v0.0.5). Types are in `src/core/document/`.
 
 Schema 86 adds optional `Node.spatial3d.blockout`: editable box/wall/ramp dimensions, stair
 count, or room thickness/ceiling. Geometry buffers are derived, not persisted. Dimensions are
@@ -130,6 +130,24 @@ Asset `source` values are bounded, normalized project-relative paths. They are p
 reimport, not identity; scene references use `Asset3D.id`. References are allowed to be unresolved
 so an asset removal leaves an inert component rather than a document that cannot be opened.
 
+### Import settings (schema 94)
+
+Migration from 93 only updates the version. `Asset3D.importSettings` is optional.
+The editor omits defaults. Matching asset kinds with the same source must agree after
+default normalization. Unknown keys and settings on unsupported records are rejected.
+
+| Source and kind | Field | Accepted values | Default |
+| --- | --- | --- | --- |
+| glTF / GLB mesh | `unitScale` | finite 0.0001–10000 | 1 |
+| glTF / GLB mesh | `upAxis` | `"Y"` or `"Z"` | `"Y"` |
+| glTF / GLB mesh | `animations` | boolean | true |
+| HDR texture | `exposureEV` | finite −16–16 | 0 |
+| HDR texture | `flipHorizontal` | boolean | false |
+
+Disabling animations requires clearing clip assignments for that mesh in the scene
+and in stored templates. Decoded meshes, HDR pixels and export caches stay outside
+the document.
+
 ## ProjectDocument
 
 The complete, authoritative state of a project (`Document.ts`).
@@ -158,7 +176,7 @@ interface DocumentMetadata {       // runtime shape (date is a live Date)
 - New documents are stamped `SCHEMA_VERSION`. `createEmptyDocument()` returns a valid empty document
   (`"Untitled Prototype"`, `created_by: "system"`, empty maps/arrays).
 
-## Linked prefabs (schemas 92 and 93)
+## Linked prefabs (since schema 92)
 
 `ProjectPrefab` stores an ID, display name, root ID, standalone node array and instance
 bindings. Each binding pairs every template ID with one unique live node ID and names its

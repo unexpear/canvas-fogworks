@@ -156,6 +156,23 @@ describe("SHELL-001 extracted folders drawer", () => {
         expect(host.querySelector('[role="status"]')?.textContent).toContain("Wrote out/game-3d.html · Skipped 1 unused");
     });
 
+    it("reports game build cache reuse and allows a clean 2D or 3D export", async () => {
+        const pickFolder = jest.fn().mockResolvedValue("out");
+        const exportGame = jest.fn().mockResolvedValue({ path: "out/game.html", cache: "Build cache · 1 reused, 0 built" });
+        const exportGame3D = jest.fn().mockResolvedValue({ path: "out/game-3d.html", cache: "Build cache disabled" });
+        await render({}, { pickFolder, exportGame, exportGame3D });
+        await click(buttonNamed(host, "Export"));
+        const control = [...host.querySelectorAll("label")].find(l => l.textContent?.includes("Use game build cache"))!.querySelector("input")!;
+        expect(control.checked).toBe(true);
+        await click(host.querySelector<HTMLButtonElement>("[data-export-game]")!);
+        expect(exportGame.mock.calls[0][3]).toEqual({ cache: true });
+        expect(host.querySelector('[role="status"]')?.textContent).toContain("1 reused, 0 built");
+        await click(control);
+        await click(host.querySelector<HTMLButtonElement>("[data-export-game-3d]")!);
+        expect(exportGame3D.mock.calls[0][4]).toEqual({ cache: false });
+        expect(host.querySelector('[role="status"]')?.textContent).toContain("Build cache disabled");
+    });
+
     it("slices a decoded sheet, refuses a grid that does not divide, and applies an atlas region", async () => {
         await render({ selectedImage: { id: "hero", src: "sheet:hero" } });
         await click(buttonNamed(host, "Import"));

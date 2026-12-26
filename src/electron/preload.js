@@ -32,8 +32,8 @@ contextBridge.exposeInMainWorld("electronAPI", {
     confirmDiscard: () => ipcRenderer.sendSync("confirm-discard"),
     readRecovery: () => ipcRenderer.invoke("read-recovery"),
     writeRecovery: (snapshot) => ipcRenderer.invoke("write-recovery", snapshot),
-    exportGame: (folder, content, sourceProjectPath) => ipcRenderer.invoke("export-game", folder, content, sourceProjectPath),
-    exportGame3D: (folder, content, sourceProjectPath, fonts) => ipcRenderer.invoke("export-game-3d", folder, content, sourceProjectPath, fonts),
+    exportGame: (folder, content, sourceProjectPath, options) => ipcRenderer.invoke("export-game", folder, content, sourceProjectPath, options),
+    exportGame3D: (folder, content, sourceProjectPath, fonts, options) => ipcRenderer.invoke("export-game-3d", folder, content, sourceProjectPath, fonts, options),
     readLevelFile: (currentFilePath, target) => ipcRenderer.invoke("read-level-file", currentFilePath, target),
     writePngIntoFolder: (folder, filename, dataUrl) =>
         ipcRenderer.invoke("write-png-into-folder", folder, filename, dataUrl),
