@@ -203,6 +203,12 @@ Schema 93 adds three optional fields. Migration from 92 changes only the version
 adoption. Game exports retain placed nodes and strip the project library. See the
 [editing and transfer workflow](PRODUCTION-WORK.md#project-library).
 
+Conflict decisions, ignored disk revisions and preview trees are transient.
+Resolving a conflict updates ordinary nodes, bindings, dependency tables and the
+accepted source digest as applicable. A detached copy keeps its node IDs. Export
+presets use a [separate versioned JSON file](STANDALONE-PLAYER.md#share-export-presets).
+The document remains compatible with schema 94.
+
 ## Node
 
 Every object in `nodes` (`Node.ts`). **Nodes are never mutated directly — only via Actions.**

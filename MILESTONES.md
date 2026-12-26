@@ -5,6 +5,11 @@
 > Status reconciled **2026-09-05** against the shared animation-controller implementation and the 2026-08-21
 > mutation-battery close-out; engine **v0.0.5**, schema **94**.
 
+**2026-12-26 prefab review and game exports.** [Conflict review](docs/PRODUCTION-WORK.md#resolve-prefab-and-scene-conflicts)
+compares overlapping edits in nested prefabs and linked files. Portable presets
+select Web, Windows or Linux asset cooking. The CLI also packages native Linux
+players. Project files remain on schema 94.
+
 **2026-12-26 structural editing and imports.** Schema 94 saves model and HDR
 [import settings](docs/PRODUCTION-WORK.md#set-import-settings). Nested prefab edits
 and linked scene updates propagate branch changes while protecting local overrides.

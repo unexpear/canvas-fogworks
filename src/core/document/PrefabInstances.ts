@@ -113,30 +113,43 @@ function own(object: Record<string, unknown>, key: string) {
     return Object.prototype.hasOwnProperty.call(object, key) ? object[key] : undefined;
 }
 
+export type PrefabChoice = (path: string[], base: unknown, local: unknown, incoming: unknown) => boolean;
+
+/** Compare authored JSON without treating different object key order as an edit. */
+function sameValue(a: unknown, b: unknown): boolean {
+    if (a === b) return true;
+    if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((v, i) => sameValue(v, b[i]));
+    if (!record(a) || !record(b)) return false;
+    const keys = Object.keys(a);
+    return keys.length === Object.keys(b).length && keys.every(k => Object.prototype.hasOwnProperty.call(b, k) && sameValue(a[k], b[k]));
+}
+
 /**
- * Three-way property merge. A local edit wins when both sides edit the same field.
+ * Three-way property merge. Unattended legacy callers retain local overrides.
  * Arrays and tagged alternatives are indivisible, so graph edges, gradients and
  * ordered interaction lists never get spliced from two different definitions.
  */
-function merge(base: unknown, live: unknown, next: unknown, path: string[], changed?: (path: string[]) => void): unknown {
+function merge(base: unknown, live: unknown, next: unknown, path: string[], changed?: (path: string[]) => void,
+               takeIncoming?: PrefabChoice): unknown {
     if (Object.is(base, live)) return next;
     if (record(base) && record(live) && record(next) &&
         ["kind", "type"].every(key => own(base, key) === own(live, key) && own(base, key) === own(next, key))) {
         const keys = new Set([...Object.keys(base), ...Object.keys(live), ...Object.keys(next)]);
         const pairs: [string, unknown][] = [];
         for (const key of keys) {
-            const value = merge(own(base, key), own(live, key), own(next, key), [...path, key], changed);
+            const value = merge(own(base, key), own(live, key), own(next, key), [...path, key], changed, takeIncoming);
             if (value !== undefined) pairs.push([key, value]);
         }
         return Object.fromEntries(pairs);
     }
-    if (JSON.stringify(base) === JSON.stringify(live)) return next;
+    if (sameValue(base, live)) return next;
     changed?.(path);
+    if (takeIncoming && !sameValue(base, next) && !sameValue(live, next) && takeIncoming(path, base, live, next)) return next;
     return live;
 }
 
-export function mergePrefabNode(base: Node, live: DeepReadonly<Node>, next: Node): Node {
-    return JSON.parse(JSON.stringify(merge(base, live, next, []))) as Node;
+export function mergePrefabNode(base: Node, live: DeepReadonly<Node>, next: Node, takeIncoming?: PrefabChoice): Node {
+    return JSON.parse(JSON.stringify(merge(base, live, next, [], undefined, takeIncoming))) as Node;
 }
 
 /** Compare properties independently of insertion order in a JSON object. */

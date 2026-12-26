@@ -2,12 +2,13 @@
 import { ActionDispatcher } from "../core/actions/ActionDispatcher";
 import { styleActionFor } from "../core/actions/nodeEdit";
 import { PrefabAction, PrefabCommand } from "../core/actions/PrefabAction";
+import { ReparentNodeAction } from "../core/actions/ReparentNodeAction";
 import { createEmptyDocument } from "../core/document/Document";
 import { Node } from "../core/document/Node";
 import { findPrefabInstance } from "../core/document/PrefabInstances";
 import { deserializeDocument, serializeDocument } from "../core/document/Serializer";
 import { ExternalSceneMonitor } from "./ExternalScenes";
-import { UnlinkSceneAction } from "./SceneTransfer";
+import { SceneConflict, UnlinkSceneAction } from "./SceneTransfer";
 
 const active = () => true;
 const path = "props/Box.vde";
@@ -55,6 +56,19 @@ async function harness() {
     return { dispatcher, state, api, refresh, monitor, id, run, serialize, prefab };
 }
 
+async function review(request: Promise<unknown>) {
+    try { await request; }
+    catch (error) {
+        if (error instanceof SceneConflict) return error;
+        throw error;
+    }
+    throw new Error("Expected a conflict review");
+}
+
+function keepLocal(issue: SceneConflict) {
+    return issue.resolve(Object.fromEntries(issue.rows.map(row => [row.key, "local"])));
+}
+
 test("a linked edit updates nested and direct placements atomically and keeps overrides and local names", async () => {
     const { dispatcher, state, api, monitor, id, run, serialize, prefab } = await harness();
     expect(api.readProjectScene).toHaveBeenCalledWith("/game/Game.vde", path);
@@ -71,6 +85,11 @@ test("a linked edit updates nested and direct placements atomically and keeps ov
     expect(api.readProjectScene).toHaveBeenCalledTimes(1);
     state.disk = file("b");
     await monitor.poll();
+    expect(serialize()).toBe(before);
+    expect(monitor.status(id)).toMatchObject({ error: true, conflicts: 1, canKeep: true });
+    const conflict = await review(monitor.sync(id, active));
+    expect(conflict.rows[0]).toMatchObject({ base: "1", local: "0.4", incoming: "0.8" });
+    await keepLocal(conflict);
     expect(monitor.status(id)).toEqual({ error: false, message: "Up to date" });
     expect(prefab()).toMatchObject({ name: "Shared crate", source: { path, digest: state.disk.digest } });
     const doc = dispatcher.getDocument();
@@ -229,6 +248,8 @@ test("structural edits cross shared parent definitions and retain live IDs, plac
     changed.nodes.get("lid")!.entity = { respawnAt: "knob" };
     state.disk = { ...added, content: serializeDocument(changed) };
     await monitor.poll();
+    expect(serialize()).toBe(before);
+    await keepLocal(await review(monitor.sync(id, active)));
     expect(monitor.status(id)?.message).toContain("2 added · 1 reparented");
     const hinges: string[] = [], knobs: string[] = [];
     for (const [i, boxId] of boxes.entries()) {
@@ -254,7 +275,7 @@ test("structural edits cross shared parent definitions and retain live IDs, plac
     expect(deserializeDocument(after).nodes.size).toBe(live().nodes.size);
 
     state.disk = file("c", { box: ["hinge", "knob"], hinge: ["lid"] });
-    await monitor.sync(id, active);
+    await keepLocal(await review(monitor.sync(id, active)));
     expect(monitor.status(id)?.message).toContain("1 child list reordered");
     for (const [i, boxId] of boxes.entries()) expect(node(boxId).children).toEqual([hinges[i], knobs[i]]);
     const reordered = serialize();
@@ -315,4 +336,120 @@ test("Undo during a batch of structural updates stops later links from clearing 
     expect(serialize()).toBe(renamed);
     await monitor.poll();
     for (const linked of [id, other]) expect(monitor.status(linked)?.message).toContain("1 added");
+});
+
+test("dismiss one revision, retry manually and reject stale choices after file, project, history or selection changes", async () => {
+    const { dispatcher, state, api, monitor, id, run, serialize } = await harness();
+    const copy = run({ kind: "place", id, offset: { x: 24, y: 0, z: 0 } }).getCreatedRootId()!;
+    dispatcher.dispatchAction(styleActionFor(dispatcher.getDocument(), copy, { fill: "#351", opacity: .2 })!);
+    const original = serialize(), checkpoint = dispatcher.getHistoryCheckpoint();
+    state.disk = file("b", { box: ["lid", "foot"] });
+    await monitor.poll();
+    expect(monitor.status(id)).toMatchObject({ error: true, canKeep: true, conflicts: 2 });
+    await monitor.keep(id, active);
+    expect(monitor.status(id)?.message).toMatch(/snapshot/);
+    state.disk.stamp = "touched";
+    await monitor.poll();
+    expect(monitor.status(id)?.message).toMatch(/snapshot/);
+    expect(serialize()).toBe(original);
+    expect(dispatcher.getHistoryCheckpoint()).toBe(checkpoint);
+
+    const fileReview = await review(monitor.sync(id, active));
+    expect(monitor.status(id)?.conflicts).toBe(2);
+    state.disk = file("c", { box: ["lid", "foot", "hinge"] });
+    await expect(keepLocal(fileReview)).rejects.toThrow(/file changed/);
+    expect(serialize()).toBe(original);
+
+    let selected = true;
+    const closed = await review(monitor.sync(id, () => selected));
+    selected = false;
+    const reads = api.readProjectScene.mock.calls.length;
+    await expect(keepLocal(closed)).rejects.toThrow(/changed/);
+    expect(api.readProjectScene).toHaveBeenCalledTimes(reads);
+
+    const replaced = await review(monitor.sync(id, active));
+    state.current = false;
+    await expect(keepLocal(replaced)).rejects.toThrow(/changed/);
+    state.current = true;
+
+    const edited = await review(monitor.sync(id, active));
+    const pending = keepLocal(edited);
+    run({ kind: "rename", id, name: "Renamed" });
+    const renamed = serialize();
+    await expect(pending).rejects.toThrow(/changed/);
+    expect(serialize()).toBe(renamed);
+
+    const retry = await review(monitor.sync(id, active));
+    const missing = await review(retry.resolve({ [retry.rows[0].key]: "incoming" }));
+    expect(serialize()).toBe(renamed);
+    await missing.resolve(Object.fromEntries(missing.rows.map(row => [row.key,
+        row.title.includes("fill") ? "incoming" : "local"])));
+    const result = dispatcher.getDocument().nodes.get(copy)!;
+    expect(result.style).toMatchObject({ fill: "#fff", opacity: .2 });
+    expect(result.geometry.x).toBe(24);
+    expect(result.children).toHaveLength(3);
+    dispatcher.undo();
+    expect(serialize()).toBe(renamed);
+    await monitor.poll();
+    expect(serialize()).toBe(renamed);
+    expect(dispatcher.canRedo()).toBe(true);
+});
+
+test("review retains one edited copy as independent and accepts removal on another without losing unrelated nodes", async () => {
+    const { dispatcher, state, monitor, id, run, serialize, prefab } = await harness();
+    const place = () => run({ kind: "place", id, offset: { x: 0, y: 0, z: 0 } }).getCreatedRootId()!;
+    const first = place(), second = place();
+    const child = (root: string) => dispatcher.getDocument().nodes.get(root)!.children[0];
+    const kept = child(first), deleted = child(second);
+    for (const id of [kept, deleted]) dispatcher.dispatchAction(styleActionFor(dispatcher.getDocument(), id, { opacity: .3 })!);
+    const before = serialize();
+    state.disk = file("b", {});
+    await monitor.poll();
+    expect(serialize()).toBe(before);
+    const issue = await review(monitor.sync(id, active));
+    expect(issue.rows).toHaveLength(2);
+    await issue.resolve({ [issue.rows[0].key]: "detach", [issue.rows[1].key]: "remove" });
+    const doc = dispatcher.getDocument();
+    expect(prefab().instances.map(b => b.rootId)).toEqual([second]);
+    expect(doc.nodes.get(first)?.children).toEqual([kept]);
+    expect(doc.nodes.get(kept)?.style.opacity).toBe(.3);
+    expect(doc.nodes.get(second)?.children).toEqual([]);
+    expect(doc.nodes.has(deleted)).toBe(false);
+    dispatcher.undo();
+    expect(serialize()).toBe(before);
+});
+
+test("an external branch insertion can preserve a new local child as an independent root", async () => {
+    const { dispatcher, state, monitor, id, run, serialize } = await harness();
+    const copy = run({ kind: "place", id, offset: { x: 10, y: 0, z: 0 } }).getCreatedRootId()!;
+    expect(dispatcher.dispatchAction(new ReparentNodeAction(dispatcher.getDocument(), "camp", copy, 0)).success).toBe(true);
+    const before = serialize();
+    state.disk = file("b", { box: ["lid", "knob"] });
+    const issue = await review(monitor.sync(id, active));
+    expect(issue.rows[0].options.map(o => o.value)).toEqual(expect.arrayContaining(["restore", "detach"]));
+    await issue.resolve({ [issue.rows[0].key]: "restore" });
+    const after = dispatcher.getDocument();
+    expect(after.nodes.get(copy)?.children).toHaveLength(2);
+    expect(after.rootNodeUuids).toContain("camp");
+    expect(after.nodes.get("camp")?.parent).toBeNull();
+    dispatcher.undo();
+    expect(serialize()).toBe(before);
+});
+
+test("keep snapshot refuses changed bytes, skips an incompatible revision and resumes for the next edit", async () => {
+    const { dispatcher, state, monitor, id, serialize, prefab } = await harness();
+    const before = serialize(), checkpoint = dispatcher.getHistoryCheckpoint();
+    state.disk = file("b", {}, "other");
+    await monitor.poll();
+    expect(monitor.status(id)?.canKeep).toBe(true);
+    state.disk = file("c", {}, "other");
+    await expect(monitor.keep(id, active)).rejects.toThrow(/file changed/);
+    await monitor.poll();
+    await monitor.keep(id, active);
+    expect(monitor.status(id)?.error).toBe(false);
+    expect(serialize()).toBe(before);
+    expect(dispatcher.getHistoryCheckpoint()).toBe(checkpoint);
+    state.disk = file("d");
+    await monitor.poll();
+    expect(prefab().source?.digest).toBe(state.disk.digest);
 });

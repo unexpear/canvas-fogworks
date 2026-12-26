@@ -2718,19 +2718,36 @@ function renderScene(container: HTMLElement, doc: ReadonlyDocument, state: Rende
   across calls (not torn down). Grid is capped at 300 lines/axis and skipped when its
   `sig` is unchanged.
 
+## Review and export settings
+
+An empty decision map requests explicit review in `PrefabAction` and
+`ImportSceneAction`. Read `conflicts` on a failed action and retry with row keys
+and selected option values. The editor ties decisions to the project revision and
+file digest. See [Prefab edits](ACTION-SYSTEM.md#prefab-edits-and-file-updates).
+
+`parseGameExportOptions` checks the IPC payload. `readExportPreset` validates the
+[portable preset](STANDALONE-PLAYER.md#share-export-presets) for the editor and CLI.
+The build cache includes cooking options in its keys. Omitting `cook` preserves
+the original asset pipeline.
+
 ## Electron bridge
 
 The [preload contract](../src/app/ElectronAPI.ts) exposes project and game operations on `window.electronAPI`.
-Passing export options returns a path with a [cache summary](STANDALONE-PLAYER.md#game-build-cache).
+Passing export options returns a path, [cache summary](STANDALONE-PLAYER.md#game-build-cache) and optional cooking report.
 Omitting the options preserves the original path string result.
 
 ```ts
-type GameExportResult = string | { path: string; cache: string };
+type CookOptions = {
+  target: "web" | "windows" | "linux";
+  maxTextureSize: 0 | 512 | 1024 | 2048 | 4096;
+  optimize: boolean;
+};
+type GameExportResult = string | { path: string; cache: string; cook?: string };
 interface ElectronAPI {
   exportGame(folder: string, content: string, project: string | null,
-             options?: { cache: boolean }): Promise<GameExportResult>;
+             options?: { cache: boolean; cook?: CookOptions }): Promise<GameExportResult>;
   exportGame3D(folder: string, content: string, project: string | null,
-               fonts?: { data: string }[], options?: { cache: boolean }): Promise<GameExportResult>;
+               fonts?: { data: string }[], options?: { cache: boolean; cook?: CookOptions }): Promise<GameExportResult>;
   // ONE channel for every menu entry, carrying a command string ("file.save", "edit.undo",
   // "view.backend.canvas"...). It replaced a channel per item, which meant main, preload and
   // App.tsx all had to change to add one line to a menu. An unrecognised command is IGNORED:

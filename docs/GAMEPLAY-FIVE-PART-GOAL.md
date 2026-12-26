@@ -160,6 +160,11 @@ Schema 93 adds nested definitions, hidden spawn placements and synchronized scen
 files. Both players spawn whole hierarchies. Save and campaign tests restore actor-local
 targets and resume delayed function calls. Full campaign acceptance remains open.
 
+[Conflict review](PRODUCTION-WORK.md#resolve-prefab-and-scene-conflicts) allows
+independent decisions for a nested definition and its live placements. If a branch
+is a surviving spawn, respawn or warp target, detaching the affected placement
+keeps its IDs valid. A protected branch cannot be discarded by a bulk field choice.
+
 Shared hierarchy edits reach hidden spawn templates too. Each new child receives a
 distinct placement ID, and references follow that placement. A branch removal fails
 if it would strand an actor target or discard player control. A running game still

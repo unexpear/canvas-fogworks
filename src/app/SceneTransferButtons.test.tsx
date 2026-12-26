@@ -170,3 +170,101 @@ test("desktop links expose pause, automatic checks, recovery and offline unlink 
         jest.useRealTimers();
     }
 });
+
+test("linked scene review can cancel, dismiss a disk revision, then adopt a shared definition in one undoable change", async () => {
+    const host = document.createElement("div"), root = createRoot(host);
+    const dispatcher = new ActionDispatcher(createEmptyDocument()), onMessage = jest.fn();
+    const content = deserializeDocument(await file().text());
+    content.nodes.get("box")!.style.fill = "$ink";
+    const disk = (revision: string, fill: string) => {
+        content.variables.ink = { type: "color", value: fill };
+        return { content: serializeDocument(content), stamp: revision, digest: revision.repeat(64) };
+    };
+    let current = disk("a", "#f00");
+    const stamps = jest.fn(async () => [current.stamp]);
+    const api: Partial<ElectronAPI> = {
+        pickProjectScene: async () => "scene.vde", projectSourceStamps: stamps, readProjectScene: async () => current
+    };
+    function Editor() {
+        const [id, setId] = React.useState<string | null>(null);
+        const [, refresh] = React.useReducer(value => value + 1, 0);
+        const externalScenes = useExternalScenes({ dispatcher, generation: 1, path: "/game.vde", enabled: true, refresh });
+        return <SceneTransferButtons dispatcher={dispatcher} prefabId={id} isProjectCurrent={() => true}
+            externalScenes={externalScenes} onImported={setId} onMessage={onMessage} />;
+    }
+    const button = (name: string) => [...host.querySelectorAll("button")].find(button => button.textContent === name)!;
+    const click = (name: string) => act(async () => button(name).click());
+    const panel = () => host.querySelector('[aria-label="Scene conflicts"]');
+    const previous = window.electronAPI;
+    try {
+        jest.useFakeTimers();
+        window.electronAPI = api as ElectronAPI;
+        document.body.appendChild(host);
+        await act(async () => root.render(<Editor />));
+        await click("Link .vde…");
+        const before = serializeDocument(dispatcher.getDocument());
+        current = disk("b", "#0ff");
+        await act(async () => { jest.advanceTimersByTime(2500); });
+        expect(panel()).toBeNull();
+        await click("Review conflicts");
+        expect(panel()?.textContent).toMatch(/Shared design token.*ink/);
+        expect(panel()?.textContent).toContain("#f00");
+        expect(panel()?.textContent).toContain("#0ff");
+        expect(button("Apply and sync").disabled).toBe(true);
+        await act(async () => { jest.advanceTimersByTime(5000); });
+        expect(stamps).toHaveBeenCalledTimes(1);
+        await click("Cancel review");
+        expect(panel()).toBeNull();
+        await click("Keep snapshot");
+        expect(host.textContent).toMatch(/snapshot retained/);
+        expect(serializeDocument(dispatcher.getDocument())).toBe(before);
+        await click("Sync now");
+        await act(async () => {
+            const select = host.querySelector<HTMLSelectElement>('[aria-label="Decision 1"]')!;
+            select.value = "incoming";
+            select.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+        expect(button("Apply and sync").disabled).toBe(false);
+        await click("Apply and sync");
+        expect(panel()).toBeNull();
+        expect(host.textContent).toContain("Up to date");
+        expect(dispatcher.getDocument().variables.ink.value).toBe("#0ff");
+        expect(onMessage).toHaveBeenCalledWith(expect.stringContaining("Scene conflicts resolved"));
+        dispatcher.undo();
+        expect(serializeDocument(dispatcher.getDocument())).toBe(before);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+        window.electronAPI = previous;
+        jest.useRealTimers();
+    }
+});
+
+test("plain imports offer conflict choices without a desktop bridge and keep the selected host value", async () => {
+    const host = document.createElement("div"), root = createRoot(host);
+    const doc = createEmptyDocument();
+    doc.variables.ink = { type: "color", value: "#eee" };
+    const dispatcher = new ActionDispatcher(doc), onImported = jest.fn();
+    const content = deserializeDocument(await file().text());
+    content.nodes.get("box")!.style.fill = "$ink";
+    content.variables.ink = { type: "color", value: "#fff" };
+    const picked = { ...file(), text: async () => serializeDocument(content) };
+    try {
+        await act(async () => root.render(<SceneTransferButtons dispatcher={dispatcher} prefabId={null}
+            isProjectCurrent={() => true} onMessage={jest.fn()} onImported={onImported} />));
+        const input = host.querySelector("input")!;
+        Object.defineProperty(input, "files", { value: [picked] });
+        await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
+        expect(dispatcher.getDocument().prefabs).toBeUndefined();
+        await act(async () => {
+            const select = host.querySelector("select")!;
+            select.value = "local";
+            select.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+        await act(async () => [...host.querySelectorAll("button")].find(b => b.textContent === "Apply and import")!.click());
+        expect(onImported).toHaveBeenCalledWith(dispatcher.getDocument().prefabs![0].id);
+        expect(dispatcher.getDocument().variables.ink.value).toBe("#eee");
+    } finally {
+        await act(async () => root.unmount());
+    }
+});

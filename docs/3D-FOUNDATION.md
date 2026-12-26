@@ -30,6 +30,17 @@ lengths before inverting the lighting transform, then restores relative inverse
 scales. Singular transforms retain the fallback. HDR exposure scales decoded linear
 samples before environment lighting.
 
+## Asset cooking for games
+
+[Export presets](PRODUCTION-WORK.md#cook-assets-and-save-export-presets) apply a
+size cap to supported PNG model textures and HDR environments. Color textures use
+linear-light averaging with premultiplied alpha. Material data maps use independent
+channels. The exporter preserves UV coordinates, authored transforms and import
+settings. It can repack disjoint glTF buffer views and narrow eligible indices to
+16 bits, or 8 bits on Web and Linux. Overlapping views, sparse data, shared binaries
+and unknown extensions restrict repacking. The cooked package still goes through
+the player reader before publication.
+
 ## Lighting and effects in the editor
 
 Select a spatial node in the 3D workspace. Enable **Scene fog** on one node and

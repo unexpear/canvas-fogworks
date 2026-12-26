@@ -1,4 +1,4 @@
-# Standalone 3D export and Windows player
+# Standalone 3D export for browsers, Windows and Linux
 
 Schema 93 [prefab placements](PRODUCTION-WORK.md#build-a-linked-prefab) reach the
 player as ordinary authored nodes. The exporter omits the template library and includes
@@ -6,7 +6,7 @@ player as ordinary authored nodes. The exporter omits the template library and i
 travel with the game. The offline player reconstructs their runtime copies from ordered
 progress records without reading scene source files. The package format is unchanged.
 
-<!-- describes: src/electron/GamePackageExport.ts, src/player3d, src/runtime/PackageProfile.ts, src/app/ElectronAPI.ts, scripts/package-game.js, scripts/playerExeEvidence.js, scripts/check-player-exe-evidence.js, scripts/packageSignature.js, scripts/check-package-signature.js, scripts/check-world-partition.js, scripts/smoke-player.js, scripts/smoke-player-blockout.js, scripts/smoke-player-acceptance.js, scripts/smoke-player-startup.js, package.json -->
+<!-- describes: src/core/export/ExportPresets.ts, src/app/ExportPresetPanel.tsx, src/electron/GameAssetCook.ts, src/electron/GamePackageExport.ts, src/player3d, src/runtime/PackageProfile.ts, src/app/ElectronAPI.ts, scripts/package-game.js, scripts/playerExeEvidence.js, scripts/check-player-exe-evidence.js, scripts/packageSignature.js, scripts/check-package-signature.js, scripts/check-world-partition.js, scripts/smoke-player.js, scripts/smoke-player-blockout.js, scripts/smoke-player-acceptance.js, scripts/smoke-player-startup.js, package.json -->
 <!-- Reviewed 2026-12-19. Version tags now package the editor. Standalone game packaging and its Windows acceptance requirements are unchanged. -->
 <!-- re-read 2026-10-20: the 3D player draws schema 91 fog, particle emitters and light strings through the same buildFrame3D and emitWebGL3D path as the editor. Package version 1 and the EXE evidence gate are unchanged. F1 stays open. -->
 <!-- re-read 2026-10-04: the editor can author save migrations on the document. Provenance stamps null publisher, signature and certificate. check:package-signature fail-closes when any of those are missing. --world-partition attaches a caller-supplied cell table after --stream. The packaged player does not page those cells from the camera. Package version 1 and the EXE evidence gate are unchanged. F1 stays open. -->
@@ -28,10 +28,11 @@ or a completed F1 clean-machine release gate. The initial slice retained schema 
 that run in the exported 3D game. Node positions and test runs stay in the editor.
 Check input, collisions and spawned actors in Play before exporting.
 
-Save the project, open the export drawer, and choose **Export offline 3D game (HTML)…**.
-Choose a folder without an existing `game-3d.html`. The exporter refuses an existing file;
-it does not replace an earlier export. Open the resulting HTML in a modern Chromium browser.
-No editor, local server or source asset folder is needed to play that artifact.
+Save the project and open **Folders → Export**. Choose a **Game export preset**
+and click **Export offline 3D game (HTML)…**. Use a folder without an existing
+`game-3d.html`. Open the resulting file in a modern Chromium browser. It includes
+the game and its assets. The desktop editor always produces self-contained HTML,
+including when a preset has **Stream 3D assets in CLI** enabled.
 
 The entry uses the current editor document, including unsaved edits. Linked levels use their
 saved files. Cyclic return links resolve to the current entry, not an older disk snapshot.
@@ -50,6 +51,51 @@ The native HTML write uses exclusive creation; a disk/write failure can leave an
 export, which should not be distributed. No existing file is overwritten. Validation currently
 runs synchronously in bounded portions; background-worker validation remains future performance work.
 
+## Share export presets
+
+In **Folders → Export**, open **Preset settings** to [cook assets and save export presets](PRODUCTION-WORK.md#cook-assets-and-save-export-presets).
+**Save as new** keeps a named preset on this device. Use **Export JSON** to share
+the current settings with a teammate or a build runner. **Import JSON…** adds a
+copy and gives it a unique name if necessary.
+
+The command-line packager accepts a built-in name or a path to one preset file.
+With Node 24 and the locked dependencies installed, run each command from the
+repository. Save the project first and choose a new output directory for each build.
+
+```sh
+npm run package:game -- reference-projects/animated-3d.vde demo-web --preset web
+npm run package:game -- reference-projects/animated-3d.vde demo-custom --preset "Fogworks-Compact.json" --inline --no-cache
+```
+
+Built-in presets enable caching and keep game data inline by default.
+
+| `--preset` | Asset preparation | Longest 3D texture side |
+|---|---|---|
+| `source` or omitted | Keep original assets | Unchanged |
+| `web` | Maximum PNG compression and model optimization | 1024 px |
+| `windows` | Balanced PNG compression and model optimization | 4096 px |
+| `linux` | Fast PNG compression and model optimization | 2048 px |
+
+An example `Fogworks-Compact.json` uses the Linux target with a smaller texture budget.
+
+```json
+{
+  "format": "canvas-fogworks-export-preset",
+  "version": 1,
+  "name": "Compact",
+  "cache": true,
+  "stream": true,
+  "cook": { "target": "linux", "maxTextureSize": 512, "optimize": true }
+}
+```
+
+Files are UTF-8 JSON up to 8 KiB. The name must contain 1–64 characters.
+Omit `cook` to keep original assets. Set `maxTextureSize` to 0 for full size or
+choose 512, 1024, 2048 or 4096. Turning off `optimize` leaves the size limit active.
+The parser rejects unknown fields. Supply paths for fonts, output and cache storage
+on the command line. Explicit `--stream` or `--inline` and `--cache` or `--no-cache`
+override the preset in either argument order.
+
 ## Game build cache
 
 Desktop exports use `game-build-cache-v1` under the editor’s user data directory.
@@ -58,9 +104,10 @@ per-user cache directory. Use `--cache-dir DIR` to put `game-build-cache-v1`
 under a different, private directory outside the output. Use `--no-cache` or turn
 off **Use game build cache** in the editor to bypass both reads and writes.
 
-The cache stores 2D transition targets, 3D level analysis, model dependency lists
-and package provenance. Keys include the exporter fingerprint, input content and
-relevant options. Builds still read source files and sidecars, enforce path and size
+The cache stores 2D transition targets, 3D level analysis, model dependency lists,
+cooked assets and package provenance. Keys include the exporter fingerprint, input
+content and relevant options. Cooked products also depend on the target, optimization
+switch and texture limit. Builds still read source files and sidecars, enforce path and size
 limits and validate the final package. A sidecar edit changes the final package even
 if the model’s dependency list is reusable.
 
@@ -69,53 +116,66 @@ storage falls back to uncached work. Entries over 8 MiB are skipped. After publi
 a record, the exporter trims the cache to 512 records and 64 MiB. Delete the cache
 folder between builds to reclaim space. Keep the cache private and out of distribution.
 
-## Build a standalone Windows executable
+## Build a standalone Windows or Linux player
 
-From the repository, using a **new**, nonexistent output directory whose parent exists:
+Use `--desktop` on the system that will run the game. Linux builds require Linux
+and Windows builds require Windows. Choose the matching cooking target or keep
+original assets. The command rejects a Web or mismatched target before creating
+the output directory. Each output directory must be new and its parent must exist.
 
-```powershell
-npm run package:game -- "reference-projects/animated-3d.vde" "D:\game-builds\owned-demo" --desktop --fonts "D:\game-builds\fonts"
-npm run package:game -- "reference-projects/animated-3d.vde" "D:\game-builds\owned-demo" --desktop --stream --fonts "D:\game-builds\fonts"
-npm run package:game -- "reference-projects/animated-3d.vde" "D:\game-builds\owned-demo" --stream --world-partition "D:\game-builds\cells.json"
+On Linux, build a streamed game and test the packaged executable.
+
+```sh
+npm run package:game -- reference-projects/animated-3d.vde demo-linux --desktop --preset linux --stream
+npm run smoke:player-startup -- demo-linux/desktop/linux-unpacked/canvas-fogworks-game
 ```
 
-`--stream` moves `buffer`, `image` and `hdr` payloads into `app/streams/<id>.bin` and records their
-SHA-256 in the manifest. glTF/GLB JSON, custom fonts, embedded sound cues and screen-space text stay
-inline. The desktop host reads a chunk only when the active level asks for it and checks the hash
-before the renderer sees the bytes. A browser that opens that HTML directly has no stream bridge, so
-use the default command when the artifact must play from the HTML alone. `--stream` does not raise
-the 32 MiB payload budget and does not sign the executable.
+On Windows, build an inline game and test the packaged executable.
 
-`--world-partition` reads a JSON cell table and stamps it after streaming. The file must name an
-anchor and cells whose `file` ids are streamed `buffer`, `image` or `hdr` payloads. Without
-`--stream` the command refuses the table. Omitting the flag leaves the package without a partition.
-The command does not invent cells, a certificate or a publisher.
+```powershell
+npm run package:game -- "reference-projects/animated-3d.vde" "D:\game-builds\owned-demo" --desktop --preset windows
+npm run smoke:player-startup -- "D:\game-builds\owned-demo\desktop\win-unpacked\Canvas Fogworks Game.exe"
+```
 
-`--fonts` is a directory of `.ttf`/`.otf` files, not a recursive asset scan. Only faces whose family
-is used by a packaged level are embedded. The editor export uses faces registered in that session
-instead of a directory. This command reads the saved entry from disk; save current editor changes first. Without
-`--desktop`, it generates HTML, the manifest, provenance and the desktop host staging app without bundling
-Electron. It does not rebuild or replace the editor installer. Output:
+`--stream` moves `buffer`, `image` and `hdr` payloads into `app/streams/<id>.bin`
+and records their SHA-256 hashes in the manifest. glTF/GLB models, custom fonts,
+embedded sound cues and screen-space text stay inline. The desktop host reads each
+chunk on demand and checks its hash before handing it to the renderer. Use
+`--inline` for HTML that opens directly in a browser. Both modes share the 32 MiB
+payload budget.
+
+`--world-partition cells.json` requires streaming. The declaration must name an
+anchor and cells whose file IDs refer to streamed buffers, images or HDR payloads.
+Omit the flag to build without a partition.
+
+`--fonts DIR` reads `.ttf` and `.otf` files directly inside that directory. The
+packager embeds only faces used by a level. Editor exports use registered fonts
+from the current editor session.
+
+The command always produces the game files and stages the desktop host. Adding
+`--desktop` bundles the installed Electron runtime in the corresponding x64 output
+directory below. Building a game leaves the editor installer unchanged.
 
 | Path inside the new output directory | Purpose |
 |---|---|
-| `game.cfgame.json` | Validated inline package for inspection/future hosts |
-| `game.provenance.json` | Unsigned hashes, packaged faces and profile warnings; not a signature |
-| `app/game.html` | Self-contained browser player, embedded package and the same provenance |
+| `game.cfgame.json` | Validated package manifest |
+| `game.provenance.json` | Unsigned hashes, packaged faces and profile warnings |
+| `app/game.html` | Player and package, self-contained in inline mode |
 | `app/main.cjs`, `app/progressPreload.js`, `app/package.json` | Dedicated Electron host and bounded progress bridge |
-| `app/streams/<id>.bin` | Optional streamed buffer, image or HDR chunk when `--stream` is supplied |
-| `desktop/win-unpacked/Canvas Fogworks Game.exe` | Windows x64 player when `--desktop` is supplied |
+| `app/streams/<id>.bin` | Optional streamed buffer, image or HDR chunk |
+| `desktop/win-unpacked/Canvas Fogworks Game.exe` | Windows x64 launcher |
+| `desktop/linux-unpacked/canvas-fogworks-game` | Linux x64 launcher |
 
-Distribute the **entire `win-unpacked` directory**, not the EXE alone. It contains Electron's
-runtime libraries, resources and license notices. This is an unpacked app, not a single-file
-portable executable or installer. No Node installation is needed on the player's computer.
-The build uses the repository's installed Electron version and never publishes artifacts.
-Build failures can leave a partial new output directory; choose another new directory on retry.
+Distribute the **entire `win-unpacked` or `linux-unpacked` directory**, including
+its libraries, resources and license notices. On Linux, preserve executable
+permissions. Players can run the included executable without installing Node.
+These are unsigned, unpacked apps. The command leaves distribution to you and
+never publishes a release. A failed build can leave a partial output directory.
+Retry with a new one.
 
-Distribution remains unsigned and does not identify a personal publisher. `game.provenance.json`
-records `publisher`, `signature` and `certificate` as null. Missing-author/default
-icon warnings are expected. Windows reputation warnings can still occur. No certificate, signing
-service or publisher identity was added. Only original repository fixtures were used in verification.
+`game.provenance.json` records `publisher`, `signature` and `certificate` as null.
+Missing-author or default-icon warnings are expected. Windows reputation warnings
+can still occur.
 
 ## Controls and lifecycle
 
@@ -174,15 +234,13 @@ preserving the active level. It is included in `ci`.
 Unit tests cover collection/path/size failures, graph identity and player event/error lifetime;
 the browser dependency gate includes the actual standalone entry bundle.
 
-For a generated executable:
-
-```powershell
-npm run smoke:player-startup -- "D:\game-builds\owned-demo\desktop\win-unpacked\Canvas Fogworks Game.exe"
-```
-
-This launches the actual EXE with an isolated temporary profile and hidden window, verifies its
-renderer/WebGL presentation and Stop, then exits. Disposable startup profiles may remain under
-the selected temp directory. This is host-machine verification, not clean-machine certification.
+The [native player commands](#build-a-standalone-windows-or-linux-player) launch
+the executable in a hidden window with an isolated temporary profile. The smoke
+checks that the player presents a WebGL frame, lacks editor and Node access and
+responds to Stop. Disposable profiles may remain in the temporary directory.
+On Linux x64, both the streamed Linux preset and an inline build with original
+assets passed this check using `reference-projects/animated-3d.vde`. Clean-machine
+certification remains separate.
 
 Initial standalone verification on 2026-09-12: 2,260 Jest tests across 46 suites; 24 package/profile Node tests;
 typecheck, module headers, build and Open–Edit–Save/level/authoring/standalone-player smokes passed.

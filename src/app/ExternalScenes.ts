@@ -4,9 +4,10 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ActionDispatcher } from "../core/actions/ActionDispatcher";
+import type { ConflictChoices } from "../core/actions/ConflictReview";
 import type { PrefabSource } from "../core/document/Prefabs";
 import type { ElectronAPI } from "./ElectronAPI";
-import { ImportSceneAction, UnlinkSceneAction } from "./SceneTransfer";
+import { ImportSceneAction, SceneConflict, UnlinkSceneAction } from "./SceneTransfer";
 
 type Reader = Pick<ElectronAPI, "pickProjectScene" | "projectSourceStamps" | "readProjectScene">;
 type Guard = () => boolean;
@@ -15,12 +16,17 @@ interface Observation {
     stamp?: string;
     digest?: string;
     issue?: string;
+    pending?: string;
+    conflicts?: number;
     structure?: string;
 }
 interface SceneStatus {
     error: boolean;
     message: string;
+    canKeep?: boolean;
+    conflicts?: number;
 }
+type Decision = { digest: string; keep: true } | { digest: string; choices: ConflictChoices };
 interface SceneOptions {
     dispatcher: ActionDispatcher;
     path: string | null;
@@ -53,7 +59,8 @@ export class ExternalSceneMonitor {
     status(id: string): SceneStatus | undefined {
         const source = this.source(id), seen = this.observations.get(id);
         if (!source || !seen || seen.path !== source.path) return undefined;
-        if (seen.issue) return { error: true, message: seen.issue };
+        if (seen.issue) return { error: true, message: seen.issue, ...(seen.pending && { canKeep: true }),
+            ...(seen.conflicts && { conflicts: seen.conflicts }) };
         if (source.digest !== seen.digest) {
             return { error: false, message: "Local snapshot retained. Choose Sync now to restore the latest file." };
         }
@@ -64,13 +71,14 @@ export class ExternalSceneMonitor {
         return this.dispatcher.getDocument().prefabs?.find(prefab => prefab.id === id)?.source;
     }
 
-    private reportIssue(id: string, path: string, error: unknown, stamp?: string): boolean {
+    private reportIssue(id: string, path: string, error: unknown, stamp?: string, pending?: string): boolean {
         // Keep the last successful digest even if a file briefly disappears
         // during a replace. Recovering the same bytes must still honor Undo.
         const previous = this.observations.get(id), issue = reason(error);
-        const digest = previous?.path === path ? previous.digest : undefined;
-        this.observations.set(id, { path, stamp, digest, issue });
-        return previous?.path !== path || previous.issue !== issue;
+        const digest = previous?.path === path && previous.digest !== pending ? previous.digest : undefined;
+        const conflicts = error instanceof SceneConflict ? error.rows.length : undefined;
+        this.observations.set(id, { path, stamp, digest, issue, pending, conflicts });
+        return previous?.path !== path || previous.issue !== issue || previous.pending !== pending || previous.conflicts !== conflicts;
     }
 
     private guard(active: Guard): Guard {
@@ -79,19 +87,24 @@ export class ExternalSceneMonitor {
             && this.dispatcher.getHistoryCheckpoint() === revision;
     }
 
-    private async read(path: string, id: string | undefined, active: Guard, stamp?: string): Promise<string> {
+    private async read(path: string, id: string | undefined, active: Guard, stamp?: string, decision?: Decision): Promise<string> {
         const current = this.guard(active);
         const previous = id ? this.source(id) : undefined;
         if (id && !previous || !current()) throw new Error(stale);
-        let file: Awaited<ReturnType<Reader["readProjectScene"]>>;
+        let pending: string | undefined;
         try {
-            file = await this.api.readProjectScene(this.project, path);
+            const file = await this.api.readProjectScene(this.project, path);
             if (!current()) throw new Error(stale);
+            if (decision && decision.digest !== file.digest) {
+                throw new Error("The file changed after review. Sync again to check its latest version.");
+            }
+            pending = file.digest;
+            stamp ??= file.stamp;
             const seen = id ? this.observations.get(id) : undefined;
             const observation = { path, stamp: file.stamp, digest: file.digest };
             // A metadata-only touch after Undo must not silently replay the revision.
-            if (id && previous?.path === path && (previous.digest === file.digest ||
-                stamp !== undefined && seen?.path === path && seen.digest === file.digest)) {
+            if (id && previous?.path === path && (decision && "keep" in decision || previous.digest === file.digest ||
+                !this.manual && seen?.path === path && seen.digest === file.digest)) {
                 this.observations.set(id, { ...observation, structure: seen?.digest === file.digest ? seen.structure : undefined });
                 if (!seen || seen.issue || seen.digest !== file.digest) this.refresh();
                 return id;
@@ -99,14 +112,23 @@ export class ExternalSceneMonitor {
             const source: PrefabSource = { path, digest: file.digest };
             const action = new ImportSceneAction(this.dispatcher.getDocument(), file.content, {
                 source, ...(previous && id && { replace: { prefabId: id, previous } })
-            });
-            if (!this.dispatcher.dispatchAction(action).success) throw new Error(action.error ?? "Scene update failed.");
+            }, decision && "choices" in decision ? decision.choices : {});
+            if (!this.dispatcher.dispatchAction(action).success) {
+                const message = action.error ?? "Scene update failed.";
+                if (!action.conflicts.length) throw new Error(message);
+                // Automatic checks retain only a count and digest. A manual review
+                // re-reads the source and binds choices to this history revision.
+                throw new SceneConflict(message, action.conflicts, async choices => {
+                    if (!current()) throw new Error("The project changed after review. Review the scene again.");
+                    return this.exclusive(() => this.read(path, id, active, undefined, { digest: source.digest, choices }));
+                });
+            }
             this.observations.set(action.prefabId, { ...observation, structure: action.structureSummary });
             this.refresh();
             return action.prefabId;
         } catch (error) {
             // A failed replacement picker must leave the original file's health intact.
-            if (id && previous?.path === path && current() && this.reportIssue(id, path, error, stamp)) this.refresh();
+            if (id && previous?.path === path && current() && this.reportIssue(id, path, error, stamp, pending)) this.refresh();
             throw error;
         }
     }
@@ -128,6 +150,15 @@ export class ExternalSceneMonitor {
             const source = this.source(id);
             if (!source) throw new Error("Select a prefab linked to a file.");
             return this.read(source.path, id, active);
+        });
+    }
+
+    /** Dismiss exactly this revision for this session. Manual Sync now can still apply it. */
+    async keep(id: string, active: Guard) {
+        return this.exclusive(async () => {
+            const source = this.source(id), seen = this.observations.get(id);
+            if (!source || !seen?.pending || source.path !== seen.path) throw new Error(stale);
+            return this.read(source.path, id, active, undefined, { digest: seen.pending, keep: true });
         });
     }
 
@@ -193,6 +224,7 @@ export interface ExternalSceneControls {
     status: (id: string) => SceneStatus | undefined;
     link?: (active: Guard, id?: string) => Promise<string | null>;
     sync?: (id: string, active: Guard) => Promise<string>;
+    keep?: (id: string, active: Guard) => Promise<string>;
     unlink: (id: string) => void;
 }
 
@@ -229,7 +261,7 @@ export function useExternalScenes(options: SceneOptions): ExternalSceneControls 
         const press = (event: PointerEvent) => pointers.add(event.pointerId);
         const release = (event: PointerEvent) => pointers.delete(event.pointerId);
         const clear = () => pointers.clear();
-        const idle = () => !pointers.size && !document.activeElement?.closest(
+        const idle = () => !pointers.size && !document.querySelector("[data-conflict-review]") && !document.activeElement?.closest(
             'textarea,[contenteditable="true"],input:not([type="checkbox"],[type="radio"],[type="range"],[type="button"])'
         );
         const poll = () => void monitor.poll(idle);
@@ -255,6 +287,7 @@ export function useExternalScenes(options: SceneOptions): ExternalSceneControls 
         status: id => monitor?.status(id),
         link: monitor && enabled ? (active, id) => monitor.link(active, id) : undefined,
         sync: monitor && enabled ? (id, active) => monitor.sync(id, active) : undefined,
+        keep: monitor && enabled ? (id, active) => monitor.keep(id, active) : undefined,
         unlink: id => {
             if (!enabled || !(latest.current.isProjectCurrent?.() ?? true) ||
                 !dispatcher.dispatchAction(new UnlinkSceneAction(dispatcher.getDocument(), id)).success) {

@@ -19,6 +19,7 @@ const {
     parseRecoverySnapshot, readDesktopRecovery, recoveryChoiceFromDialog, scriptedRecoveryChoice, RECOVERY_PROMPT
 } = require("../app/RecoveryRestore");
 const { gameHtml } = require("../core/export/GameExport");
+const { parseGameExportOptions } = require("../core/export/ExportPresets");
 const { projectSource, projectSourceStamps, selectedProjectScene, readProjectScene, modelSidecar } = require("./projectSources");
 const { linkedLevelPath, readLinkedLevel } = require("./linkedLevel");
 const { collectGameLevels, publishGameHtml } = require("./GameHtmlExport");
@@ -991,12 +992,17 @@ ipcMain.handle("save-file", async (event, filePath, content, sourceProjectPath) 
     return true;
 });
 
-function gameCache(options) {
-    return options?.cache === false ? undefined : new GameBuildCache(app.getPath("userData"));
-}
-
-function gameExportResult(file, cache, options) {
-    return options ? { path: file, cache: cache?.summary() ?? "Build cache disabled" } : file;
+function gameBuild(options) {
+    const parsed = options == null ? { cache: true } : parseGameExportOptions(options);
+    const cache = parsed.cache ? new GameBuildCache(app.getPath("userData")) : undefined;
+    let summary;
+    return {
+        sources: { cache, cook: parsed.cook, onCook: report => { summary = report; } },
+        // Older renderer callers expect just a filename.
+        result: file => options == null ? file : {
+            path: file, cache: cache?.summary() ?? "Build cache disabled", ...(summary && { cook: summary })
+        }
+    };
 }
 
 ipcMain.handle("export-game", async (event, folder, content, sourceProjectPath, options) => {
@@ -1004,25 +1010,24 @@ ipcMain.handle("export-game", async (event, folder, content, sourceProjectPath, 
     if (!approvedExportFolders.has(folder)) throw new Error("Choose an export folder first.");
     const destination = resolveInsideFolder(folder, "game.html");
     if (sourceProjectPath && !approvedSavePaths.has(sourceProjectPath)) throw new Error("Unapproved game project path.");
-    const cache = gameCache(options);
-    const game = await collectGameLevels(sourceProjectPath, content, cache);
+    const { sources, result } = gameBuild(options);
+    const game = await collectGameLevels(sourceProjectPath, content, sources.cache, sources.cook, sources.onCook);
     const bundle = await fs.promises.readFile(path.join(__dirname, "..", "app", "player.js"));
     const file = await publishGameHtml(destination, gameHtml(game, bundle.toString("base64")));
-    return gameExportResult(file, cache, options);
+    return result(file);
 });
 
 ipcMain.handle("export-game-3d", async (event, folder, content, sourceProjectPath, fonts, options) => {
     if (event.sender !== mainWindow?.webContents) throw new Error("Unapproved game export sender.");
     if (!approvedExportFolders.has(folder)) throw new Error("Choose an export folder first.");
     if (!sourceProjectPath || !approvedSavePaths.has(sourceProjectPath)) throw new Error("Save the project before exporting a 3D game.");
-    const cache = gameCache(options);
-    const sources = { fontPayloads: fontPayloadsFromJson(fonts), cache };
-    const serialized = await collectGamePackage(sourceProjectPath, content, sources);
+    const { sources, result } = gameBuild(options);
+    const serialized = await collectGamePackage(sourceProjectPath, content, { ...sources, fontPayloads: fontPayloadsFromJson(fonts) });
     const bundle = await fs.promises.readFile(path.join(__dirname, "..", "app", "player3d.js"));
-    const provenance = await buildGameProvenance(serialized, { appVersion: pkg.version, sourceRevision: null }, cache);
+    const provenance = await buildGameProvenance(serialized, { appVersion: pkg.version, sourceRevision: null }, sources.cache);
     const destination = resolveInsideFolder(folder, "game-3d.html");
     const file = await publishGameHtml(destination, game3DHtml(serialized, bundle, provenance));
-    return gameExportResult(file, cache, options);
+    return result(file);
 });
 
 ipcMain.on("confirm-discard", event => {

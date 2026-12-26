@@ -3,6 +3,7 @@
  * @description Undoable prefab capture, linked placement and atomic updates across ordinary scene nodes.
  */
 import { Action } from "./Action";
+import { ConflictChoices, ConflictReview, ConflictRow } from "./ConflictReview";
 import { ActionPayload, MutationResult, NodeDelta, documentDeltaKey } from "./types";
 import { applyMutationsToDocument } from "./applyMutations";
 import { ReadonlyDocument } from "../document/Document";
@@ -102,15 +103,18 @@ export class PrefabAction extends Action {
     private readonly id: string;
     private readonly ids: string[] = [];
     private createdRootId: string | null = null;
-    constructor(doc: ReadonlyDocument, private readonly command: PrefabCommand) {
+    private review?: ConflictReview;
+    constructor(doc: ReadonlyDocument, private readonly command: PrefabCommand, private readonly choices?: ConflictChoices) {
         super(doc);
         this.id = command.kind === "capture" ? generateUUID() : command.id;
     }
     getError() { return this.error; }
+    get conflicts(): readonly ConflictRow[] { return this.review?.rows ?? []; }
     getPrefabId() { return this.id; }
     getCreatedRootId() { return this.createdRootId; }
 
     private prepare(): MutationResult {
+        const review = this.review = this.choices && new ConflictReview(this.choices);
         const doc = this.document, command = this.command;
         const library: ProjectPrefab[] = JSON.parse(JSON.stringify(doc.prefabs ?? []));
         const deltas = new Map<string, NodeDelta>(), updated = new Set<string>();
@@ -121,7 +125,7 @@ export class PrefabAction extends Action {
             for (const key of plan.updatedNodeIds) updated.add(key);
         };
         const propagate = (id: string, nodes: Node[], origin?: PrefabBinding) =>
-            mergePlan(planPrefabUpdate(doc, library, id, nodes, nextId, origin));
+            mergePlan(planPrefabUpdate(doc, library, id, nodes, nextId, origin, review));
         const replace = (node: Node) => {
             if (JSON.stringify(doc.nodes.get(node.id)) === JSON.stringify(node)) return;
             deltas.set(node.id, { kind: "replaceNode", node });
@@ -164,8 +168,8 @@ export class PrefabAction extends Action {
                     const local = host.binding.nodeIds.find(pair => pair.nodeId === parent)!.templateId;
                     const branch = nestPrefab(owner, prefab, local, command.offset, nextId);
                     propagate(owner.id, branch.nodes);
-                    const placement = findPrefabInstance({ ...doc, prefabs: library }, parent!)!;
-                    this.createdRootId = placement.binding.nodeIds.find(p => p.templateId === branch.rootId)!.nodeId;
+                    const placement = findPrefabInstance({ ...doc, prefabs: library }, parent!);
+                    this.createdRootId = placement?.binding.nodeIds.find(p => p.templateId === branch.rootId)?.nodeId ?? null;
                 } else {
                     const placement = placePrefabTree(prefab, parent, command.offset, nextId);
                     const { nodes } = placement;
@@ -208,6 +212,7 @@ export class PrefabAction extends Action {
                 } else throw new Error("Unknown prefab command.");
             }
         }
+        review?.requireResolved();
         if (command.kind !== "revert" && command.kind !== "restoreHierarchy") {
             deltas.set(documentDeltaKey("prefabs"), { kind: "prefabs", prefabs: library.length ? library : undefined });
         }

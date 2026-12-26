@@ -10,7 +10,7 @@ Implemented 2026-09-12 as the bounded Q03 format/resolver slice of the
 [engine roadmap](ENGINE-ROADMAP.md). This is a new runtime package format, separate from
 the document schema (78 at introduction) and the existing offline 2D HTML package.
 The format itself does not change saved projects or existing exports. The follow-up adds a separate editor export endpoint, package writer, standalone
-player UI, embedded-payload checksum and unsigned Windows unpacked build. See
+player UI, embedded-payload checksum and unsigned Windows and Linux players. See
 [Standalone player](STANDALONE-PLAYER.md) for commands, verification and remaining release gates.
 
 ## API and ownership
@@ -44,6 +44,24 @@ the list. Each packaged level retains its [referenced assets](../src/core/export
 including hidden or spawn-only nodes, material source models, glTF sidecars and environments.
 Unused catalog records stay in the authoring project. The editor reports the skipped count
 for the entry and the command line reports it for each affected level.
+
+## Cooked resources
+
+The editor and CLI both use [export presets](PRODUCTION-WORK.md#cook-assets-and-save-export-presets)
+to prepare game assets before writing version 1 packages. The writer resolves and
+bounds the original files, then cooks eligible copies. Model and image resources
+keep their package IDs and paths. File sizes, stream digests and provenance describe
+the finished bytes. The independent package reader validates the result with the
+same [size limits](#limits) used for original assets.
+
+The preset name, cache location and build settings stay outside the manifest.
+Switching presets can change a game's content hash if the resulting bytes differ.
+Review the entry's save migrations before distributing a changed build. Reusing
+an old preset name alone cannot restore access to progress from an earlier build.
+
+The [CLI examples](STANDALONE-PLAYER.md#share-export-presets) cover both built-in
+targets and portable JSON. Native players on Windows and Linux read this same
+format in inline and streamed modes.
 
 ## Required manifest fields
 

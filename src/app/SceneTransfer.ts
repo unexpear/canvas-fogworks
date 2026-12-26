@@ -3,11 +3,13 @@
  * @description Moves one self-contained hierarchy between a project's prefab library and a normal .vde file.
  */
 import { Action } from "../core/actions/Action";
+import { ConflictChoices, ConflictReview, ConflictRow } from "../core/actions/ConflictReview";
 import { checkSpawnPlacements, snapshotPrefabNodes } from "../core/actions/PrefabAction";
 import { planPrefabUpdate } from "../core/actions/PrefabStructure";
 import { applyMutationsToDocument } from "../core/actions/applyMutations";
 import { ActionPayload, documentDeltaKey, MutationResult, NodeDelta } from "../core/actions/types";
 import { captureActorBehaviors } from "../core/document/ActorBehaviors";
+import { behaviorDataBindingsError } from "../core/document/BehaviorDataBindings";
 import { FunctionSource } from "../core/document/BehaviorFunctions";
 import { createEmptyDocument, DeepReadonly, ProjectDocument, ReadonlyDocument } from "../core/document/Document";
 import { validateDocumentIntegrity } from "../core/document/Integrity";
@@ -16,7 +18,7 @@ import { PREFAB_NAME_LIMIT, PrefabSource, ProjectPrefab } from "../core/document
 import { assertProjectSize } from "../core/document/projectSize";
 import { deserializeDocument, serializeDocument } from "../core/document/Serializer";
 import type { Asset3D } from "../core/document/Spatial3D";
-import { isTokenRef } from "../core/document/Variables";
+import { isTokenRef, THEME_MODES } from "../core/document/Variables";
 import { gameAssetOwners } from "../core/export/GameAssets3D";
 import { generateUUID } from "../core/ids/UUID";
 
@@ -153,21 +155,47 @@ function canonical(value: unknown): string {
         ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);
 }
 
-function merge<T>(label: string, existing: readonly T[] = [], incoming: readonly T[] = [], key: (item: T) => string): T[] | undefined {
+/** Show the first actual difference without sending an entire image or graph to the UI. */
+function previewPair(local: string, incoming: string) {
+    let first = 0;
+    while (first < Math.min(local.length, incoming.length) && local[first] === incoming[first]) first++;
+    const start = Math.max(0, first - 50);
+    const excerpt = (value: string) => (start ? "…" : "") + value.slice(start, start + 160) + (value.length > start + 160 ? "…" : "");
+    return { local: excerpt(local), incoming: excerpt(incoming) };
+}
+
+class IncompatibleScene extends Error {}
+
+function merge<T>(label: string, existing: readonly T[] = [], incoming: readonly T[] = [], key: (item: T) => string,
+                  review?: ConflictReview, type?: (item: T) => string): T[] | undefined {
     const records = new Map(existing.map(item => [key(item), item]));
+    let changed = false;
     for (const item of incoming) {
         const id = key(item);
-        if (!records.has(id)) records.set(id, item);
-        else if (canonical(records.get(id)) !== canonical(item)) {
-            throw new Error(`Conflicting ${label} "${id}". Rename it in the source scene or match the project definition before importing.`);
+        const old = records.get(id);
+        if (old !== undefined) {
+            const local = canonical(old), scene = canonical(item);
+            if (local === scene) continue;
+            if (!review || type && type(old) !== type(item)) {
+                throw new IncompatibleScene(`Conflicting ${label} "${id}". Rename it in the source scene or match the project definition before importing.`);
+            }
+            const choice = review.choose({
+                key: JSON.stringify(["dependency", label, id]), title: `Shared ${label} “${id}”`,
+                detail: "Keep the project definition for this scene or replace it for every user in this project, including other prefabs.",
+                ...previewPair(local, scene),
+                options: [{ value: "local", label: "Keep project definition" }, { value: "incoming", label: "Use file for all users" }]
+            });
+            if (choice === "local") continue;
         }
+        changed = true;
+        records.set(id, item);
     }
-    return records.size === existing.length ? undefined : [...records.values()];
+    return changed ? [...records.values()] : undefined;
 }
 
 /** An import recipe belongs to the host's source, including newly introduced aliases.
  * A new source brings its own recipe. Other dependency conflicts remain explicit. */
-function mergeSceneAssets(existing: Asset3D[] = [], incoming: Asset3D[] = []) {
+function mergeSceneAssets(existing: Asset3D[] = [], incoming: Asset3D[] = [], review?: ConflictReview) {
     const key = (asset: Asset3D) => `${asset.kind}/${asset.source}`;
     const sources = new Map(existing.map(asset => [key(asset), asset]));
     const assets = incoming.map(asset => {
@@ -178,7 +206,58 @@ function mergeSceneAssets(existing: Asset3D[] = [], incoming: Asset3D[] = []) {
         else delete result.importSettings;
         return result;
     });
-    return merge("3D asset", existing, assets, asset => asset.id);
+    return merge("3D asset", existing, assets, asset => asset.id, review, asset => asset.kind);
+}
+
+function bindingProblems(doc: ProjectDocument) {
+    const problems = new Map<string, string>();
+    for (const prefab of doc.prefabs ?? []) for (const node of prefab.nodes) {
+        const error = behaviorDataBindingsError(node.entity?.behavior, doc.gameplayVariables, [], doc.behaviorFunctions);
+        if (error) problems.set(JSON.stringify([prefab.id, node.id]), `Incompatible gameplay bindings in “${prefab.name}”. ${error}`);
+    }
+    return problems;
+}
+
+/** Loading tolerates dangling template data. A merge may not break a previously usable template. */
+function validateSharedChoices(before: ReadonlyDocument, after: ProjectDocument, scene: ProjectDocument, prior: Map<string, string>) {
+    const models = new Set(after.assets3d?.filter(a => a.kind === "mesh").map(a => a.source));
+    const original = new Set(before.assets3d?.filter(a => a.kind === "mesh").map(a => a.source));
+    const materials = new Set(scene.assets3d?.filter(a => a.kind === "material").map(a => a.id));
+    for (const asset of after.assets3d ?? []) {
+        if (asset.kind !== "material") continue;
+        const model = asset.source.replace(/#material-\d+$/, "");
+        if (!models.has(model) && (original.has(model) || materials.has(asset.id))) {
+            throw new Error(`Material “${asset.id}” needs its source model “${model}”. Pick compatible asset definitions.`);
+        }
+    }
+    for (const [key, problem] of bindingProblems(after)) if (!prior.has(key)) throw new Error(problem);
+    // Mixing two valid token tables can introduce an alias cycle. Only follow
+    // chains reachable from this scene, once per key and theme.
+    for (const theme of THEME_MODES) {
+        const resolved = new Set<string>();
+        for (const id of Object.keys(scene.variables)) {
+            const chain = new Set<string>();
+            let key = id;
+            while (!resolved.has(key)) {
+                if (chain.has(key) || !Object.prototype.hasOwnProperty.call(after.variables, key)) {
+                    throw new Error(`Design token “${id}” has a missing or cyclic alias in the ${theme} theme. Pick compatible token definitions.`);
+                }
+                chain.add(key);
+                const entry = after.variables[key], value = entry.modes?.[theme] ?? entry.value;
+                if (!isTokenRef(value)) break;
+                key = value.slice(1);
+            }
+            for (const visited of chain) resolved.add(visited);
+        }
+    }
+}
+
+/** Pending choices belong to one reviewed revision, never to a future read of the same path. */
+export class SceneConflict extends Error {
+    constructor(message: string, readonly rows: readonly ConflictRow[],
+                readonly resolve: (choices: ConflictChoices) => Promise<string>) {
+        super(message);
+    }
 }
 
 function uniqueName(doc: ReadonlyDocument, name: string): string {
@@ -231,10 +310,11 @@ export class ImportSceneAction extends Action {
     private readonly scene: ProjectDocument;
     private readonly ids: string[] = [];
     private prepared?: MutationResult;
+    private review?: ConflictReview;
     private structure = "";
     error?: string;
 
-    constructor(doc: ReadonlyDocument, content: string, link?: SceneLink) {
+    constructor(doc: ReadonlyDocument, content: string, link?: SceneLink, private readonly choices?: ConflictChoices) {
         super(doc);
         this.prefabId = link?.replace?.prefabId ?? generateUUID();
         if (link) this.link = { source: { ...link.source }, ...(link.replace && {
@@ -254,8 +334,10 @@ export class ImportSceneAction extends Action {
 
     get hasRelativeAssets(): boolean { return !!this.scene.assets3d?.length; }
     get structureSummary(): string { return this.structure; }
+    get conflicts(): readonly ConflictRow[] { return this.review?.rows ?? []; }
 
     private plan(): MutationResult {
+        const review = this.review = this.choices && new ConflictReview(this.choices);
         const host = deserializeDocument(serializeDocument(this.document));
         const scene = this.scene;
         const library = host.prefabs ?? [];
@@ -274,13 +356,16 @@ export class ImportSceneAction extends Action {
         const deltas = new Map<string, NodeDelta>();
         const set = (delta: NodeDelta) => deltas.set(documentDeltaKey(delta.kind), delta);
         const byId = (item: { id: string }) => item.id;
-        const assets3d = mergeSceneAssets(host.assets3d, scene.assets3d);
-        const tilesets = merge("tileset", host.tilesets, scene.tilesets, byId);
-        const behaviorAssets = merge("behavior asset", host.behaviorAssets, scene.behaviorAssets, byId);
-        const behaviorFunctions = merge("behavior function", host.behaviorFunctions, scene.behaviorFunctions, byId);
-        const gameplayVariables = merge("gameplay variable", host.gameplayVariables, scene.gameplayVariables, v => `${v.scope}/${v.id}`);
-        const clips = merge("animation clip", host.clips, scene.clips, clip => clip.name);
-        const tokens = merge("design token", Object.entries(host.variables), Object.entries(scene.variables), pair => pair[0]);
+        const assets3d = mergeSceneAssets(host.assets3d, scene.assets3d, review);
+        const tilesets = merge("tileset", host.tilesets, scene.tilesets, byId, review);
+        const behaviorAssets = merge("behavior asset", host.behaviorAssets, scene.behaviorAssets, byId, review);
+        const behaviorFunctions = merge("behavior function", host.behaviorFunctions, scene.behaviorFunctions, byId, review);
+        const gameplayVariables = merge("gameplay variable", host.gameplayVariables, scene.gameplayVariables,
+            v => `${v.scope}/${v.id}`, review, variable => variable.type);
+        const clips = merge("animation clip", host.clips, scene.clips, clip => clip.name, review);
+        const tokens = merge("design token", Object.entries(host.variables), Object.entries(scene.variables),
+            pair => pair[0], review, pair => pair[1].type);
+        const priorProblems = review?.rows.length ? bindingProblems(host) : undefined;
         if (assets3d) set({ kind: "assets3d", assets3d });
         if (tilesets) set({ kind: "tilesets", tilesets });
         if (behaviorAssets) set({ kind: "behaviorAssets", behaviorAssets });
@@ -291,7 +376,7 @@ export class ImportSceneAction extends Action {
         if (scene.timeline) {
             if (!host.timeline) set({ kind: "timeline", timeline: scene.timeline });
             else if (scene.timeline.fps !== host.timeline.fps || scene.timeline.frames > host.timeline.frames) {
-                throw new Error("The project timeline must match the scene FPS and cover its frame range.");
+                throw new IncompatibleScene("The project timeline must match the scene FPS and cover its frame range.");
             }
         }
         const updatedNodeIds = new Set<string>();
@@ -299,7 +384,7 @@ export class ImportSceneAction extends Action {
         if (previous && target && source) {
             let index = 0;
             const nextId = () => this.ids[index++] ??= generateUUID();
-            const update = planPrefabUpdate(this.document, library, target.id, nodes, nextId);
+            const update = planPrefabUpdate(this.document, library, target.id, nodes, nextId, undefined, review);
             for (const [id, delta] of update.deltas) deltas.set(id, delta);
             for (const id of update.updatedNodeIds) updatedNodeIds.add(id);
             library.find(item => item.id === target.id)!.source = { ...source };
@@ -309,9 +394,11 @@ export class ImportSceneAction extends Action {
                 nodes, instances: [], ...(source && { source: { ...source } })
             });
         }
+        review?.requireResolved();
         set({ kind: "prefabs", prefabs: library });
         applyMutationsToDocument(host, deltas);
         validateDocumentIntegrity(host);
+        if (priorProblems) validateSharedChoices(this.document, host, scene, priorProblems);
         if (previous) checkSpawnPlacements(this.document, host);
         assertProjectSize(serializeDocument(host));
         return { success: true, propertyDeltas: deltas, updatedNodeIds };
@@ -324,6 +411,7 @@ export class ImportSceneAction extends Action {
             this.prepared = this.plan();
             return true;
         } catch (error) {
+            if (error instanceof IncompatibleScene) this.review = undefined;
             this.error = error instanceof Error ? error.message : "Could not import scene.";
             return false;
         }

@@ -3,7 +3,9 @@
  * @description Renderer-side type contract for the narrow contextBridge API exposed by preload.
  */
 
-export type GameExportResult = string | { path: string; cache: string };
+import type { GameExportOptions } from "../core/export/ExportPresets";
+
+export type GameExportResult = string | { path: string; cache: string; cook?: string };
 
 export interface ElectronAPI {
     onMenuCommand: (cb: (command: string) => void) => () => void;
@@ -14,8 +16,8 @@ export interface ElectronAPI {
     confirmDiscard: () => boolean;
     readRecovery: () => Promise<import("./RecoveryRestore").DesktopRecoveryRead>;
     writeRecovery: (snapshot: import("./ProjectSession").RecoverySnapshot | null) => Promise<void>;
-    exportGame: (folder: string, content: string, sourceProjectPath: string | null, options?: { cache: boolean }) => Promise<GameExportResult>;
-    exportGame3D: (folder: string, content: string, sourceProjectPath: string | null, fonts?: { data: string }[], options?: { cache: boolean }) => Promise<GameExportResult>;
+    exportGame: (folder: string, content: string, sourceProjectPath: string | null, options?: GameExportOptions) => Promise<GameExportResult>;
+    exportGame3D: (folder: string, content: string, sourceProjectPath: string | null, fonts?: { data: string }[], options?: GameExportOptions) => Promise<GameExportResult>;
     readLevelFile: (currentFilePath: string, target: string) => Promise<{ filePath: string; content: string }>;
     /** Project-relative desktop links. Only the current approved project's folder is readable. */
     pickProjectScene: (project: string) => Promise<string | null>;

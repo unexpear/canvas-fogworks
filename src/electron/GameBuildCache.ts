@@ -17,7 +17,7 @@ const MAX_ENTRIES = 512;
 const CACHE_NAME = /^[0-9a-f]{64}\.cf-cache$/;
 const TEMP_NAME = /^\.cf-build-[a-f0-9-]{36}\.tmp$/;
 const CLAIM_NAME = /^\.cf-evict-[0-9a-f]{64}\.cf-cache$/;
-export type BuildProduct = "level2d" | "level3d" | "model" | "provenance";
+export type BuildProduct = "level2d" | "level3d" | "model" | "provenance" | "cooked";
 
 function defaultBase(): string {
     const configured = process.platform === "win32" ? process.env.LOCALAPPDATA : process.env.XDG_CACHE_HOME;

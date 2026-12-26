@@ -19,11 +19,22 @@ export function actorHierarchyIds(doc:Pick<ReadonlyDocument,"nodes">,rootId:stri
     }
     return result;
 }
+type ReferenceLookup = Pick<ReadonlyMap<string, string>, "get">;
+
+/** Use exactly the same references as copy/paste and prefab placement, excluding hierarchy edges. */
+export function actorReferences(node: DeepReadonly<Node>): Set<string> {
+    const targets = new Set<string>();
+    remapActorNode({ ...node, children: [] }, {
+        get(id) { if (id !== node.id) targets.add(id); return undefined; }
+    }, null);
+    return targets;
+}
+
 /** Only spawn names a node. Counter keys, function IDs and level paths are different namespaces. */
-export function remapActorAction<T extends GameplayAction>(action:T,ids:ReadonlyMap<string,string>):T{
+export function remapActorAction<T extends GameplayAction>(action:T,ids:ReferenceLookup):T{
     return action.kind==="spawn"?{...action,templateId:ids.get(action.templateId)??action.templateId}:action;
 }
-function remapPath(path:string,ids:ReadonlyMap<string,string>):string{
+function remapPath(path:string,ids:ReferenceLookup):string{
     return path.split("::").map(id=>ids.get(id)??id).join("::");
 }
 /** Pure copy; placement/transform conversion belongs to the placement Action, not this helper. */
@@ -42,7 +53,7 @@ export function copyActorHierarchy(doc:Pick<ReadonlyDocument,"nodes">,rootId:str
 }
 
 /** Translate one authored node between a template and an instance, including node-valued references. */
-export function remapActorNode(node:DeepReadonly<Node>,ids:ReadonlyMap<string,string>,parent:string|null):Node{
+export function remapActorNode(node:DeepReadonly<Node>,ids:ReferenceLookup,parent:string|null):Node{
     const reference=(id:string)=>ids.get(id)??id;
     // Authored Node data is JSON-shaped. Copy all nested state/animation/raster/material data,
     // not only geometry/style, so no later instance edit can mutate its source template.

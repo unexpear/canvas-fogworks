@@ -14,6 +14,8 @@ import { SvgNodeSpec } from "../core/import/SvgNodes";
 import { Palette } from "../core/paint/Palette";
 import { ElectronAPI } from "./ElectronAPI";
 import { FoldersDrawer, SEQUENCE_IMPORT_MAX } from "./FoldersDrawer";
+import { PRESET_STORAGE } from "./ExportPresetPanel";
+import { BUILTIN_PRESETS } from "../core/export/ExportPresets";
 
 jest.mock("../renderer/ImageCache", () => ({
     naturalSize: (href: string) => href === "sheet:hero" ? { width: 64, height: 32 } : null,
@@ -113,6 +115,7 @@ describe("SHELL-001 extracted folders drawer", () => {
         await act(async () => root.unmount());
         host.remove();
         delete window.electronAPI;
+        localStorage.removeItem(PRESET_STORAGE);
     });
 
     it("says when the desktop bridge is absent and otherwise switches workflow tabs", async () => {
@@ -171,6 +174,84 @@ describe("SHELL-001 extracted folders drawer", () => {
         await click(host.querySelector<HTMLButtonElement>("[data-export-game-3d]")!);
         expect(exportGame3D.mock.calls[0][4]).toEqual({ cache: false });
         expect(host.querySelector('[role="status"]')?.textContent).toContain("Build cache disabled");
+    });
+
+    function control<T extends HTMLElement>(label: string) {
+        return host.querySelector<T>('[aria-label="' + label + '"]')!;
+    }
+    async function choose(label: string, value: string) {
+        await act(async () => {
+            const select = control<HTMLSelectElement>(label);
+            select.value = value;
+            select.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+    }
+
+    it("saves, reloads and renames a custom preset and applies only editor options to both game exports", async () => {
+        const result = { path: "out/game.html", cache: "Cache status", cook: "Linux cook · 1 changed" };
+        const api = { pickFolder: jest.fn().mockResolvedValue("out"), exportGame: jest.fn().mockResolvedValue(result),
+            exportGame3D: jest.fn().mockResolvedValue(result) };
+        await render({}, api);
+        await click(buttonNamed(host, "Export"));
+        await choose("Game export preset", "linux");
+        await click(host.querySelector("[data-export-preset-settings] summary")!);
+        await choose("3D texture limit", "512");
+        await click(control("Stream 3D assets in CLI"));
+        await act(async () => setValue(control("Preset name"), "Compact"));
+        await click(buttonNamed(host, "Save as new"));
+        expect(control<HTMLSelectElement>("Game export preset").value).toBe("user:Compact");
+        await act(async () => setValue(control("Preset name"), "Web"));
+        await click(buttonNamed(host, "Save changes"));
+        expect(host.querySelector('[role="alert"]')?.textContent).toContain("different preset name");
+        await act(async () => setValue(control("Preset name"), "Portable"));
+        await click(buttonNamed(host, "Save changes"));
+        await act(async () => root.render(null));
+        await render({}, api);
+        await click(buttonNamed(host, "Export"));
+        expect(control<HTMLSelectElement>("Game export preset").value).toBe("user:Portable");
+        expect(control<HTMLInputElement>("Stream 3D assets in CLI").checked).toBe(true);
+        await click(host.querySelector<HTMLButtonElement>("[data-export-game]")!);
+        await click(host.querySelector<HTMLButtonElement>("[data-export-game-3d]")!);
+        const options = { cache: true, cook: { target: "linux", maxTextureSize: 512, optimize: true } };
+        expect(api.exportGame.mock.calls[0][3]).toEqual(options);
+        expect(api.exportGame3D.mock.calls[0][4]).toEqual(options);
+        expect(host.querySelector('[role="status"]')?.textContent).toContain(result.cook);
+        await choose("Cooking target", "windows");
+        expect(control<HTMLSelectElement>("3D texture limit").value).toBe("4096");
+        await click(buttonNamed(host, "Reset"));
+        expect(control<HTMLSelectElement>("3D texture limit").value).toBe("512");
+        await click(buttonNamed(host, "Save as new"));
+        expect(control<HTMLSelectElement>("Game export preset").value).toBe("user:Portable (2)");
+        await click(buttonNamed(host, "Remove preset…"));
+        await click(buttonNamed(host, "Remove preset"));
+        expect(control<HTMLSelectElement>("Game export preset").value).toBe("source");
+        expect(JSON.parse(localStorage.getItem(PRESET_STORAGE)!).custom).toHaveLength(1);
+    });
+
+    it("imports presets as copies, refuses unsafe JSON and recovers from damaged settings", async () => {
+        localStorage.setItem(PRESET_STORAGE, "[");
+        await render();
+        await click(buttonNamed(host, "Export"));
+        expect(host.querySelector('[role="alert"]')?.textContent).toContain("Could not load local presets");
+        const decoder = globalThis.TextDecoder;
+        globalThis.TextDecoder = require("node:util").TextDecoder;
+        const read = async (value: object) => {
+            const input = control<HTMLInputElement>("Import export preset");
+            const bytes = Buffer.from(JSON.stringify(value));
+            Object.defineProperty(input, "files", { configurable: true,
+                value: [{ size: bytes.length, arrayBuffer: async () => bytes }] });
+            await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
+        };
+        try {
+            await read(BUILTIN_PRESETS.web);
+            expect(control<HTMLSelectElement>("Game export preset").value).toBe("user:Web (2)");
+            const saved = localStorage.getItem(PRESET_STORAGE);
+            await read({ ...BUILTIN_PRESETS.linux, cacheDirectory: "../path" });
+            expect(host.querySelector('[role="alert"]')?.textContent).toContain("Unknown field");
+            expect(localStorage.getItem(PRESET_STORAGE)).toBe(saved);
+            await read({ ...BUILTIN_PRESETS.linux, name: "x".repeat(8193) });
+            expect(host.querySelector('[role="alert"]')?.textContent).toContain("8 KiB");
+        } finally { globalThis.TextDecoder = decoder; }
     });
 
     it("slices a decoded sheet, refuses a grid that does not divide, and applies an atlas region", async () => {

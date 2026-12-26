@@ -9,6 +9,9 @@ import * as path from "path";
 import { createHash } from "crypto";
 import { CURRENT_VERSION } from "../core/document/Document";
 import { GameBuildCache } from "./GameBuildCache";
+import { GameAssetCook } from "./GameAssetCook";
+import { linearTextureIds } from "./CookModel";
+import type { CookOptions } from "../core/export/ExportPresets";
 import { importSettingsKey } from "../core/document/Spatial3D";
 import { deserializeDocument } from "../core/document/Serializer";
 import { parseGlb } from "../core/import/Gltf";
@@ -18,6 +21,7 @@ import type { GamePackageManifest, PackageFile, PackageFileKind, PackageFont, Pa
 import { fontStackFamilies, isGenericFontFamily, normalizeFontFamily } from "../runtime/PackageProfile";
 import type { PackageDiagnostic } from "../runtime/PackageProfile";
 const { resolveConfined } = require("./confine");
+const { modelSidecar } = require("./projectSources");
 const { validateSaveMigrationTable } = require("../runtime/saveMigrationTable") as {
     validateSaveMigrationTable: (migrations: unknown, toGameId?: string) => { fromGameId: string; versions: number[] }[];
 };
@@ -31,6 +35,8 @@ export { GameBuildCache };
 
 export interface GamePackageSources {
     cache?: GameBuildCache;
+    cook?: CookOptions;
+    onCook?: (summary: string) => void;
     fontsDirectory?: string;
     fontPayloads?: Uint8Array[];
     onUnusedAssets?: (level: string, ids: string[]) => void;
@@ -110,15 +116,16 @@ function analyzeLevel(content: string) {
 function modelDependencies(data: string, kind: "glb" | "gltf") {
     const bytes = Buffer.from(data, "base64");
     const json = kind === "glb" ? parseGlb(bytes).json : JSON.parse(decode(bytes));
-    const result: { uri: string; kind: "buffer" | "image" }[] = [];
+    const result: { uri: string; kind: "buffer" | "image"; linear?: boolean }[] = [];
+    const linear = linearTextureIds(json);
     for (const [field, sidecarKind] of [["buffers", "buffer"], ["images", "image"]] as const) {
         const entries = json[field] ?? [];
         if (!Array.isArray(entries) || entries.length > LIMIT.files) throw new Error("Invalid model dependency table.");
-        for (const item of entries) {
+        for (const [i, item] of entries.entries()) {
             const uri = item?.uri;
             if (uri === undefined) continue;
             if (typeof uri !== "string") throw new Error("Invalid model URI.");
-            if (!uri.startsWith("data:")) result.push({ uri, kind: sidecarKind });
+            if (!uri.startsWith("data:")) result.push({ uri, kind: sidecarKind, ...(sidecarKind === "image" && linear.has(i) && { linear: true }) });
         }
     }
     return result;
@@ -133,6 +140,7 @@ export async function collectGamePackage(project: string, liveContent: string, s
     const neededFonts = new Map<string, { name: string; subject: string }>();
     let assetBytes = 0, textBytes = 0, resources = 0, imageBytes = 0;
     const cache = sources.cache;
+    const cooker = sources.cook === undefined ? undefined : new GameAssetCook(sources.cook, cache);
 
     async function visit(file: string, content?: string): Promise<string> {
         const seen = seenLevels.get(file); if (seen) return seen;
@@ -183,19 +191,18 @@ export async function collectGamePackage(project: string, liveContent: string, s
             }
         }
         for (const [key, face] of plan.fonts) if (!neededFonts.has(key)) neededFonts.set(key, face);
+        if (cooker) await cooker.artwork(raw.document);
         content = JSON.stringify(raw); textBytes += Buffer.byteLength(content);
         if (Buffer.byteLength(content) > LIMIT.levelBytes || textBytes > LIMIT.jsonBytes) throw new Error("Package exceeds its text limit.");
         const level: PackageLevel = { id, content, links: [], resources: [] }; manifest.levels.push(level);
         const aliases = new Map<string, PackageFile>();
-        async function resource(relative: string, kind: PackageFileKind, owner: string): Promise<PackageFile> {
-            const key = packageLocalPath(relative);
-            const real = resolveConfined(root, root, relative, `a resource for node "${owner}"`);
+        async function resource(key: string, real: string, kind: PackageFileKind, owner: string): Promise<PackageFile> {
             let payload = seenFiles.get(real);
             if (payload && payload.kind !== kind) throw new Error("A package file has conflicting resource kinds.");
             if (!payload) {
                 if (seenFiles.size >= LIMIT.files) throw new Error("Too many package files.");
                 const bytes = await readBounded(real, Math.min(LIMIT.fileBytes, LIMIT.assetBytes - assetBytes)).catch(error => {
-                    throw new Error(`Node "${owner}" requires "${relative}". ${error.message}`);
+                    throw new Error(`Node "${owner}" requires "${key}". ${error.message}`);
                 });
                 assetBytes += bytes.length;
                 payload = { id: `file${seenFiles.size}`, kind, bytes: bytes.length, data: bytes.toString("base64") };
@@ -213,19 +220,24 @@ export async function collectGamePackage(project: string, liveContent: string, s
         for (const asset of assets) {
             const owner = owners.get(asset.id)!;
             const source = asset.kind === "material" ? asset.source.replace(/#material-\d+$/, "") : asset.source;
-            packageLocalPath(source);
+            const key = packageLocalPath(source);
             const kind = asset.kind === "texture" && /\.hdr$/i.test(source) ? "hdr"
                 : /\.gltf$/i.test(source) ? "gltf" : /\.glb$/i.test(source) ? "glb" : null;
             if (!kind) throw new Error("Unsupported package asset source.");
-            const payload = await resource(source, kind, owner);
-            if (kind === "hdr" || models.has(packageLocalPath(source))) continue;
-            models.add(packageLocalPath(source));
+            const real = resolveConfined(root, root, source, `a resource for node "${owner}"`);
+            const payload = await resource(key, real, kind, owner);
+            if (kind === "hdr" || models.has(key)) continue;
+            models.add(key);
             const dependencies = cache ? await cache.reuse("model", payload.data,
                 JSON.stringify([kind, settings.get(source)]), () => modelDependencies(payload.data, kind))
                 : modelDependencies(payload.data, kind);
-            for (const { uri, kind: sidecarKind } of dependencies) {
-                packageLocalPath(uri, source.split("/").slice(0, -1), true);
-                await resource(path.posix.join(path.posix.dirname(source), decodeURIComponent(uri)), sidecarKind, owner);
+            for (const { uri, kind: sidecarKind, linear } of dependencies) {
+                // Keep the virtual path stable for the player, but match the editor's
+                // lookup beside the actual model when an alias crosses a junction.
+                const virtual = packageLocalPath(uri, source.split("/").slice(0, -1), true);
+                const file = await resource(virtual, modelSidecar(root, real, uri), sidecarKind, owner);
+                if (sidecarKind === "buffer") cooker?.linkBuffer(payload, file);
+                else if (linear) cooker?.linkLinearTexture(file);
             }
         }
         const links = new Map<string, string>();
@@ -241,6 +253,7 @@ export async function collectGamePackage(project: string, liveContent: string, s
         return id;
     }
     await visit(entryPath, liveContent);
+    if (cooker) await cooker.resources(seenFiles.values());
     if (neededFonts.size) {
         const supplied = [...(sources.fontPayloads ?? [])];
         if (sources.fontsDirectory) supplied.push(...await readFontDirectory(sources.fontsDirectory));
@@ -273,6 +286,7 @@ export async function collectGamePackage(project: string, liveContent: string, s
     }
     const serialized = JSON.stringify(manifest);
     createPackageReader(serialized); // No output is published until the independent player accepts it.
+    if (cooker) sources.onCook?.(cooker.summary());
     return serialized;
 }
 

@@ -13,6 +13,11 @@ single-root `.vde` files. Unity binary prefab import remains outside this workfl
 For playable tilemaps, the exported 2D HTML includes [keyboard, gamepad and touch controls](GAMEPLAY-FOUNDATIONS.md#named-input-actions).
 These are player preferences. Exporting a map as TMX leaves them out.
 
+Game export can recompress supported PNGs losslessly through
+[export presets](PRODUCTION-WORK.md#cook-assets-and-save-export-presets).
+The 3D texture cap leaves sprite sheet and tile dimensions intact. Editing and
+Tiled interchange continue to use the original images.
+
 The [game build cache](STANDALONE-PLAYER.md#game-build-cache) can reuse transition
 analysis on desktop HTML export. Pixel and tile interchange still runs independently.
 Model and HDR import settings apply only to the 3D pipeline.

@@ -41,6 +41,14 @@ occurrence, allocates IDs for new branches and checks removed IDs for references
 overrides. Moves retain local transforms. The transaction records sibling order even
 when a node changes position within one parent. A conflict leaves history unchanged.
 
+Editor calls pass an empty decision map to begin a `ConflictReview` in
+`PrefabAction` or `ImportSceneAction`. The planner can preview downstream changes
+without mutating live nodes. It rejects a missing or unsupported decision before
+commit. Field keys distinguish the containing definition, occurrence, node and path.
+Accepting a parent edit can require a second review of newly affected placements.
+The scene monitor rechecks the source digest and history checkpoint before applying
+a reviewed revision. A completed merge creates a single history entry.
+
 A plain asset reload only refreshes decoded cache entries. Applying import settings
 validates the replacement first and changes all aliases in one undoable edit.
 

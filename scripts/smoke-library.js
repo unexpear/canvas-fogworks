@@ -14,7 +14,7 @@ app.setPath("userData", path.join(temp, "profile"));
 app.on("quit", () => {
     try { fs.rmSync(temp, { recursive: true, force: true }); } catch { /* Chromium can retain a profile lock. */ }
 });
-const timeout = setTimeout(() => { console.error("Project library smoke timed out"); app.exit(1); }, 40000);
+const timeout = setTimeout(() => { console.error("Project library smoke timed out"); app.exit(1); }, 60000);
 
 function editorBundle() {
     return buildSync({ stdin: { resolveDir: path.resolve(__dirname, ".."), loader: "tsx", contents: `
@@ -38,6 +38,11 @@ function editorBundle() {
         window.sourceVersion = 1;
         window.modelReady = false;
         window.electronAPI = {
+            async pickFolder() { return "output"; },
+            async exportGame3D(folder, doc, file, fonts, options) {
+                window.exportOptions = options;
+                return { path: "output/game.html", cache: "Build cache", cook: "Linux cook" };
+            },
             async projectSourceStamps(_, files) {
                 return files.map(file => file.endsWith(".vde") ? String(window.sourceVersion) :
                     window.modelReady ? "present" : "unavailable");
@@ -140,6 +145,23 @@ async function exercise(page) {
     const resynced = await save();
     assert.equal(resynced.nodes[panelId].style.opacity, 0.2);
     assert.equal(resynced.nodes[panelId].children.length, 1);
+    await select(panelId);
+    await click("Edit in scene");
+    await act('enter(field("Node opacity"), "0.75")');
+    await library();
+    await act("window.sourceVersion = 3");
+    await click("Review conflicts");
+    await wait('field("Decision 1")');
+    assert.equal((await save()).nodes[panelId].style.opacity, 0.75);
+    assert.ok(await run('button("Apply and sync").disabled'));
+    await act('enter(field("Decision 1"), "incoming")');
+    await click("Apply and sync");
+    await wait('!field("Decision 1")');
+    assert.equal((await save()).nodes[panelId].style.opacity, 0.3);
+    await act('menu("edit.undo")');
+    assert.equal((await save()).nodes[panelId].style.opacity, 0.75);
+    await act('menu("edit.redo")');
+    assert.equal((await save()).nodes[panelId].style.opacity, 0.3);
     await click("Unlink");
     await click("Remove");
     await click("Remove prefab");
@@ -179,6 +201,27 @@ async function exercise(page) {
     const last = await save();
     assert.equal(last.prefabs[0].instances.length, 2);
     assert.equal(last.nodes[id].style.opacity, 0.35);
+    await select(id);
+    await click("Edit in scene");
+    await act('enter(field("Node opacity"), "0.7")');
+    await library();
+    await select("lever");
+    await click("Edit in scene");
+    await act('enter(field("Node opacity"), "0.5")');
+    await library();
+    await click("Apply to all");
+    await wait('field("Decision 1")');
+    await click("Cancel review");
+    assert.equal((await save()).prefabs[0].nodes[0].style.opacity, 0.35);
+    await click("Apply to all");
+    await act('enter(field("Decision 1"), "local")');
+    if (process.env.FOGWORKS_SMOKE_ARTIFACTS) {
+        fs.writeFileSync(path.join(process.env.FOGWORKS_SMOKE_ARTIFACTS, "conflict.png"), (await page.capturePage()).toPNG());
+    }
+    await click("Apply decisions");
+    const resolved = await save();
+    assert.equal(resolved.nodes[id].style.opacity, 0.7);
+    assert.equal(resolved.prefabs[0].nodes[0].style.opacity, 0.5);
     await select("camera");
     await act('enter(field("Prefab name"), "Hinge")');
     await click("Create prefab");
@@ -215,6 +258,28 @@ async function exercise(page) {
     assert.equal(prepared.nodes[template.rootId].children.length, 1);
     await act("openProject(window.saved)");
     await wait("!document.querySelector('dialog')");
+    await act('menu("file.export")');
+    const showExport = async () => {
+        if (!await run('!!field("Game export preset")')) {
+            await act('[...document.querySelectorAll("button")].find(b => b.textContent === "Export").click()');
+        }
+        await wait('field("Game export preset")');
+    };
+    await showExport();
+    await act('enter(field("Game export preset"), "linux")');
+    await act('document.querySelector("[data-export-preset-settings] summary").click()');
+    await act('enter(field("3D texture limit"), "512")');
+    await act('enter(field("Preset name"), "Handheld")');
+    await act('[...document.querySelectorAll("button")].find(b => b.textContent === "Save as new").click()');
+    await wait('field("Game export preset").value === "user:Handheld"');
+    await act('menu("dev.folders")');
+    await act('menu("file.export")');
+    await showExport();
+    assert.equal(await run('field("Game export preset").value'), "user:Handheld");
+    await act('document.querySelector("[data-export-game-3d]").click()');
+    await wait("window.exportOptions");
+    assert.deepEqual(await run("window.exportOptions"), { cache: true, cook: { target: "linux", maxTextureSize: 512, optimize: true } });
+    await act('menu("dev.folders")');
     await act('field("Open Logic editor").click()');
     await wait(`document.querySelector('[data-logic-item="action-spawn"]')`);
     await act(`document.querySelector('[data-logic-item="action-spawn"]').click()`);
@@ -228,7 +293,7 @@ app.whenReady().then(async () => {
     const win = new BrowserWindow({ width: 1280, height: 800, useContentSize: true, show: false, enableLargerThanScreen: true,
         webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, offscreen: true, backgroundThrottling: false } });
     try { await exercise(win.webContents); } finally { win.destroy(); }
-    console.log("Project library smoke passed. Tested failed asset search and automatic reimport, import settings, structural scene sync and undo, prefab placement, inspector edits, propagation, save, reopen, property revert, detach, undo, branch addition, reorder, removal and selection of a saved spawn template in Logic.");
+    console.log("Project library smoke passed. Tested import settings, automatic reimport, linked scene and prefab conflicts, cancel, undo, redo, overrides, branch edits, save, reopen, export preset persistence and spawn templates in Logic.");
     clearTimeout(timeout);
     app.exit(0);
 }).catch(error => { clearTimeout(timeout); console.error(error); app.exit(1); });

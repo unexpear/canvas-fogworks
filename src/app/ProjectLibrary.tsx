@@ -4,6 +4,8 @@
  */
 import React, { useEffect, useRef, useState } from "react";
 import { PrefabAction, PrefabCommand } from "../core/actions/PrefabAction";
+import type { ConflictChoices, ConflictRow } from "../core/actions/ConflictReview";
+import { ConflictPanel } from "./ConflictPanel";
 import { findPrefabInstance, prefabInstancePath, prefabOverrides, PrefabOverride } from "../core/document/PrefabInstances";
 import { PREFAB_NAME_LIMIT } from "../core/document/Prefabs";
 import { ProjectAssets, ProjectAssetsProps } from "./ProjectAssets";
@@ -72,6 +74,8 @@ function Scenes({ dispatcher, selectedId, externalScenes, isProjectCurrent, onSe
     const matches = prefabs.filter(p => p.name.toLowerCase().includes(query.trim().toLowerCase()));
     const prefab = matches.find(p => p.id === chosen) ?? matches[0];
     const revision = dispatcher.getHistoryCheckpoint();
+    const [review, setReview] = useState<{ revision: string; command: PrefabCommand; success: string;
+        rows: readonly ConflictRow[]; choices: ConflictChoices; pass: number }>();
     useEffect(() => { setRename(null); setRemoving(false); setOffset(null); }, [prefab?.id, revision]);
     const root = prefab?.nodes.find(n => n.id === prefab.rootId);
     const spatial = !!root?.spatial3d;
@@ -110,16 +114,34 @@ function Scenes({ dispatcher, selectedId, externalScenes, isProjectCurrent, onSe
         setName("");
         onSelect(id);
     };
-    const run = (command: PrefabCommand, success: string) => {
-        const action = new PrefabAction(dispatcher.getDocument(), command);
-        if (!dispatcher.dispatchAction(action).success) return message(action.getError() ?? "Prefab edit failed.", true);
+    const run = (command: PrefabCommand, success: string, choices: ConflictChoices = {}) => {
+        if (!isProjectCurrent() || review && dispatcher.getHistoryCheckpoint() !== review.revision) {
+            setReview(undefined);
+            return message("The project changed. Review the prefab again.", true);
+        }
+        const action = new PrefabAction(dispatcher.getDocument(), command, choices);
+        if (!dispatcher.dispatchAction(action).success) {
+            if (action.conflicts.length) {
+                setReview({ revision, command, success, rows: action.conflicts, choices, pass: (review?.pass ?? 0) + 1 });
+                const unresolved = action.conflicts.some(row => !row.options.some(o => o.value === choices[row.key]));
+                return message(unresolved ? "" : action.getError() ?? "Check your decisions.", true);
+            }
+            return message(action.getError() ?? "Prefab edit failed.", true);
+        }
+        setReview(undefined);
         if (command.kind === "capture") { search(""); setName(""); }
         if (command.kind === "rename") search("");
         focusPrefab(action.getPrefabId());
         if (action.getCreatedRootId()) select(action.getCreatedRootId()!);
-        message(success);
+        message(review ? "Prefab conflicts resolved. Undo restores the previous version." : success);
         onChanged();
     };
+    if (review) return <>
+        {notice.text && <p role="alert" style={{ color: "#ffb19e" }}>{notice.text}</p>}
+        <ConflictPanel key={review.pass} title="Prefab conflicts" rows={review.rows} initialChoices={review.choices}
+            onCancel={() => { setReview(undefined); message(""); }}
+            onApply={choices => run(review.command, review.success, choices)} />
+    </>;
     let changes: PrefabOverride[] = [], conflict = "";
     if (link) {
         try { changes = prefabOverrides(doc, link.prefab, link.binding); }

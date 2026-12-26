@@ -9,6 +9,8 @@ import { hasPrefabOverride, instanceBase, instanceMap, mergePrefabNode, prefabIn
 import { PrefabBinding, ProjectPrefab, prefabOrder, PREFAB_NODE_LIMIT, PREFAB_TOTAL_NODE_LIMIT } from "../document/Prefabs";
 import { MAX_PROJECT_CHARS } from "../document/projectSize";
 import type { NodeDelta } from "./types";
+import type { ConflictReview } from "./ConflictReview";
+import { bindingReview, outsideReferences } from "./PrefabConflicts";
 
 type Nodes = ReadonlyDocument["nodes"];
 type Tree = DeepReadonly<ProjectPrefab>;
@@ -101,8 +103,13 @@ function comparisonNodes(doc: ReadonlyDocument, previous: Tree, binding: Binding
 
 /** Difference a verified final tree into normal dispatcher operations. Reinsert each changed
  * sibling list left to right, after its parent exists, so a move can target a newly added node. */
-function liveDeltas(doc: ReadonlyDocument, replacements: Map<string, Node>, removed: Set<string>) {
+function liveDeltas(doc: ReadonlyDocument, replacements: Map<string, Node>, removed: Set<string>, promoted = new Set<string>()) {
     const deltas = new Map<string, NodeDelta>(), updatedNodeIds = new Set<string>();
+    for (const id of promoted) {
+        if (removed.has(id) || replacements.has(id)) throw new Error("Move the other linked instance out of this branch first.");
+        deltas.set(id, { kind: "patch", reparent: { parent: null } });
+        updatedNodeIds.add(id);
+    }
     for (const id of removed) {
         deltas.set(id, { kind: "delete" });
         updatedNodeIds.add(id);
@@ -156,7 +163,7 @@ export function restoreHierarchy(doc: ReadonlyDocument, prefab: Tree, binding: B
  * ID map at every occurrence, including multiple paths through the same ancestor.
  */
 export function planPrefabUpdate(doc: ReadonlyDocument, library: ProjectPrefab[], id: string, nodes: Node[],
-                                 newId: () => string, origin?: PrefabBinding) {
+                                 newId: () => string, origin?: PrefabBinding, review?: ConflictReview) {
     const original = new Map(library.map(p => [p.id, p]));
     const selected = original.get(id);
     if (!selected) throw new Error("The prefab no longer exists.");
@@ -166,12 +173,30 @@ export function planPrefabUpdate(doc: ReadonlyDocument, library: ProjectPrefab[]
     const changed = new Map<string, ProjectPrefab>();
     const replacements = new Map<string, Node>(), removed = new Set<string>();
     const allocated = new Set<string>();
+    const promoted = new Set<string>();
+    const protectedIds = new Map<ProjectPrefab | undefined, Set<string>>();
     let total = library.reduce((n, p) => n + p.nodes.length, 0);
     let remaining = MAX_PROJECT_CHARS;
 
     function reconcile(before: ProjectPrefab, next: ProjectPrefab, binding: PrefabBinding,
-                       live: Nodes, onPath: boolean, inScene: boolean) {
-        const prior = new Map(instanceBase({ nodes: live }, before, binding).map(n => [n.id, n]));
+                       live: Nodes, onPath: boolean, host?: ProjectPrefab) {
+        const inScene = !host;
+        const choices = review && bindingReview(review, before, binding, live, host);
+        const actualTree = live;
+        let keepLayout = false, additions: string[] = [];
+        let baseline: Node[];
+        try { baseline = instanceBase({ nodes: live }, before, binding); }
+        catch (error) {
+            if (!choices || host || onPath || binding.nodeIds.some(p => !live.has(p.nodeId))) throw error;
+            const result = choices.hierarchy(next);
+            if (result.choice === "detach") return null;
+            keepLayout = result.choice === "keep";
+            if (!keepLayout) additions = result.additions;
+            // Reconstruct only the original edges to compare local property edits.
+            live = comparisonNodes(doc, before, binding);
+            baseline = instanceBase({ nodes: live }, before, binding);
+        }
+        const prior = new Map(baseline.map(n => [n.id, n]));
         const previous = instanceMap(binding);
         const { nodes: template, order } = indexTree(next);
         if (!inScene) {
@@ -199,7 +224,7 @@ export function planPrefabUpdate(doc: ReadonlyDocument, library: ProjectPrefab[]
         for (const [key, value] of previous) {
             if (ids.has(key)) continue;
             const actual = live.get(value)!;
-            if (actual.entity?.player || hasPrefabOverride(prior.get(value)!, actual)) {
+            if (!choices && (actual.entity?.player || hasPrefabOverride(prior.get(value)!, actual))) {
                 throw new Error(`Cannot remove “${actual.name || value}” in ${before.name}. It has a local override or player control. Revert it or detach first.`);
             }
             deleted.add(value);
@@ -217,11 +242,23 @@ export function planPrefabUpdate(doc: ReadonlyDocument, library: ProjectPrefab[]
             if (root && binding.spawnTemplate) node.hidden = true;
             const base = prior.get(node.id);
             const result = base && !(inScene && origin?.rootId === binding.rootId)
-                ? mergePrefabNode(base, actual!, node) : node;
-            remaining -= JSON.stringify(result).length;
-            if (remaining < 0) throw new Error("The updated prefab placements exceed the project size limit.");
+                ? mergePrefabNode(base, actual!, node, choices?.property(base)) : node;
+            if (keepLayout) {
+                const local = actualTree.get(node.id)!;
+                result.parent = local.parent;
+                result.children = [...local.children];
+            }
             return result;
         });
+        if (choices && deleted.size) {
+            if (!protectedIds.has(host)) protectedIds.set(host, outsideReferences(doc, host));
+            if (choices.deletion(deleted, prior, protectedIds.get(host)!, output)) return null;
+        }
+        for (const addition of additions) promoted.add(addition);
+        for (const result of output) {
+            remaining -= JSON.stringify(result).length;
+            if (remaining < 0) throw new Error("The updated prefab placements exceed the project size limit.");
+        }
         binding.nodeIds = [...ids].map(([templateId, nodeId]) => ({ templateId, nodeId }));
         return { output, deleted };
     }
@@ -240,16 +277,21 @@ export function planPrefabUpdate(doc: ReadonlyDocument, library: ProjectPrefab[]
         } else if (prefab.nested?.some(slot => changed.has(slot.prefabId))) {
             const host = new Map(prefab.nodes.map(n => [n.id, n]));
             const dropped = new Set<string>();
-            for (const slot of prefab.nested) {
+            for (const slot of [...prefab.nested]) {
                 const child = changed.get(slot.prefabId);
                 if (!child) continue;
                 const onPath = !!occurrence && path.some(link => link.prefab.id === child.id &&
                     link.binding.rootId === instanceMap(occurrence.binding).get(slot.rootId));
-                const result = reconcile(original.get(child.id)!, child, slot, host, onPath, false);
+                const result = reconcile(original.get(child.id)!, child, slot, host, onPath, prefab);
+                if (!result) {
+                    prefab.nested.splice(prefab.nested.indexOf(slot), 1);
+                    continue;
+                }
                 for (const key of result.deleted) { host.delete(key); dropped.add(key); }
                 for (const node of result.output) host.set(node.id, node);
                 if (host.size > PREFAB_NODE_LIMIT) throw new Error(`“${prefab.name}” would exceed the prefab node limit.`);
             }
+            if (!prefab.nested.length) delete prefab.nested;
             if (!host.get(prefab.rootId)?.spatial3d && [...host.values()].some(n => n.spatial3d)) {
                 throw new Error(`Add a 3D transform to “${prefab.name}” before introducing nested 3D content.`);
             }
@@ -260,9 +302,13 @@ export function planPrefabUpdate(doc: ReadonlyDocument, library: ProjectPrefab[]
         total += next.nodes.length - prefab.nodes.length;
         if (total > PREFAB_TOTAL_NODE_LIMIT) throw new Error("The prefab library would exceed the total node limit.");
         changed.set(prefab.id, next);
-        for (const binding of prefab.instances) {
+        for (const binding of [...prefab.instances]) {
             const onPath = path[0]?.binding.rootId === binding.rootId;
-            const result = reconcile(prefab, next, binding, onPath ? comparison : doc.nodes, onPath, true);
+            const result = reconcile(prefab, next, binding, onPath ? comparison : doc.nodes, onPath);
+            if (!result) {
+                prefab.instances.splice(prefab.instances.indexOf(binding), 1);
+                continue;
+            }
             for (const key of result.deleted) removed.add(key);
             for (const node of result.output) replacements.set(node.id, node);
         }
@@ -279,5 +325,5 @@ export function planPrefabUpdate(doc: ReadonlyDocument, library: ProjectPrefab[]
             checkReferences(prefab.nodes, new Set([...removed].filter(key => !local.has(key))));
         }
     }
-    return liveDeltas(doc, replacements, removed);
+    return liveDeltas(doc, replacements, removed, promoted);
 }

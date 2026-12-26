@@ -331,3 +331,154 @@ test("a 2D parent cannot gain nested 3D content until its own transform has been
     run({ kind: "apply", id: car, rootId: "car" });
     expect(() => run({ kind: "apply", id: lamp, rootId: source })).not.toThrow();
 });
+
+/** The editor supplies {} to request review before accepting any overlapping change. */
+function reviewed(dispatcher: ActionDispatcher, command: PrefabCommand, choices: Record<string, string> = {}) {
+    const action = new PrefabAction(dispatcher.getDocument(), command, choices);
+    const result = dispatcher.dispatchAction(action);
+    return { rows: action.conflicts, success: result.success, error: action.getError() };
+}
+
+test("resolve two competing fields independently and preserve unrelated local values in a single undo", () => {
+    const { dispatcher, capture, place, edit, save, node } = setup();
+    const id = capture("car"), other = place(id), untouched = place(id);
+    edit(other, { opacity: 0.25, fill: "#ff0" });
+    edit(untouched, { fill: "#abc" });
+    edit("car", { opacity: 0.4, fill: "#abc" });
+    const start = save();
+    const command = { kind: "apply", id, rootId: "car" } as const;
+    const preview = reviewed(dispatcher, command);
+    expect(preview.success).toBe(false);
+    expect(preview.rows).toHaveLength(2);
+    const opacity = preview.rows.find(r => r.title.includes("style.opacity"))!;
+    const fill = preview.rows.find(r => r.title.includes("style.fill"))!;
+    expect(opacity).toMatchObject({ base: "1", local: "0.25", incoming: "0.4" });
+    expect(reviewed(dispatcher, command, { [opacity.key]: "incoming", [fill.key]: "bogus" }).success).toBe(false);
+    expect(save()).toEqual(start);
+    expect(reviewed(dispatcher, command, { [opacity.key]: "incoming", [fill.key]: "local" }).success).toBe(true);
+    expect(node(other).style).toMatchObject({ fill: "#ff0", opacity: 0.4 });
+    expect(node(untouched).style).toMatchObject({ fill: "#abc", opacity: 0.4 });
+    const resolved = save();
+    dispatcher.undo(); expect(save()).toBe(start);
+    dispatcher.redo(); expect(save()).toBe(resolved);
+});
+
+test("review a parent override first, then resolve a newly exposed conflict in its placed copy", () => {
+    const { dispatcher, capture, place, edit, node, save, child, run } = setup();
+    const lamp = capture("lamp"), first = place(lamp, "car");
+    edit(first, { opacity: 0.6 });
+    const car = capture("car"), replica = place(car);
+    edit(child(replica), { opacity: 0.4 });
+    edit("lamp", { opacity: 0.2 });
+    const start = save();
+    const command = { kind: "apply", id: lamp, rootId: "lamp" } as const;
+    const parent = reviewed(dispatcher, command);
+    expect(parent.rows).toHaveLength(1);
+    expect(parent.rows[0].detail).toContain("lamp inside car");
+    const decisions = { [parent.rows[0].key]: "incoming" };
+    const placements = reviewed(dispatcher, command, decisions);
+    expect(placements.success).toBe(false);
+    expect(placements.rows).toHaveLength(2);
+    expect(save()).toBe(start);
+    expect(reviewed(dispatcher, command, { ...decisions, [placements.rows[1].key]: "local" }).success).toBe(true);
+    expect(node(first).style.opacity).toBe(0.2);
+    expect(node(child(replica)).style.opacity).toBe(0.4);
+    run({ kind: "revert", id: car, rootId: replica });
+    expect(node(child(replica)).style.opacity).toBe(0.2);
+});
+
+test("accept a removal for one changed copy and detach a protected one without losing its gameplay references", () => {
+    const { dispatcher, capture, place, run, edit, child, node, prefab, save, live, path } = setup();
+    const lamp = capture("lamp"), car = capture("car");
+    place(lamp, "car");
+    const a = place(car), b = place(car);
+    const first = child(a), second = child(b);
+    edit(first, { opacity: 0.25 });
+    expect(dispatcher.dispatchAction(contentActionFor(live(), "truck", { entity: { respawnAt: second } })!).success).toBe(true);
+    const command = { kind: "removeBranch", id: car, nodeId: prefab(car).nested![0].rootId } as const;
+    const before = save();
+    const { rows } = reviewed(dispatcher, command);
+    expect(rows).toHaveLength(2);
+    expect(rows[1].options.map(o => o.value)).toEqual(["detach"]);
+    expect(reviewed(dispatcher, command, { [rows[0].key]: "remove", [rows[1].key]: "remove" }).success).toBe(false);
+    expect(save()).toBe(before);
+    expect(reviewed(dispatcher, command, { [rows[0].key]: "remove", [rows[1].key]: "detach" }).success).toBe(true);
+    expect(node(first)).toBeUndefined();
+    expect(path(a)).toEqual(["car"]);
+    expect(node(b).children).toEqual([second]);
+    expect(node("truck").entity?.respawnAt).toBe(second);
+    expect(path(second)).toEqual([]);
+    expect(() => deserializeDocument(save())).not.toThrow();
+    dispatcher.undo(); expect(save()).toBe(before);
+    run({ kind: "detach", id: car, rootId: a });
+    expect(path(first)).toEqual(["lamp"]);
+});
+
+test("unlink a nested branch with edited descendants while allowing deletion in other parents", () => {
+    const { dispatcher, capture, place, edit, node, save, child, prefab, path } = setup();
+    const bulb = place(capture("bulb"), "lamp");
+    const lamp = capture("lamp"), first = place(lamp, "car"), second = place(lamp, "truck");
+    edit(child(first), { fill: "#abc" });
+    const car = capture("car"), truck = capture("truck"), replica = place(car);
+    const before = save();
+    const command = { kind: "removeBranch", id: lamp, nodeId: bulb } as const;
+    const { rows } = reviewed(dispatcher, command);
+    expect(rows).toHaveLength(1);
+    expect(reviewed(dispatcher, command, { [rows[0].key]: "detach" }).success).toBe(true);
+    expect(prefab(car).nested).toBeUndefined();
+    expect(path(child(first))).toEqual(["car"]);
+    expect(node(child(child(replica))).style.fill).toBe("#abc");
+    expect(prefab(truck).nested).toHaveLength(1);
+    expect(node(second).children).toEqual([]);
+    dispatcher.undo(); expect(save()).toBe(before);
+});
+
+test.each(["keep", "restore", "detach"])("resolve local child additions with %s without dropping any nodes", decision => {
+    const { dispatcher, capture, place, edit, node, save, live, path } = setup();
+    const id = capture("car"), copy = place(id);
+    expect(dispatcher.dispatchAction(new AddNodeAction(live(), "core.rectangle", 0, 0, 2, 2, "#fff", "extra", copy)).success).toBe(true);
+    edit(copy, { fill: "#111" });
+    edit("car", { opacity: 0.5 });
+    const command = { kind: "apply", id, rootId: "car" } as const;
+    const before = save();
+    const preview = reviewed(dispatcher, command);
+    expect(preview.success).toBe(false);
+    expect(preview.rows).toHaveLength(1);
+    expect(reviewed(dispatcher, command, { [preview.rows[0].key]: decision }).success).toBe(true);
+    expect(node("extra").parent).toBe(decision === "restore" ? null : copy);
+    expect(node(copy).children).toEqual(decision === "restore" ? [] : ["extra"]);
+    expect(node(copy).style.fill).toBe("#111");
+    expect(node(copy).style.opacity).toBe(decision === "detach" ? 1 : 0.5);
+    expect(path(copy)).toEqual(decision === "detach" ? [] : ["car"]);
+    expect(() => deserializeDocument(save())).not.toThrow();
+    dispatcher.undo(); expect(save()).toBe(before);
+});
+
+test("the same sibling move on both sides is already resolved", () => {
+    const { dispatcher, capture, place, child, node, prefab, live, edit } = setup();
+    const lamp = capture("lamp"), car = capture("car");
+    place(lamp, "car"); place(lamp, "car");
+    const copy = place(car), second = child(copy, 1);
+    expect(dispatcher.dispatchAction(new ReparentNodeAction(live(), second, copy, 0)).success).toBe(true);
+    edit(second, { fill: "#7fe" });
+    const moved = reviewed(dispatcher, { kind: "moveBranch", id: car, nodeId: prefab(car).nested![1].rootId, parentId: "car", index: 0 });
+    expect(moved).toMatchObject({ success: true, rows: [] });
+    expect(child(copy)).toBe(second);
+    expect(node(second).style.fill).toBe("#7fe");
+});
+
+test("a local sibling reference surviving removal offers detachment instead of leaving an unresolved target", () => {
+    const { dispatcher, capture, place, child, node, live, path, prefab } = setup();
+    const lamp = capture("lamp"), car = capture("car");
+    place(lamp, "car"); place(lamp, "car");
+    const copy = place(car), target = child(copy), actor = child(copy, 1);
+    expect(dispatcher.dispatchAction(contentActionFor(live(), actor, { entity: { respawnAt: target } })!).success).toBe(true);
+    const command = { kind: "removeBranch", id: car, nodeId: prefab(car).nested![0].rootId } as const;
+    const { rows } = reviewed(dispatcher, command);
+    expect(rows[0].options.map(o => o.value)).toEqual(["detach"]);
+    expect(reviewed(dispatcher, command, { [rows[0].key]: "detach" }).success).toBe(true);
+    expect(node(actor).entity?.respawnAt).toBe(target);
+    expect(node(target)).toBeDefined();
+    expect(path(copy)).toEqual([]);
+    expect(node("car").children).toHaveLength(1);
+});

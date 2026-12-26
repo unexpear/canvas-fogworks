@@ -5,6 +5,8 @@
 import { constants, promises as fs, realpathSync } from "fs";
 import * as path from "path";
 import type { GameBuildCache } from "./GameBuildCache";
+import { GameAssetCook } from "./GameAssetCook";
+import type { CookOptions } from "../core/export/ExportPresets";
 import { gameLevelContent, prepareGameLevel, GamePackage } from "../core/export/GameExport";
 const { linkedLevelPath, readLinkedLevel } = require("./linkedLevel");
 const { embedProjectImages } = require("./projectImages");
@@ -23,7 +25,9 @@ async function prepareLevel(source: string, cache?: GameBuildCache) {
     return { content: content ?? gameLevelContent(source), targets };
 }
 
-export async function collectGameLevels(project: string | null, liveContent: string, cache?: GameBuildCache): Promise<GamePackage> {
+export async function collectGameLevels(project: string | null, liveContent: string, cache?: GameBuildCache,
+                                        cook?: CookOptions, onCook?: (summary: string) => void): Promise<GamePackage> {
+    const cooker = cook === undefined ? undefined : new GameAssetCook(cook, cache);
     const levels: GamePackage["levels"] = Object.create(null);
     const seen = new Map<string, string>();
     let total = 0;
@@ -35,7 +39,9 @@ export async function collectGameLevels(project: string | null, liveContent: str
         const source: string = live === undefined ? await readLinkedLevel(file, options)
             : project ? await embedProjectImages(file, live, options) : live;
         // Embed on every build so edits to an image also invalidate its owning level.
-        const { content, targets } = await prepareLevel(source, cache);
+        const prepared = await prepareLevel(source, cache);
+        const { targets } = prepared;
+        const content = cooker ? await cooker.level(prepared.content) : prepared.content;
         total += content.length;
         if (total > 64 * 1024 * 1024) throw new Error("Game export exceeds 64MB.");
         const id = `level${seen.size}`;
@@ -49,6 +55,7 @@ export async function collectGameLevels(project: string | null, liveContent: str
     }
     const entry = await visit(project ? realpathSync.native(project) : "entry", liveContent);
     const migrations = saveMigrationsFromDocument(liveContent);
+    if (cooker) onCook?.(cooker.summary());
     return migrations.length ? { entry, levels, saveMigrations: migrations } : { entry, levels };
 }
 

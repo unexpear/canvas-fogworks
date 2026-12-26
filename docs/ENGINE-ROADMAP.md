@@ -30,8 +30,8 @@ The follow-up also implements direct entry loading and a host-driven 3D session 
 adoption, restart, pause/Stop and bounded simulation timing. F1 is not complete. F0's versioned
 baseline remains pending an authorized commit. Q03 implements a bounded inline package manifest
 and read-only resolver; see [Game package v1](GAME-PACKAGE.md). The subsequent Q03–Q05 slice adds
-package export, an embedded-payload checksum, a real event/render host and an unsigned Windows
-unpacked build; see [Standalone player](STANDALONE-PLAYER.md). Clean-profile acceptance, custom font
+package export, an embedded-payload checksum, a real event/render host and unsigned Windows and Linux
+unpacked builds; see [Standalone player](STANDALONE-PLAYER.md). Clean-profile acceptance, custom font
 packaging, unsupported-feature diagnostics and unsigned provenance are now part of that player.
 Buffer, image and HDR payload streaming, packaged level-transition coverage and
 `check:player-exe-evidence` are in place. `check:package-signature` fail-closes without a
@@ -113,7 +113,7 @@ The former Morphic engine remains a preserved reference, not a second production
 | Imported glTF TRS and morph animation, CPU skinning, 16-joint GPU skinning and two-pose blending | Not full animation graphs, events, root motion or character production tools |
 | 2D/3D gameplay rules, interactions, bounded spawning, checkpoints and current-level progress | Not a general behavior lifecycle, full prefab system, production physics or multiplayer |
 | Dependency-aware Save As, recovery checkpoints, browser restore, desktop crash/relaunch, dependency-folder rollback, directory fsync when the platform allows it, stale atomic-temp cleanup, and a filesSynced journal flag after payload file flushes | Power-loss durability is not guaranteed. An in-progress journal is repaired on the next cross-folder Save As. A filesSynced journal keeps the copied files; the flag means file sync returned, not that a power loss will keep the new names. Process-kill tests do not prove a power loss |
-| Offline 2D/3D HTML players, unsigned Windows 3D player and separate editor installer | Clean-profile acceptance, custom fonts, unsigned provenance, embedded cues, screen-space text, streamed buffer/image/HDR chunks and an EXE evidence checker; a recorded clean-machine pass and signatures remain open |
+| Offline 2D/3D HTML players, unsigned Windows and Linux 3D players and separate editor installer | Clean-profile acceptance, custom fonts, unsigned provenance, embedded cues, screen-space text, streamed buffer/image/HDR chunks and an EXE evidence checker; a recorded clean-machine pass and signatures remain open |
 | Tests, Electron smokes and CPU/GPU benchmarks | Hardware-specific, bounded fixtures; not a broad compatibility or scalability certification |
 
 Evidence starting points:
@@ -202,8 +202,8 @@ explicitly called the full gate. Every slice also obeys section 7's common defin
 
 ### ENG-01 — Standalone runtime and game distribution
 
-**State:** partial; 2D/3D HTML export, editor packaging, an unsigned Windows standalone 3D unpacked
-build, custom font embedding, profile diagnostics, unsigned provenance, a clean-profile
+**State:** partial; 2D/3D HTML export, editor packaging, unsigned Windows and Linux standalone 3D unpacked
+builds, custom font embedding, profile diagnostics, unsigned provenance, a clean-profile
 acceptance smoke, on-demand buffer/image/HDR chunks and `check:player-exe-evidence` exist. The
 checker does not record a clean-machine pass. `check:package-signature` rejects a missing
 certificate or publisher. A world-partition cell session can load streamed payloads around a
@@ -215,7 +215,7 @@ real publisher remain open. See [Standalone player](STANDALONE-PLAYER.md).
   UI or editor-write IPC; package a versioned manifest and only reachable 3D/2D dependencies.
   Preserve the existing HTML export. Reuse the current host technology initially unless the
   extraction spike demonstrates a blocker; native player replacement is a separate decision.
-- **Expansion:** debug/release configurations, platform-specific cooking, content chunks,
+- **Expansion:** debug/release configurations, GPU-native texture formats, content chunks,
   patch/rollback, launcher settings, error reports, custom fonts and compatibility checks.
 - **Depends:** ENG-02 minimal manifest, ENG-03 host lifecycle, ENG-18 security and ENG-19 QA.
   These minimum contracts can land together; do not wait for their full programmes.
@@ -234,7 +234,9 @@ a comparison, not its implementation: [Epic packaging documentation](https://dev
 manual reload, missing-source diagnostics and unused record cleanup. Desktop polling refreshes
 models, sidecars and HDR environments. Schema 94 adds per-source model and HDR
 settings. Game exports reuse level analysis, model dependency lists and package
-provenance. Platform-specific texture and mesh cooking remains open.
+provenance. Shared export presets now select platform-specific PNG compression,
+3D texture and HDR resizing and glTF index packing. GPU-native block compression,
+automatic mesh simplification and platform certification remain open.
 **Phases:** minimal F1; F4/F5. **Role:** tools/asset engineering.
 
 - **First slice:** explicit reachable-dependency manifest with asset ID, kind, source,
@@ -503,7 +505,9 @@ Reference: [Epic networking overview](https://dev.epicgames.com/documentation/en
 revert, detach and standalone scene exchange. Nested prefab placement propagates to every
 instance. Branch insertion, removal, reparenting and reordering propagate through
 nested placements and linked scene updates. Conflicts preserve the last good snapshot.
-Interactive resolution of concurrent structural edits remains open.
+[Conflict review](PRODUCTION-WORK.md#resolve-prefab-and-scene-conflicts) resolves
+competing fields, differing hierarchies, removed overrides and compatible shared
+dependencies. Root replacements and type changes still require manual repair.
 **Phases:** incremental F3; F5. **Role:** editor/tools engineering and UX.
 
 - **First slice:** reusable scene templates, searchable hierarchy/assets, multi-selection

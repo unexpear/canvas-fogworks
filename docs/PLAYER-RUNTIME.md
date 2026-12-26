@@ -46,6 +46,19 @@ and exposure and horizontal flipping to HDR samples. The runtime can reproduce t
 choices from the package alone. Editor previews and the export cache stay on the
 authoring machine.
 
+### Running a cooked game
+
+[Export presets](PRODUCTION-WORK.md#cook-assets-and-save-export-presets) act
+during a build. The player reads the prepared mesh, image and environment bytes
+through the same level-scoped resource reader. A texture size limit can reduce
+detail in a published game while the editor still displays the original source.
+Use the packaged player to check the result at its target resolution.
+
+Windows and Linux share the [desktop player](STANDALONE-PLAYER.md#build-a-standalone-windows-or-linux-player),
+including the sandbox, progress slots and stream verification. A streamed build
+requires the desktop host to read its chunk files. Choose `--inline` for direct
+browser playback. The player never needs the original preset JSON or build cache.
+
 ## Play and frame preparation
 
 Each run has one simulation. In the 3D workspace the 3D world supplies the HUD
@@ -205,10 +218,10 @@ with an explicit per-level resource/transition allowlist and no external read fa
 level smoke now drives PlayerSession3D from that manifest and reports `packageReader: true`.
 Package follow-up verification passes 2,240 tests across 44 suites, typecheck, headers, build
 and Open–Edit–Save/level/authoring smokes; see GAME-PACKAGE.md for limits and remaining doc-history flags.
-The [standalone follow-up](STANDALONE-PLAYER.md) now adds package writing/export, Q04's actual
-event/render host, a payload checksum and Q05's unsigned Windows unpacked build. The standalone
-host has no editor authority; the editor gains a separate export endpoint. No new dependencies
-or native backend were introduced. The packaged player now plays embedded sound cues and draws
+The [standalone follow-up](STANDALONE-PLAYER.md) adds package writing, Q04's
+event and rendering host, a payload checksum and unsigned unpacked builds for
+Windows and Linux. The standalone host has no editor authority. The editor
+owns a separate export endpoint. The packaged player now plays embedded sound cues and draws
 screen-space 2D text over the 3D view. Clean-profile acceptance is `smoke:player-acceptance`.
 Buffer, image and HDR bytes can stream from a host-supplied chunk when a level reads them; models
 and fonts stay inline. `check:player-exe-evidence` is the clean-machine EXE scoring path. No

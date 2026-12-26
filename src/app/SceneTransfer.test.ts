@@ -128,6 +128,97 @@ test.each<[string, (doc: ProjectDocument) => void]>([
     expect(dispatcher.undo()).toBeNull();
 });
 
+test("review combines project and incoming definitions by key and commits all dependencies only after a full decision", () => {
+    const host = fixture(), source = fixture();
+    source.assets3d![0].source = "new-model.glb";
+    source.variables.paint.value = "#0df";
+    source.behaviorAssets![0].name = "Drive 2";
+    source.behaviorFunctions![0].name = "Initialize 2";
+    source.gameplayVariables![0].initial = 45;
+    source.clips![0].to = 9;
+    source.tilesets![0].name = "Highway";
+    const dispatcher = new ActionDispatcher(host);
+    const incoming = serializeDocument(source), before = serializeDocument(host);
+    const attempt = (choices: Record<string, string>) => {
+        const action = new ImportSceneAction(dispatcher.getDocument(), incoming, undefined, choices);
+        dispatcher.dispatchAction(action);
+        return action;
+    };
+    const rows = attempt({}).conflicts;
+    expect(rows).toHaveLength(7);
+    expect(new Set(rows.map(row => row.key)).size).toBe(7);
+    expect(rows.find(r => r.title.includes("paint"))).toMatchObject({
+        local: expect.stringContaining("#f00"), incoming: expect.stringContaining("#0df")
+    });
+    const choice = Object.fromEntries(rows.map(row => [
+        row.key, /3D asset|design token|behavior asset|gameplay variable/.test(row.title) ? "incoming" : "local"
+    ]));
+    expect(attempt({ ...choice, [rows[0].key]: "invalid" }).error).toMatch(/1 unresolved/);
+    expect(serializeDocument(dispatcher.getDocument())).toBe(before);
+    expect(dispatcher.undo()).toBeNull();
+    expect(attempt(choice).error).toBeUndefined();
+    const result = dispatcher.getDocument();
+    expect(result.assets3d![0].source).toBe("new-model.glb");
+    expect(result.variables.paint.value).toBe("#0df");
+    expect(result.behaviorAssets![0].name).toBe("Drive 2");
+    expect(result.behaviorFunctions![0].name).toBe("Initialize");
+    expect(result.gameplayVariables![0].initial).toBe(45);
+    expect(result.clips![0].to).toBe(11);
+    expect(result.tilesets![0].name).toBe("Road");
+    expect(result.prefabs).toHaveLength(1);
+    const after = serializeDocument(result);
+    dispatcher.undo();
+    expect(serializeDocument(dispatcher.getDocument())).toBe(before);
+    dispatcher.redo();
+    expect(serializeDocument(dispatcher.getDocument())).toBe(after);
+});
+
+test("resolution cannot strand a material, switch an asset kind or break an unplaced prefab’s binding", () => {
+    const host = createEmptyDocument(), source = fixture();
+    host.assets3d = [{ id: "donor", kind: "mesh", source: "art/local.glb" }];
+    const content = serializeDocument(source);
+    const decide = (choice: string) => {
+        const preview = new ImportSceneAction(host, content, undefined, {});
+        expect(preview.validate()).toBe(false);
+        const decisions = Object.fromEntries(preview.conflicts.map(row => [row.key, choice]));
+        const action = new ImportSceneAction(host, content, undefined, decisions);
+        action.validate();
+        return action.error;
+    };
+    expect(decide("local")).toMatch(/Material.*source model/);
+    expect(decide("incoming")).toBeUndefined();
+    host.assets3d = [{ id: "donor", kind: "texture", source: "art/local.hdr" }];
+    expect(decide("incoming")).toMatch(/Conflicting 3D asset/);
+    host.assets3d = undefined;
+    host.behaviorFunctions = [{ id: "init", name: "Local init", inputs: [{ id: "n", type: "number" }],
+        outputs: [], locals: [], entry: "end", nodes: [{ id: "end", kind: "return", values: [] }] }];
+    host.prefabs = [{ id: "prop", rootId: "prop", name: "Prop", instances: [], nodes: [
+        { ...rectangle("prop"), entity: { behavior: { version: 5, enabled: true, nodes: [
+            { id: "start", kind: "event", event: "spawn", other: "any", next: "call" },
+            { id: "call", kind: "call", functionId: "init", inputs: [{ id: "n", value: { kind: "literal", value: 1 } }],
+                outputs: [], next: null }
+        ] } } }
+    ] }];
+    expect(decide("incoming")).toMatch(/Incompatible gameplay bindings.*Prop/);
+});
+
+test("a mixed resolution cannot introduce a dark-mode alias cycle between previously valid tokens", () => {
+    const source = fixture(), host = createEmptyDocument();
+    host.variables = {
+        paint: { type: "color", value: "#aaa" },
+        night: { type: "color", value: "#222", modes: { dark: "$paint" } }
+    };
+    const content = serializeDocument(source);
+    const preview = new ImportSceneAction(host, content, undefined, {});
+    expect(preview.validate()).toBe(false);
+    const decisions = Object.fromEntries(preview.conflicts.map(row => [row.key, row.title.includes("paint") ? "incoming" : "local"]));
+    const mixed = new ImportSceneAction(host, content, undefined, decisions);
+    expect(mixed.validate()).toBe(false);
+    expect(mixed.error).toMatch(/cyclic alias in the dark theme/);
+    const safe = Object.fromEntries(preview.conflicts.map(row => [row.key, "incoming"]));
+    expect(new ImportSceneAction(host, content, undefined, safe).validate()).toBe(true);
+});
+
 test("rejects multiple roots, dangling dependencies, external node bindings and unembedded sidecars", () => {
     const source = fixture(), host = createEmptyDocument();
     const read = () => new ImportSceneAction(host, serializeDocument(source));

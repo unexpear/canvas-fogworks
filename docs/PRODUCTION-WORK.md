@@ -1,6 +1,6 @@
 # Production workflow programme
 
-<!-- describes: src/app/PrefabHierarchy.tsx, src/core/actions/PrefabStructure.ts, src/app/AssetImportPanel.tsx, src/electron/GameBuildCache.ts, src/app/ProjectLibrary.tsx, src/app/SpawnTemplateField.tsx, src/app/AssetReimport.ts, src/app/ExternalScenes.ts, src/electron/projectSources.js, src/electron/projectDependencies.js, src/core/document/NestedPrefabs.ts, src/core/runtime/SpawnHierarchy.ts, src/app/ProjectAssets.tsx, src/app/ProjectAssetIndex.ts, src/app/ProjectAssetCache.ts, src/app/SceneTransfer.ts, src/app/SceneTransferButtons.tsx, src/core/actions/PrefabAction.ts, src/core/document/PrefabInstances.ts, src/core/document/Prefabs.ts -->
+<!-- describes: src/core/actions/ConflictReview.ts, src/core/actions/PrefabConflicts.ts, src/app/ConflictPanel.tsx, src/app/ExportPresetPanel.tsx, src/core/export/ExportPresets.ts, src/app/FoldersDrawer.tsx, src/electron/GameAssetCook.ts, src/electron/CookModel.ts, src/electron/CookTextures.ts, src/app/PrefabHierarchy.tsx, src/core/actions/PrefabStructure.ts, src/app/AssetImportPanel.tsx, src/electron/GameBuildCache.ts, src/app/ProjectLibrary.tsx, src/app/SpawnTemplateField.tsx, src/app/AssetReimport.ts, src/app/ExternalScenes.ts, src/electron/projectSources.js, src/electron/projectDependencies.js, src/core/document/NestedPrefabs.ts, src/core/runtime/SpawnHierarchy.ts, src/app/ProjectAssets.tsx, src/app/ProjectAssetIndex.ts, src/app/ProjectAssetCache.ts, src/app/SceneTransfer.ts, src/app/SceneTransferButtons.tsx, src/core/actions/PrefabAction.ts, src/core/document/PrefabInstances.ts, src/core/document/Prefabs.ts -->
 
 ## Saving and sharing a project
 
@@ -91,7 +91,7 @@ saved settings.
 3. Choose **Edit in scene**. Change the sign color on one door. Edit the width of a different door and choose **Apply to all** on that instance. The width updates across the group. The sign keeps its color. Root position and player control stay local.
 4. Select any child to inspect its instance. **Revert** resets one field. **Revert all** restores the whole instance. **Detach** makes it independent. Removing a prefab unlinks all its placements and keeps their nodes. Undo reverses each operation, including propagation to other instances.
 
-Apply promotes every override on the chosen instance. A local edit on another instance wins a conflict on the same property. Ordered lists such as keyframes, graph nodes and rules update as a unit. A node has one outermost instance and can also belong to nested prefabs. Use **Apply hierarchy** to share additions and moves from the scene. Deleting a mapped node in the scene detaches that instance. Use **Remove branch…** in the library for a shared deletion. The library keeps the template even after its last placement disappears.
+Apply promotes every override on the chosen instance. When two copies change the same property differently, [review the conflict](#resolve-prefab-and-scene-conflicts) before applying. Ordered lists such as keyframes, graph nodes and rules update as a unit. A node has one outermost instance and can also belong to nested prefabs. Use **Apply hierarchy** to share additions and moves from the scene. Deleting a mapped node in the scene detaches that instance. Use **Remove branch…** in the library for a shared deletion. The library keeps the template even after its last placement disappears.
 
 Shared behavior graphs retain project links unless a graph spawns a node inside the group. Such a graph becomes local when captured. A function that spawns a node in the group requires moving that action into the actor graph or using **Place independent actor copy**. An ambiguous external reference stops Apply before changing the scene.
 
@@ -126,9 +126,8 @@ You can also add a new child or rearrange children in a placed instance. Select 
 instance or choose **Review hierarchy** on the new child. **Apply hierarchy** shares
 the new structure **and** the instance’s property edits. **Restore hierarchy** restores
 only the parents and order when the same nodes are present. Move new children outside
-the instance first to keep them separate. Resolve any local structural differences
-before applying another copy’s changes. The editor rejects cycles and stops removals
-that would discard local overrides, player control or references.
+the instance first to keep them separate. The editor rejects cycles. If another copy’s
+hierarchy differs, review the proposed change before accepting or detaching that copy.
 
 ### Spawn a hierarchy in Play
 
@@ -179,9 +178,9 @@ surviving content. Sync can add or remove branches, reorder siblings and move ch
 between parents. Changing a child ID counts as removing the old child and adding another.
 Each placement gets its own new IDs. References inside the new branch follow that copy.
 
-A changed root, an incompatible node type, conflicting dependencies or a deletion that
-would lose an override, player or reference stops the update. The last good snapshot
-stays in place. Resolve the conflict and choose **Sync now**, or import a separate copy.
+The last good snapshot stays in place when a revision needs review. A changed root,
+incompatible node type or dimension, or incompatible timeline requires editing the
+source or importing a separate copy. Choose **Unlink** to keep editing locally.
 For a model or HDR source already used by the host, its host import settings take priority.
 
 #### What travels
@@ -189,17 +188,88 @@ For a model or HDR source already used by the host, its host import settings tak
 - The hierarchy keeps its authored node IDs inside the template. Placement assigns fresh IDs and updates internal references.
 - The scene includes referenced mesh, material and texture records, material source meshes, tilesets, animation clips, design tokens and token aliases. The file stores relative paths for 3D assets. Embed 2D images and tile sheets first. For project-relative images, open the source in the desktop editor and save it before import.
 - Behavior assets and called functions retain their IDs. The scene includes nested calls and the gameplay variables they use. A shared graph that spawns a child becomes local so each instance spawns its own child.
-- Matching definitions reuse destination records. Conflicting dependencies stop the entire import and identify the record to fix. Rename the dependency and update its references in the source, or align both definitions. Repeated imports receive a numbered name.
+- Matching definitions reuse destination records. Review conflicting dependencies before import. To keep both definitions, rename the incoming one and fix its source references first. Repeated imports receive a numbered name.
 - A scene with animation can provide a missing timeline. An existing project timeline must use the same frame rate and cover the source frame range.
 
 #### When transfer stops
 
 Keep component masters, slot content, interaction targets, mesh bones, animation drivers, respawn points, warp destinations and spawn targets under the same root. Remove transitions to other level files before transferring. Move a function's spawn of a scene node into the actor's graph so placement can update the target. The project size and prefab library limits apply before the import enters history.
 
+### Resolve prefab and scene conflicts
+
+In **Library → Scenes & prefabs**, use **Apply to all** or **Apply hierarchy** for
+a local prefab. Select a linked scene and choose **Review conflicts** after an
+automatic sync stops. **Sync now**, **Relink…**, **Link .vde…** and **Import .vde**
+can also open a review. The editor keeps the current project intact until you decide.
+
+1. Compare **Previous**, **Local** and **Incoming**. For example, if a door was at
+   35% opacity and the local and source edits changed it to 70% and 50%, choose
+   **Keep local value** to keep that copy at 70%. **Use incoming value** updates
+   it to 50%. Identical edits and unrelated properties merge automatically.
+2. Work through each page. Bulk buttons affect ordinary fields only. A shared
+   dependency such as a material, tileset, graph, function, gameplay variable, clip
+   or design token needs its own decision. Using the file’s definition affects
+   **every user of that record**. Keep the project definition to reuse it in the
+   incoming scene. Incompatible types and broken references still block adoption.
+3. Compare parent and child order for hierarchy changes. If all linked members
+   survive you can keep the local arrangement and merge properties. Accepting the
+   incoming arrangement can move extra local branches to the scene root. Their
+   coordinates stay local, so check their positions. If a child moved outside, put
+   it back or detach the copy.
+4. A removed node with local edits needs explicit approval to discard those edits.
+   Detaching preserves the whole affected placement, including its nested contents,
+   as independent nodes. For an overridden branch in a parent template, unlinking
+   keeps its contents in that parent. Player control and surviving references block
+   destructive removal.
+5. Choose **Apply decisions** or **Apply and sync**. A parent decision can reveal
+   another conflict in a placed copy. Finish that review too. A successful update
+   takes one Undo. **Cancel review** leaves the project unchanged.
+
+Automatic scene checks pause during review. If the project or file changed, start
+a fresh review. **Keep snapshot** skips the current file revision in this session.
+**Sync now** retries it, and a new disk revision resumes automatic checks. This
+does not write to the source file.
+
+### Cook assets and save export presets
+
+Open **Folders → Export** and select a **Game export preset**. The editor prepares
+assets while exporting a game. Your project and source files stay unchanged.
+
+| Preset | Longest supported 3D texture side | PNG compression |
+| --- | --- | --- |
+| Original assets (default) | Original size | Unchanged |
+| Web | 1024 px | Maximum |
+| Windows | 4096 px | Balanced |
+| Linux | 2048 px | Fast |
+
+Under **Preset settings**, choose a target and a **3D texture limit**. Full size
+disables resizing. **Optimize assets** controls PNG recompression and model
+optimization separately from the size limit. For example, select Linux, choose
+512 px, enter `Handheld` and choose **Save as new**. Choose **Save changes** to
+update a saved preset or **Reset** to discard a draft. Up to 32 custom presets
+and the last selection stay in the local editor profile. **Export JSON** shares
+the current settings. Use **Import JSON…** on another machine.
+
+- Scene PNGs keep their pixel dimensions so sprite frames and tile coordinates
+  still line up. Recompression only replaces them when the result is smaller.
+- The 3D exporter can resize supported PNG model textures and HDR environments,
+  compact glTF and GLB models and narrow eligible index buffers. Unsupported
+  images such as JPEG and WebP keep their bytes. The report counts changed,
+  resized and skipped assets and compares the bytes processed.
+- Desktop editor exports remain offline HTML games. **Stream 3D assets in CLI**
+  is for command-line builds. Use a fresh directory for every build. A changed
+  package can have a different save identity, so check save migrations before release.
+
+To make an unpacked Linux game on Linux, export the preset file and run
+`npm run package:game -- game.vde handheld-build --preset Fogworks-Handheld.json --desktop`.
+Windows desktop builds use the Windows target on Windows. See the
+[command-line workflow](STANDALONE-PLAYER.md#share-export-presets) for overrides,
+streaming and the JSON format.
+
 ### Reuse game export work
 
 **Folders → Export → Use game build cache** starts enabled for desktop game exports.
-The export result reports reuse. Clear the checkbox to rebuild without reading or
+The export result reports reuse. A change to a cooking target or texture limit invalidates the affected cooking work. Clear the checkbox to rebuild without reading or
 writing cached products. Keep using a new destination for every export.
 
 For a 3D command-line build, run `npm run package:game -- game.vde out-1`, then use
