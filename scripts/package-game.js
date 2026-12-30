@@ -41,8 +41,8 @@ async function packageGame(project, destination, desktopOrOptions = false) {
     const options = desktopOrOptions && typeof desktopOrOptions === "object" ? desktopOrOptions : { desktop: desktopOrOptions === true };
     if (options.worldPartition && !options.stream) throw new Error("World-partition cells require --stream.");
     const native = options.desktop || options.installer ? desktopTarget(process.platform, options.cook) : null;
-    if (options.publish && (!options.branding?.updates || !options.updateFrom || !options.signingKey)) {
-        throw new Error("Automatic publishing requires a feed preset, --update-from and --sign-key.");
+    if ((options.publish || options.rollout !== undefined) && (!options.branding?.updates || !options.updateFrom || !options.signingKey)) {
+        throw new Error("Publishing or staged rollout requires a feed preset, --update-from and --sign-key.");
     }
     return withExporter((exporter, root) => writeGame(project, options, native, root, path.resolve(destination), exporter));
 }
@@ -96,7 +96,7 @@ async function writeGame(project, options, native, root, output, exporter) {
     try {
         if (options.publish) publication = await exporter.publicationOptions(branding.updates, options.publish, output, options.signingKey);
         if (options.updateFrom) update = await prepareGameUpdate(buildData, branding, options.updateFrom, {
-            signingKey: options.signingKey, incremental: options.incremental
+            signingKey: options.signingKey, incremental: options.incremental, rollout: options.rollout
         });
         for (const previous of options.checkSaves ?? []) {
             const report = await checkSaveFile(buildData, previous);
@@ -208,7 +208,7 @@ function channelBranding(branding, channel) {
 
 function parsePackageArgs(argv) {
     const checkSaves = [];
-    let signingKey, channel, publish, fullOnly = false;
+    let signingKey, channel, publish, rollout, fullOnly = false;
     let project, destination, installer, updateFrom, desktop = false, stream, fontsDirectory, worldPartition, cache, cacheDirectory, preset;
     for (let index = 0; index < argv.length; index++) {
         const arg = argv[index];
@@ -218,6 +218,12 @@ function parsePackageArgs(argv) {
             installer = arg === "--installer";
         }
         else if (arg === "--full-only") fullOnly = true;
+        else if (arg === "--rollout") {
+            if (rollout) throw new Error("Choose only one rollout schedule.");
+            const value = argv[++index];
+            if (!value || value.startsWith("--")) throw new Error("Missing rollout schedule.");
+            rollout = require("../src/core/export/GameRollout.ts").parseRolloutFlag(value);
+        }
         else if (arg === "--channel") {
             if (channel) throw new Error("Choose only one update channel.");
             channel = argv[++index];
@@ -277,22 +283,22 @@ function parsePackageArgs(argv) {
     if (!project || !destination) throw new Error("Missing project or output directory.");
     if ((fullOnly || signingKey) && !updateFrom) throw new Error("--sign-key and --full-only require --update-from.");
     const branding = channelBranding(preset?.branding, channel);
-    if (publish && (!branding?.updates || !updateFrom || !signingKey)) {
-        throw new Error("Automatic publishing requires a feed preset, --update-from and --sign-key.");
+    if ((publish || rollout) && (!branding?.updates || !updateFrom || !signingKey)) {
+        throw new Error("Publishing or staged rollout requires a feed preset, --update-from and --sign-key.");
     }
     installer ??= preset?.installer ?? false;
     return { project, destination, desktop: desktop || installer, ...(installer && { installer }),
         ...(updateFrom && { updateFrom }), ...(fullOnly && { incremental: false }), ...(signingKey && { signingKey }),
         ...(checkSaves.length && { checkSaves }), stream: stream ?? preset?.stream ?? false, fontsDirectory, worldPartition,
         cache: cache ?? preset?.cache ?? true, cacheDirectory, ...(branding && { branding }), ...(publish && { publish }),
-        ...(preset?.cook && { cook: { ...preset.cook } }) };
+        ...(rollout && { rollout }), ...(preset?.cook && { cook: { ...preset.cook } }) };
 }
 if (require.main === module) {
     try {
         const options = parsePackageArgs(process.argv.slice(2));
         packageGame(options.project, options.destination, options).catch(error => { console.error(error); process.exitCode = 1; });
     } catch (error) {
-        console.error(`${error.message}\nUsage: npm run package:game -- "entry.vde" "NEW output directory" [--preset source|web|windows|linux|file.json] [--desktop] [--installer|--unpacked] [--check-save file] [--update-from previous-file|game-id [--full-only] [--sign-key private.cfkey] [--publish|--publish-dir site-root]] [--channel name] [--stream|--inline] [--fonts directory] [--world-partition declaration.json] [--cache|--no-cache] [--cache-dir directory]`);
+        console.error(`${error.message}\nUsage: npm run package:game -- "entry.vde" "NEW output directory" [--preset source|web|windows|linux|file.json] [--desktop] [--installer|--unpacked] [--check-save file] [--update-from previous-file|game-id [--full-only] [--sign-key private.cfkey] [--rollout 10,100@2027-01-03T16:00Z] [--publish|--publish-dir site-root]] [--channel name] [--stream|--inline] [--fonts directory] [--world-partition declaration.json] [--cache|--no-cache] [--cache-dir directory]`);
         process.exitCode = 1;
     }
 }

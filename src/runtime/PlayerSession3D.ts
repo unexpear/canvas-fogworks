@@ -97,7 +97,7 @@ export class PlayerSession3D {
         }), (doc, world) => {
             const key = arrived;
             if (!key) return world;
-            const opened = openCampaignLevel(doc, next, key, "3d", this.gameId);
+            const opened = openCampaignLevel(doc, next, key, "3d", this.gameId, world.collisionMeshes);
             next = opened.campaign;
             return opened.world3d ?? world;
         }).then(ok => {
@@ -148,7 +148,7 @@ export class PlayerSession3D {
                 throw new Error("The 3D player needs a level with a 3D camera.");
             }
             // Construct the simulation before publishing any part of the new playable state.
-            const fresh = world3DFrom(document), world = restore ? restore(document, fresh) : fresh;
+            const fresh = world3DFrom(document, staged.meshes), world = restore ? restore(document, fresh) : fresh;
             const selected = playerEntityId(document.nodes.values());
             const controlled = selected && world.bodies.get(selected)?.dynamic ? selected : null;
             const previous = this.active;

@@ -6,7 +6,8 @@
 
 import React from "react";
 import { Node } from "../core/document/Node";
-import { Asset3D, Collider3D, Light3D, Spatial3D, Vec3 } from "../core/document/Spatial3D";
+import { Asset3D, Collider3D, Light3D, Spatial3D, SPATIAL_3D_VALUE_MAX, Vec3 } from "../core/document/Spatial3D";
+import { BoneCollider3D, boneColliderError } from "../core/geometry/BoneCollision3D";
 import { fitMeshCollider3D } from "../core/geometry/MeshCollision3D";
 import { DEFAULT_CONVEX_PARTS, MAX_CONVEX_PARTS } from "../core/geometry/ConvexDecomposition3D";
 import { copySpatial3D } from "../renderer/Gizmo3D";
@@ -53,6 +54,49 @@ export interface ThreeDInspectorProps {
     onChange: (spatial: Spatial3D, coalesce?: boolean) => void;
 }
 
+function BoneBoxFields({ collider, write }: { collider: BoneCollider3D; write(next: BoneCollider3D): void }) {
+    const [selected, select] = React.useState(0);
+    const index = Math.min(selected, collider.bones.length - 1), bone = collider.bones[index];
+    const [draft, setDraft] = React.useState<Record<string, string>>({});
+    React.useEffect(() => setDraft({}), [bone]);
+    const update = (key: "center" | "halfExtents") => {
+        const vector = { ...bone[key] };
+        for (const axis of ["x","y","z"] as const) {
+            const value = draft[key + axis];
+            if (value !== undefined) vector[axis] = value === "" ? NaN : Number(value);
+        }
+        return vector;
+    };
+    const replace = (patch: Partial<typeof bone>): BoneCollider3D =>
+        ({ kind: "bones", bones: collider.bones.map((b,i) => i === index ? { ...b, ...patch } : b) });
+    const next = replace({ center: update("center"), halfExtents: update("halfExtents") });
+    const error = boneColliderError(next, SPATIAL_3D_VALUE_MAX);
+    return <>
+        <label style={labelStyle}>Bone
+            <select aria-label="Collision bone" value={index} style={selectStyle} onChange={e => select(Number(e.target.value))}>
+                {collider.bones.map((b,i) => <option key={b.joint} value={i}>
+                    {b.name ?? "Joint"} · {b.joint}{b.disabled ? " (off)" : ""}</option>)}
+            </select>
+        </label>
+        <label style={labelStyle}><input type="checkbox" aria-label="Enable bone box" checked={!bone.disabled}
+            disabled={!bone.disabled && collider.bones.every(b => b === bone || b.disabled)}
+            onChange={e => write(replace({ disabled: !e.target.checked }))} /> Enable box</label>
+        {(["center", "halfExtents"] as const).map(key => <div key={key} style={labelStyle}>
+            {key === "center" ? "Local center" : "Half size"} · X Y Z
+            <div style={{ ...gridStyle, gridTemplateColumns: "repeat(3, minmax(0, 1fr))" }}>
+                {(["x","y","z"] as const).map(axis => <input key={axis} type="number" step="any"
+                    aria-label={`Bone ${key === "center" ? "center" : "half size"} ${axis}`}
+                    value={draft[key+axis] ?? bone[key][axis]} style={{ ...selectStyle, boxSizing: "border-box" }}
+                    onChange={e => setDraft({ ...draft, [key+axis]: e.target.value })} />)}
+            </div>
+        </div>)}
+        {error && <small role="alert" style={{ color: "#ffc298" }}>{error}</small>}
+        <button type="button" disabled={!!error || !Object.keys(draft).length} style={selectStyle}
+            onClick={() => write(next)}>Apply bone box</button>
+        <small>Use joint-local units. Refitting replaces all box edits.</small>
+    </>;
+}
+
 function MeshCollision({ spatial, mesh, failure, onChange }: {
     spatial: Spatial3D;
     mesh?: MeshAsset3D;
@@ -83,7 +127,7 @@ function MeshCollision({ spatial, mesh, failure, onChange }: {
     };
     const fit = () => {
         if (!valid || failure || !mesh) return;
-        try { write(fitMeshCollider3D(mesh.instances, kind, distance, undefined, maxParts)); }
+        try { write(fitMeshCollider3D(mesh.instances, kind, distance, undefined, maxParts, mesh.motion)); }
         catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     };
     const button = { ...selectStyle, padding: "4px 2px", marginBottom: 0 };
@@ -91,12 +135,14 @@ function MeshCollision({ spatial, mesh, failure, onChange }: {
         {current && <div role="status" style={{ color: colors.text, overflowWrap: "anywhere" }}>
             {current.kind === "box" ? "Box size " + vector(current.halfExtents, 2)
                 : current.kind === "sphere" ? "Sphere radius " + format(current.radius)
+                : current.kind === "bones" ? <>Per-bone boxes · {current.bones.filter(b => !b.disabled).length} of {current.bones.length} active</>
                 : current.kind === "compound" ? <>Convex decomposition · {current.parts.length} {current.parts.length === 1 ? "hull" : "hulls"}
                     {current.parts.some(p => p.simplified) && " · Simplified"}
                     {current.parts.length === current.maxParts && " · At hull limit"}</>
                 : <>{current.simplified ? "Simplified convex hull" : "Convex hull"} · {current.vertices.length} vertices · {current.faces.length} faces</>}
-            <div>{current.center ? "Local center " + vector(current.center) : "Centered on pivot"}</div>
+            {current.kind !== "bones" && <div>{current.center ? "Local center " + vector(current.center) : "Centered on pivot"}</div>}
         </div>}
+        {current?.kind === "bones" && kind === "bones" && <BoneBoxFields collider={current} write={write} />}
         <div style={gridStyle}>
             <label style={labelStyle}>Shape
                 <select aria-label="Mesh collider shape" style={selectStyle} value={kind}
@@ -105,6 +151,7 @@ function MeshCollision({ spatial, mesh, failure, onChange }: {
                     <option value="sphere">Sphere</option>
                     <option value="convex">Convex hull</option>
                     <option value="compound">Convex decomposition</option>
+                    <option value="bones">Per-bone boxes</option>
                 </select>
             </label>
             <label style={labelStyle}>Padding
@@ -119,12 +166,13 @@ function MeshCollision({ spatial, mesh, failure, onChange }: {
         <div style={{ ...gridStyle, gridTemplateColumns: current ? "2fr 1fr" : "1fr" }}>
             <button type="button" style={button} disabled={!mesh || !!failure || !valid} onClick={fit}>
                 {!current ? "Generate collider" : current.kind === kind ? "Refit collider"
-                    : kind === "convex" ? "Replace with hull" : "Replace with " + kind}
+                    : kind === "convex" ? "Replace with hull" : kind === "bones" ? "Replace with bone boxes" : "Replace with " + kind}
             </button>
             {current && <button type="button" style={button} aria-label="Remove mesh collider" onClick={() => write()}>Remove</button>}
         </div>
         <div style={{ marginTop: 4, color: "#aaa", lineHeight: 1.4 }}>
             {failure ? "Reload the model before fitting. " + failure : !mesh ? "Load the model to generate collision."
+                : kind === "bones" ? "Fits a box per dominant joint on a skinned model. Boxes follow animation at every detail level. Refit after rig changes."
                 : "Fits the imported pose. Refit after model or unit changes. Animation and LOD switches leave the shape fixed."}
             {kind === "convex" && <div>One hull encloses the model, including gaps. Complex shapes use up to 26 supporting planes.</div>}
             {kind === "compound" && <div>Splits separate pieces and recesses into up to {MAX_CONVEX_PARTS} hulls.

@@ -9,6 +9,7 @@ import { loadAsset3D, rehydrateAssets3D, environment3DImportActions, loadEnviron
     rehydrateEnvironments3D } from "./Asset3DImportWorkflow";
 import { asset3DImportActions } from "./Asset3DImportWorkflow";
 import { createEmptyDocument } from "../core/document/Document";
+import { animatedTriangle } from "../core/examples/AnimatedTriangle";
 import { IDENTITY_TRANSFORM_3D, Spatial3D } from "../core/document/Spatial3D";
 import { fitMeshCollider3D } from "../core/geometry/MeshCollision3D";
 import { serializeDocument, deserializeDocument } from "../core/document/Serializer";
@@ -35,6 +36,23 @@ describe("3D asset import workflow", () => {
         dispatcher.undo();
         expect(dispatcher.getDocument().assets3d).toBeUndefined();
         expect(dispatcher.getDocument().nodes.size).toBe(0);
+    });
+
+    test("folder import fits per-bone boxes in the existing project units in one undoable edit", () => {
+        const doc = createEmptyDocument();
+        doc.assets3d = [{ id:"existing", kind:"mesh", source:"actor.glb", importSettings:{ unitScale:2, upAxis:"Z" } }];
+        const source = animatedTriangle();
+        let id = 0;
+        const plan = asset3DImportActions(doc,"actor.glb","Actor",() => "rig-" + ++id,[],
+            { kind:"bones", sourceInstances:source.instances, motion:source.motion });
+        const editor = new ActionDispatcher(doc);
+        expect(editor.dispatchAction(new TransactionAction(doc,"import-3d",plan.actions)).success).toBe(true);
+        const collider = editor.getDocument().nodes.get(plan.modelId)!.spatial3d!.collider;
+        expect(collider).toMatchObject({ kind:"bones", bones:[{ joint:1,
+            rest:[2,0,0,0, 0,0,-2,0, 0,2,0,0, 0,0,0,1], halfExtents:{x:.5,y:.5,z:.005}
+        }] });
+        editor.undo();
+        expect(editor.getDocument().nodes.size).toBe(0);
     });
 
     test("authors stable glTF material records and assigns them to primitive slots", () => {

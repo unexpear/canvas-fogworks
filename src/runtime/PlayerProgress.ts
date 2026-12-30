@@ -1,6 +1,7 @@
 /** @module PlayerProgress @description Versioned, bounded checkpoint progress shared by 2D/3D; no project data, executable code or filesystem paths. */
 import type { ReadonlyDocument } from "../core/document/Document";
-import type { World3DState } from "../core/runtime/World3D";
+import { FIXED_STEP_3D, type World3DState } from "../core/runtime/World3D";
+import { poseBoneBodies3D } from "../core/runtime/BodyContact3D";
 import { MAX_GAMEPLAY_SPAWNS, projectSpawns } from "../core/runtime/SpawnHierarchy";
 import type { WorldState } from "../core/runtime/World";
 import { applyCommands, spawnCommands2D, applyWorld, worldFrom } from "../core/runtime/World";
@@ -131,10 +132,12 @@ export function restoreProgress3D(doc: ReadonlyDocument, fresh: World3DState, pr
     const bodies = new Map(fresh.bodies);
     spawnBodies3D(all, progress.spawns, bodies);
     for (const id of progress.despawned) bodies.delete(id);
+    // A resumed level must not fire start rules again and duplicate already-saved spawns/counters.
+    world.time = FIXED_STEP_3D;
+    poseBoneBodies3D(all, bodies, world);
     world = respawnCheckpoint3D({ ...world, bodies });
     const live = materializeGameplay3D(doc, world);
-    // A resumed level must not fire start rules again and duplicate already-saved spawns/counters.
-    return { ...world, time: 1 / 60,behaviorState:{data:restoreGameplayData(live,progress.data),...(restoreBehaviors(live,progress.behaviors??[],1/60)??emptyBehaviorState()),spawned:progress.lifecycle?.spawned??progress.spawns.map(s=>s.id),retired:progress.lifecycle?.retired??[...progress.despawned]} };
+    return { ...world, behaviorState:{data:restoreGameplayData(live,progress.data),...(restoreBehaviors(live,progress.behaviors??[],world.time)??emptyBehaviorState()),spawned:progress.lifecycle?.spawned??progress.spawns.map(s=>s.id),retired:progress.lifecycle?.retired??[...progress.despawned]} };
 }
 export function captureProgress2D(world: WorldState, gameId: string, level: string, playerId: string): PlayerProgress {
     const player = world.bodies.get(playerId); if (!player) throw new Error("No live player to save.");

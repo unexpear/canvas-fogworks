@@ -13,11 +13,12 @@
 import {BlockoutShape,blockoutError} from "../geometry/Blockout3D";
 import { ConvexMesh3D, convexMeshError } from "../geometry/ConvexCollider3D";
 import { CompoundMesh3D, compoundMeshError } from "../geometry/ConvexDecomposition3D";
+import { BoneCollider3D, boneColliderError } from "../geometry/BoneCollision3D";
 import {SolidTree3D,solidTreeError} from "../geometry/SolidTree3D";
 import { Fog3D, fog3DError, LightString3D, lightString3DError, ParticleEmitter3D, particles3DError } from "./Effects3D";
 import type { ReadonlyNode } from "./SceneGraph";
 import type { ReadonlyDocument } from "./Document";
-import { MESH_RATIOS, type MeshLodLevel, parseLodLevels } from "../export/ExportPresets";
+import { MAX_LOD_PIXELS, MESH_RATIOS, type MeshLodLevel, parseLodLevels } from "../export/ExportPresets";
 
 export interface Vec3 { x: number; y: number; z: number }
 /** Quaternion component order matches glTF: x, y, z, w. */
@@ -62,6 +63,7 @@ export interface Renderable3D {
 
 /** Optional center is in node-local units. Older colliders remain centered at the pivot. */
 export type Collider3D =
+    | BoneCollider3D
     | { kind: "box"; halfExtents: Vec3; center?: Vec3 }
     | { kind: "sphere"; radius: number; center?: Vec3 }
     | ({ kind: "convex"; center?: Vec3 } & ConvexMesh3D)
@@ -92,6 +94,33 @@ export interface Spatial3D {
 
 export type Asset3DKind = "mesh" | "material" | "texture";
 
+/** Joint budget per skin, selected independently of any cooked triangle levels. */
+export interface SkeletalLodLevel { pixels: number; joints: number }
+export const DEFAULT_SKELETAL_LODS = [{ pixels: 160, joints: 16 }, { pixels: 64, joints: 8 }] as const;
+
+export function skeletalLodError(levels: readonly SkeletalLodLevel[]): string | null {
+    if (!Array.isArray(levels) || !levels.length || levels.length > DEFAULT_SKELETAL_LODS.length) {
+        return "Choose one or two skeletal LOD levels.";
+    }
+    let last: SkeletalLodLevel | undefined;
+    for (const level of levels) {
+        if (!level || typeof level !== "object" || Array.isArray(level) ||
+            ![Object.prototype, null].includes(Object.getPrototypeOf(level)) ||
+            Object.keys(level).some(key => key !== "pixels" && key !== "joints")) return "Invalid skeletal LOD level.";
+        if (!Number.isInteger(level.joints) || level.joints < 1 || level.joints > 128) {
+            return "Skeletal LOD joints must be a whole number from 1 to 128.";
+        }
+        if (!Number.isInteger(level.pixels) || level.pixels < 1 || level.pixels > MAX_LOD_PIXELS) {
+            return "Skeletal LOD diameter must be a whole number from 1 to " + MAX_LOD_PIXELS + " pixels.";
+        }
+        if (last && (last.joints <= level.joints || last.pixels <= level.pixels)) {
+            return "The second skeletal LOD needs fewer joints and a smaller diameter.";
+        }
+        last = level;
+    }
+    return null;
+}
+
 /** Recipes belong to a model or HDR source, independent of its placements. */
 export interface AssetImportSettings {
     unitScale?: number;
@@ -101,6 +130,8 @@ export interface AssetImportSettings {
     meshRatio?: typeof MESH_RATIOS[number];
     /** False suppresses new LOD generation. A list enables it even when the preset has it off. */
     lodLevels?: false | readonly MeshLodLevel[];
+    /** Schema 97. Omit to use every joint at all distances. */
+    skeletalLods?: readonly SkeletalLodLevel[];
     exposureEV?: number;
     flipHorizontal?: boolean;
 }
@@ -125,6 +156,7 @@ export function compactImportSettings(settings?: AssetImportSettings): AssetImpo
     if (settings.meshRatio !== undefined) result.meshRatio = settings.meshRatio;
     if (settings.lodLevels !== undefined) result.lodLevels = settings.lodLevels === false ? false
         : settings.lodLevels.map(({ ratio, error, pixels }) => ({ ratio, error, pixels }));
+    if (settings.skeletalLods) result.skeletalLods = settings.skeletalLods.map(({ pixels, joints }) => ({ pixels, joints }));
     if (settings.exposureEV !== undefined && settings.exposureEV !== 0) result.exposureEV = settings.exposureEV;
     if (settings.flipHorizontal) result.flipHorizontal = true;
     return Object.keys(result).length ? result : undefined;
@@ -140,7 +172,7 @@ export function importSettingsError(kind: Asset3DKind, source: string, settings?
     if (!settings || typeof settings !== "object" || Array.isArray(settings) ||
         ![Object.prototype, null].includes(Object.getPrototypeOf(settings))) return "Import settings must be an object.";
     if (kind === "mesh" && /\.gl(tf|b)$/i.test(source)) {
-        if (Object.keys(settings).some(k => !["unitScale", "upAxis", "animations", "meshRatio", "lodLevels"].includes(k))) {
+        if (Object.keys(settings).some(k => !["unitScale", "upAxis", "animations", "meshRatio", "lodLevels", "skeletalLods"].includes(k))) {
             return "Unknown model import setting.";
         }
         const { unitScale, upAxis, animations } = settings;
@@ -156,6 +188,7 @@ export function importSettingsError(kind: Asset3DKind, source: string, settings?
             try { parseLodLevels(settings.lodLevels); }
             catch (error) { return error instanceof Error ? error.message : "Invalid mesh LOD settings."; }
         }
+        if (settings.skeletalLods !== undefined) return skeletalLodError(settings.skeletalLods);
     } else if (kind === "texture" && /\.hdr$/i.test(source)) {
         if (Object.keys(settings).some(k => !["exposureEV", "flipHorizontal"].includes(k))) {
             return "Unknown HDR import setting.";
@@ -382,13 +415,17 @@ export function spatial3DError(spatial: unknown): string | null {
     if (s.collider !== undefined) {
         const collider = s.collider as Partial<Collider3D>;
         if (!collider || typeof collider !== "object" ||
-            (collider.kind !== "box" && collider.kind !== "sphere" && collider.kind !== "convex" && collider.kind !== "compound"))
-            return "spatial3d.collider.kind must be box, sphere, convex or compound";
+            (collider.kind !== "box" && collider.kind !== "sphere" && collider.kind !== "convex" && collider.kind !== "compound" && collider.kind !== "bones"))
+            return "spatial3d.collider.kind must be box, sphere, convex, compound or bones";
         if (collider.center !== undefined) {
             const centerErr = vec3Error("spatial3d.collider.center", collider.center);
             if (centerErr) return centerErr;
         }
-        if (collider.kind === "compound") {
+        if (collider.kind === "bones") {
+            if (!s.renderable) return "Per-bone collision requires an imported mesh.";
+            const err = boneColliderError(collider, SPATIAL_3D_VALUE_MAX);
+            if (err) return "spatial3d.collider " + err;
+        } else if (collider.kind === "compound") {
             const partsErr = compoundMeshError(collider, SPATIAL_3D_VALUE_MAX);
             if (partsErr) return "spatial3d.collider " + partsErr;
         } else if (collider.kind === "convex") {

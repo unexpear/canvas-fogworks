@@ -4,26 +4,76 @@
  */
 import React, { useState } from "react";
 import { updateFeedUrl, type GameBranding } from "../core/export/ExportPresets";
+import { MAX_ROLLOUT_STAGES, parseRollout, rolloutSummary, utcMinute, type GameRollout, type RolloutStage } from "../core/export/GameRollout";
 
 type PublishTarget = "https" | "folder";
+const day = 24 * 60 * 60 * 1000;
+const control: React.CSSProperties = { font: "inherit", padding: 5, width: "100%", boxSizing: "border-box",
+    color: "#f1f3fa", background: "#22243b", border: "1px solid #42435c", borderRadius: 4, colorScheme: "dark" };
+
+function RolloutFields({ plan, change, error, disabled }: {
+    plan: GameRollout; change: (value: GameRollout) => void; error?: string; disabled: boolean;
+}) {
+    const update = (index: number, edits: Partial<RolloutStage>) =>
+        change({ ...plan, stages: plan.stages.map((s, i) => i === index ? { ...s, ...edits } : s) });
+    const last = plan.stages.length - 1;
+    const add = () => {
+        const stages = [...plan.stages];
+        const before = stages[last - 1]?.percent ?? plan.initial;
+        const end = stages[last];
+        stages[last] = { ...end, percent: Math.floor((before + 100) / 2) };
+        stages.push({ percent: 100, at: utcMinute(Date.parse(end.at) + day) });
+        change({ ...plan, stages });
+    };
+    return <fieldset disabled={disabled} style={{ margin: 0, border: "1px solid #42435c", minWidth: 0, padding: 7 }}>
+        <legend>Release schedule · UTC</legend>
+        <small>Each stage adds players. Use 0% to delay the start. Requires a player with staged update support.</small>
+        <label style={{ display: "block", marginTop: 5 }}>Initial players (%)
+            <input style={control} aria-label="Initial rollout (%)" type="number" min={0} max={99}
+                value={Number.isFinite(plan.initial) ? plan.initial : ""}
+                onChange={e => change({ ...plan, initial: e.target.valueAsNumber })} />
+        </label>
+        {plan.stages.map((s, i) => <div key={i} style={{ margin: "8px 0", display: "grid", gap: 4, minWidth: 0 }}>
+            <label>Stage {i + 1} · total (%)
+                <input style={control} type="number" aria-label={`Stage ${i + 1} total (%)`}
+                    min={1} max={100} readOnly={i === last} value={Number.isFinite(s.percent) ? s.percent : ""}
+                    onChange={e => update(i, { percent: e.target.valueAsNumber })} />
+            </label>
+            <input type="datetime-local" aria-label={`Stage ${i + 1} time (UTC)`} style={{ ...control, minWidth: 0, fontSize: 11 }}
+                value={s.at.slice(0, -1)} onChange={e => update(i, { at: e.target.value + "Z" })} />
+            {i !== last && <button type="button" style={control}
+                onClick={() => change({ ...plan, stages: plan.stages.filter((_, n) => n !== i) })}>Remove stage {i + 1}</button>}
+        </div>)}
+        {plan.stages.length < MAX_ROLLOUT_STAGES && <button type="button" style={control}
+            disabled={!!error || (plan.stages[last - 1]?.percent ?? plan.initial) >= 99} onClick={add}>Add stage</button>}
+        <div style={{ marginTop: 6 }}>
+            {error ? <small role="alert" style={{ color: "#ffbfab" }}>{error}</small> : <small>{rolloutSummary(plan)}</small>}
+        </div>
+        <small>Check UTC times before signing. Published schedules are fixed.</small>
+    </fieldset>;
+}
 
 export function GameUpdatePanel({ branding, stream, disabled, onExport }: {
     branding?: GameBranding;
     stream: boolean;
     disabled: boolean;
-    onExport: (mode: "2d" | "3d", fromId: string, incremental: boolean, publish?: PublishTarget) => void;
+    onExport: (mode: "2d" | "3d", fromId: string, incremental: boolean, publish?: PublishTarget, rollout?: GameRollout) => void;
 }) {
     const [from, setFrom] = useState("");
     const [mode, select] = useState<"2d" | "3d">("2d");
     const [incremental, setIncremental] = useState(true);
     const [publish, setPublish] = useState<PublishTarget | "">("");
+    const [schedule, setSchedule] = useState<GameRollout>();
     let address;
     try { if (branding?.updates) address = updateFeedUrl(branding.updates); } catch { /* Incomplete preset. */ }
     const destination = address && publish || undefined;
     const id = from.trim();
     const invalid = id !== "" && !/^[a-f0-9]{64}$/.test(id);
-    const control: React.CSSProperties = { font: "inherit", padding: 5, width: "100%", boxSizing: "border-box",
-        color: "#f1f3fa", background: "#22243b", border: "1px solid #42435c", borderRadius: 4 };
+    let rollout: GameRollout | undefined, error: string | undefined;
+    if (address && schedule) {
+        try { rollout = parseRollout(schedule); }
+        catch (e) { error = (e as Error).message; }
+    }
     return <details style={{ margin: "10px 0", color: "#dadbe9", lineHeight: 1.45 }}>
         <summary style={{ color: "#9dccff", cursor: "pointer" }}>Desktop game update</summary>
         <div style={{ marginTop: 6, display: "grid", gap: 6, overflowWrap: "anywhere" }}>
@@ -49,6 +99,11 @@ export function GameUpdatePanel({ branding, stream, disabled, onExport }: {
                     : incremental ? "Choose the old HTML with its streams folder or a .cfupdate. A smaller .cfpatch ships alongside the full update when possible."
                     : "Export the full .cfupdate only."}</small>
                 {address && <>
+                    <label><input type="checkbox" checked={!!schedule} disabled={disabled} aria-label="Staged rollout"
+                        onChange={e => setSchedule(e.target.checked ? {
+                            initial: 10, stages: [{ percent: 100, at: utcMinute(Date.now() + day) }]
+                        } : undefined)} /> Staged rollout</label>
+                    {schedule && <RolloutFields plan={schedule} change={setSchedule} error={error} disabled={disabled} />}
                     <label>After signing
                         <select style={control} aria-label="Patch publishing" disabled={disabled} value={publish}
                             onChange={e => setPublish(e.target.value as PublishTarget | "")}>
@@ -62,8 +117,8 @@ export function GameUpdatePanel({ branding, stream, disabled, onExport }: {
                         : publish === "folder" ? "Choose the site root separately. Named channels use a subfolder."
                         : "Sign with the matching .cfkey. Upload the game files first and the signed JSON last."}</small>
                 </>}
-                <button style={control} disabled={disabled || invalid || (!!branding.updates && !address)}
-                    onClick={() => onExport(mode, id, !id && incremental, destination)}>
+                <button style={control} disabled={disabled || invalid || !!error || (!!branding.updates && !address)}
+                    onClick={() => onExport(mode, id, !id && incremental, destination, rollout)}>
                     {destination ? "Export and publish…" : "Export game update…"}
                 </button>
                 <small>Check saves before sharing. Players can apply either file from Game → Install update.</small>

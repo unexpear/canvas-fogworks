@@ -12,6 +12,11 @@ const [gameDir, file, fromGameId, toGameId, data, step] = process.argv.slice(2);
 const mode = JSON.parse(fs.readFileSync(path.join(gameDir, "package.json"), "utf8")).gameMode;
 app.setPath("appData", data);
 const fetched = [];
+// Check the same signed announcement before its first stage, then after it on the next launch.
+if (step === "scheduled") {
+    const now = Date.now, offset = now() - Date.parse("2024-12-31T00:00:00Z");
+    Date.now = () => now() - offset;
+}
 // Deliver the actual signed release over an in-memory transport. No external service is needed in CI.
 globalThis.fetch = async (url, options) => {
     assert.equal(options.redirect, "error");
@@ -25,7 +30,7 @@ globalThis.fetch = async (url, options) => {
     return fs.existsSync(target) ? new Response(fs.readFileSync(target)) : new Response(null, { status: 404 });
 };
 const slots = path.join(data, "canvas-fogworks-game", "player-progress");
-let current, error, confirmed = false;
+let current, error, restored, confirmed = false;
 app.on("browser-window-created", (_, win) => {
     win.show = () => {};
     const apply = win.setMenu.bind(win);
@@ -36,6 +41,10 @@ app.on("browser-window-created", (_, win) => {
 });
 dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [mode === "3d" ? file.replace(/\.cfupdate$/, ".cfpatch") : file] });
 dialog.showMessageBox = async (_, options) => {
+    if (options.title === "Automatic rollback" && options.type === "warning" && step === "activate" && mode === "2d") {
+        restored = options;
+        return { response: 0 };
+    }
     if (!options.buttons) error = new Error(options.message + " " + options.detail);
     else confirmed = true;
     return { response: 1 };
@@ -76,6 +85,13 @@ async function run() {
     if (mode === "3d") {
         assert.equal(current.menu.getMenuItemById(step === "beta" ? "channel-beta" : "channel-stable").checked, true);
     } else assert.ok(!current.menu.getMenuItemById("channel"));
+    if (step === "scheduled") {
+        await wait(() => current.menu.getMenuItemById("check").enabled);
+        assert.match(current.menu.getMenuItemById("update-status").label, /Scheduled/);
+        assert.deepEqual(fetched, ["3d-" + fromGameId + ".json"]);
+        assert.equal(await js('document.querySelector("header small").textContent'), "v2.1.3");
+        return;
+    }
     if (step === "beta" || step === "back") {
         await wait(() => current.menu.getMenuItemById("check").enabled);
         assert.equal(current.menu.getMenuItemById("automatic").checked, step === "beta");
@@ -120,7 +136,14 @@ async function run() {
         assert.equal(await js('document.getElementById("game-data").dataset.sha256'), toGameId);
         assert.equal(await js('document.getElementById("scene").dataset.presented'), "true");
     }
-    await change("rollback", "v2.1.3");
+    if (mode === "2d" && step === "activate") {
+        const failed = current.win;
+        failed.webContents.forcefullyCrashRenderer();
+        await wait(() => restored && current.win !== failed && failed.isDestroyed());
+        assert.match(restored.message, /v2\.1\.3/);
+        assert.match(restored.detail, /Automatic updates are paused/);
+        assert.equal(await js('document.querySelector("header small").textContent'), "v2.1.3");
+    } else await change("rollback", "v2.1.3");
     if (mode === "2d") {
         await progress("load");
         assert.ok(fs.existsSync(slot(toGameId)));

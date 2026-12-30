@@ -205,6 +205,7 @@ explicitly called the full gate. Every slice also obeys section 7's common defin
 **State:** partial; 2D/3D HTML export, editor packaging, branded Windows and Linux 2D and 3D desktop
 builds and per-user installers from the editor, [offline content updates and rollback](STANDALONE-PLAYER.md#desktop-game-updates-and-rollback),
 [signed HTTPS feeds with update channels and automatic patch publishing](STANDALONE-PLAYER.md#automatic-game-updates),
+[staged rollouts](STANDALONE-PLAYER.md#staged-rollouts) and [automatic startup rollback](STANDALONE-PLAYER.md#automatic-rollback),
 save checks against previous releases,
 custom font embedding, profile diagnostics, unsigned provenance, a clean-profile
 acceptance smoke, on-demand buffer/image/HDR chunks and `check:player-exe-evidence` exist. The
@@ -246,7 +247,9 @@ Schema 95 adds [per-model overrides](3D-FOUNDATION.md#per-mesh-lod-overrides).
 Indexed skins and morph targets support [pose-aware level selection](3D-FOUNDATION.md#animated-mesh-lods).
 Imports and existing placements can fit boxes, spheres, single hulls or
 [compound hulls](3D-FOUNDATION.md#keep-openings-clear-with-several-hulls).
-Fixed-pose collision and full vertex animation costs remain constraints.
+[Skeletal detail levels and bone boxes](DOCUMENT-SCHEMA.md#skeletal-detail-and-bone-collision-schema-97)
+let distant characters share joint motion while collision follows the source rig.
+Morph evaluation and vertex buffer costs remain constraints.
 Platform certification remains open.
 **Phases:** minimal F1; F4/F5. **Role:** tools/asset engineering.
 
@@ -255,7 +258,7 @@ Platform certification remains open.
   confinement and redistributable inclusion. Preserve IDs across relocation and reimport.
 - **Expansion:** incremental dependency graph, versioned derived-data cache, background
   jobs, cancellation, source-change detection, cache eviction, texture compression, mipmaps,
-  per-bone collision fitting, thumbnails, searchable content browser and reference repair.
+  collider editing for complex rigs, thumbnails, searchable content browser and reference repair.
   Add formats only with a documented fidelity matrix; never silently discard unsupported data.
 - **Depends:** document contracts, ENG-18 input limits, ENG-16 measurement; renderer/physics
   consumers define compiled formats rather than importers inventing incompatible copies.
@@ -374,7 +377,7 @@ an action held by another. Physical controller and touchscreen coverage remains 
 - **First slice:** automatic crossfades and component-instance playback are in place. Still open:
   animation events, state parameters, and root-motion policy coordinated with collision. Preserve existing 2D
   timeline and sprite timing; explicit behavior for interruption, looping and reversed speed.
-- **Expansion:** blend trees/spaces, layered/additive poses, skeletal LOD, IK, retargeting, rig editing,
+- **Expansion:** blend trees/spaces, layered/additive poses, IK, retargeting, rig editing,
   procedural controls, motion matching and facial workflows. GPU skinning of up to 16 joints matches the
   CPU reference; larger skins stay on the CPU. Morph weights are sampled before skinning.
 - **Depends:** ENG-03 events, ENG-05 movement, ENG-02 import fidelity, ENG-09 GPU capabilities.

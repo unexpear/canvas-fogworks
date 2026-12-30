@@ -77,6 +77,7 @@ function load(id: string, mode: "fresh" | "transition" | "restore" = "fresh", re
     const note = document.getElementById("progress-note");
     if (note) note.textContent = "";
     generation++; releaseHeldInput(); audio.stop(); level = id; doc = nextDoc; world = nextWorld; campaign = adopted;
+    delete status.dataset.state;
     controlled = playerEntityId(doc.nodes.values()); accumulator = 0;
     bounds = playBounds(contentBounds(computeGeometry(doc)), doc.screen);
     viewport = { x: bounds?.x ?? 0, y: bounds?.y ?? 0, zoom: 1 };
@@ -151,7 +152,7 @@ function frame(now: number) {
         emitCanvas(canvas.getContext("2d")!, { ...model, grid: { ...model.grid, lines: [] }, overlay: [] });
         canvas.dataset.time = String(world.time); canvas.dataset.outcome = world.outcome;
         if (running && world.outcome !== "running") { status.textContent = `${world.outcome}. Restart or respawn to play again.`; running = false; }
-    } catch (error) { running = false; status.textContent = `Game stopped: ${String(error)}`; }
+    } catch (error) { running = false; status.dataset.state = "error"; status.textContent = `Game stopped: ${String(error)}`; }
     requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);

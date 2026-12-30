@@ -6,7 +6,7 @@ player as ordinary authored nodes. The exporter omits the template library and i
 travel with the game. The offline player reconstructs their runtime copies from ordered
 progress records without reading scene source files. The package format is unchanged.
 
-<!-- describes: src/runtime/GameFeed.ts, src/runtime/GamePatch.ts, src/player3d/AutomaticUpdates.ts, src/player3d/PatchSource.ts, src/electron/updateKeys.js, scripts/game-update-key.js, src/runtime/GameUpdate.ts, src/runtime/GameProvenance.ts, src/electron/GameUpdateExport.ts, src/player3d/DesktopUpdates.ts, scripts/smoke-desktop-update.js, src/electron/GameInstaller.ts, build/gameInstallerTools.cjs, src/electron/SaveCompatibility.ts, src/core/export/PlayerBranding.ts, src/electron/DesktopExport.ts, src/electron/GameBranding.ts, src/electron/GamePackager.ts, src/player, scripts/smoke-desktop.js, src/core/export/ExportPresets.ts, src/app/ExportPresetPanel.tsx, src/electron/GameAssetCook.ts, src/electron/GamePackageExport.ts, src/player3d, src/runtime/PackageProfile.ts, src/app/ElectronAPI.ts, scripts/package-game.js, scripts/playerExeEvidence.js, scripts/check-player-exe-evidence.js, scripts/packageSignature.js, scripts/check-package-signature.js, scripts/check-world-partition.js, scripts/smoke-player.js, scripts/smoke-player-blockout.js, scripts/smoke-player-acceptance.js, scripts/smoke-player-startup.js, package.json, src/player3d/UpdateChannels.ts, src/electron/GamePublishing.ts, src/electron/GameUpdatePublish.ts, scripts/publish-game.js -->
+<!-- describes: src/runtime/GameFeed.ts, src/runtime/GamePatch.ts, src/player3d/AutomaticUpdates.ts, src/player3d/PatchSource.ts, src/electron/updateKeys.js, scripts/game-update-key.js, src/runtime/GameUpdate.ts, src/runtime/GameProvenance.ts, src/electron/GameUpdateExport.ts, src/player3d/DesktopUpdates.ts, scripts/smoke-desktop-update.js, src/electron/GameInstaller.ts, build/gameInstallerTools.cjs, src/electron/SaveCompatibility.ts, src/core/export/PlayerBranding.ts, src/electron/DesktopExport.ts, src/electron/GameBranding.ts, src/electron/GamePackager.ts, src/player, scripts/smoke-desktop.js, src/core/export/ExportPresets.ts, src/app/ExportPresetPanel.tsx, src/electron/GameAssetCook.ts, src/electron/GamePackageExport.ts, src/player3d, src/runtime/PackageProfile.ts, src/app/ElectronAPI.ts, scripts/package-game.js, scripts/playerExeEvidence.js, scripts/check-player-exe-evidence.js, scripts/packageSignature.js, scripts/check-package-signature.js, scripts/check-world-partition.js, scripts/smoke-player.js, scripts/smoke-player-blockout.js, scripts/smoke-player-acceptance.js, scripts/smoke-player-startup.js, package.json, src/player3d/UpdateChannels.ts, src/electron/GamePublishing.ts, src/electron/GameUpdatePublish.ts, scripts/publish-game.js, src/core/export/GameRollout.ts, src/player3d/UpdateTrial.ts, src/player3d/updateMenu.js, src/app/GameUpdatePanel.tsx -->
 <!-- Reviewed 2026-12-19. Version tags now package the editor. Standalone game packaging and its Windows acceptance requirements are unchanged. -->
 <!-- re-read 2026-10-20: the 3D player draws schema 91 fog, particle emitters and light strings through the same buildFrame3D and emitWebGL3D path as the editor. Package version 1 and the EXE evidence gate are unchanged. F1 stays open. -->
 <!-- re-read 2026-10-04: the editor can author save migrations on the document. Provenance stamps null publisher, signature and certificate. check:package-signature fail-closes when any of those are missing. --world-partition attaches a caller-supplied cell table after --stream. The packaged player does not page those cells from the camera. Package version 1 and the EXE evidence gate are unchanged. F1 stays open. -->
@@ -257,6 +257,44 @@ updates, rollback history and automatic update preferences. Switching back
 restores that channel's state. A new channel starts at the bundled game.
 Publish an update for that starting game ID so new players can join it.
 
+### Staged rollouts
+
+Ship a desktop player with rollout support before scheduling an update.
+Older players reject staged announcements, even after the final date.
+Keep **Staged rollout** off for immediate delivery to both older and newer
+players. Test your schedule on a preview channel first.
+
+1. Open **Folders → Export → Desktop game update** with a signed feed
+   configured. Enable **Staged rollout** and set **Initial players (%)**.
+   The default starts at 10% and reaches everyone after one day. Enter 0%
+   to hold downloads until a scheduled launch.
+2. Set each stage's UTC date, time and **total** percentage. **Add stage**
+   splits the final increase and moves full availability back by a day.
+   Percentages increase in whole numbers. The last stage reaches 100%.
+3. Check the summary, including how many players qualify now. Use
+   **Export and publish…** to publish the whole schedule once. The signature
+   fixes the dates and percentages. A retry reuses the same signed schedule.
+   Keep this release's files alongside previous releases.
+
+For example, this 3D CLI command starts with approximately 5% of players,
+expands to 40% at noon UTC on January 2 and reaches everyone at noon UTC
+on January 4. Replace the dates with your planned UTC times.
+
+```sh
+npm run package:game -- game.vde build-1.2 --preset copper.json --stream \
+  --channel stable --update-from build-1.1/app/game.html \
+  --sign-key /private/copper.cfkey \
+  --rollout '5,40@2027-01-02T12:00Z,100@2027-01-04T12:00Z' --publish
+```
+
+The player checks on launch and when you choose **Game → Check for
+updates…**. A local random value assigns this installation to a group for
+each release and channel. No identifier goes to the server. Small groups
+will vary from the requested share. Until eligible, players see the scheduled
+time in local time and fetch only the announcement. The player uses its
+system clock and rechecks eligibility before using a queued download.
+Local installation from a file remains a separate, manual choice.
+
 ### Publish signed updates
 
 In **Desktop game update**, keep **Include incremental patch** enabled.
@@ -303,6 +341,21 @@ For a 2D export, supply its `2d-<previous-game-id>.json` instead. Include
 `--publish-dir` on retries to a site folder. Keep the full file and any
 patch beside the announcement. This workflow ships game content. Distribute
 a new desktop build to upgrade the native player or change channel choices.
+
+### Automatic rollback
+
+New desktop players monitor an update during the first 30 seconds after
+activation, including updates installed manually. The previous build stays
+available until the new one draws its first frame. A renderer crash, a
+reported player failure or an unanswered health check lasting 15 seconds
+during startup triggers recovery. If the entire process stops before the
+check finishes, recovery runs on the next launch. A normal quick quit
+confirms the update.
+
+The player restores the last working version or the bundled game and
+pauses automatic updates in that channel. Check your progress before
+turning updates back on. Saves from the failed version remain in their
+own slots. If an issue appears later, use **Game → Roll back…**.
 
 ### Install or roll back
 

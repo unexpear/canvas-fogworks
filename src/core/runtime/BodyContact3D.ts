@@ -1,16 +1,40 @@
 /** @module BodyContact3D @description Runtime collision projection from local solid parts and current parent transforms. */
-import type {Body3D} from "./World3D";
+import type {Body3D,World3DState} from "./World3D";
 import type {ReadonlyDocument} from "../document/Document";
-import {Transform3D,Vec3,IDENTITY_TRANSFORM_3D} from "../document/Spatial3D";
+import {Transform3D,Vec3,IDENTITY_TRANSFORM_3D,SPATIAL_3D_VALUE_MAX} from "../document/Spatial3D";
+import {boneSampler3D} from "../geometry/BoneCollision3D";
+import {applyMotionFades,stepMotionFades} from "./AnimationPlayback";
 import {generateBlockout} from "../geometry/Blockout3D";
 import {solidTreeGeometry3D} from "../geometry/SolidTree3D";
 import {nodeMatrix,multiplyMat4} from "../import/Gltf";
 import {transformedHull3D} from "./ConvexContact3D";
 import {CollisionShape3D,contact3D} from "./Collision3D";
+import {contactMeshes3D} from "./CompoundContact3D";
 
 const identity=nodeMatrix({});
 const unitBox=generateBlockout({kind:"box",width:2,height:2,depth:2}).parts[0];
 const centeredBox={...unitBox,vertices:unitBox.vertices.map(v=>[v[0],v[1]-1,v[2]] as const)};
+/** Project only the newly created or advanced bodies. The simulation samples
+ * the full source rig at the same clock and blend as the corresponding frame. */
+export function poseBoneBodies3D(doc: ReadonlyDocument, bodies: Map<string, Body3D>,
+    clock: Pick<World3DState, "time" | "collisionMeshes" | "motionFades">, ids: Iterable<string> = bodies.keys(),
+    diagnostics?: string[]) {
+    let sample: ReturnType<typeof boneSampler3D> | undefined;
+    for (const id of ids) {
+        const body = bodies.get(id);
+        if (body?.collider?.kind !== "bones") continue;
+        if (!sample) {
+            sample = boneSampler3D(clock.time, SPATIAL_3D_VALUE_MAX);
+            doc = applyMotionFades(doc, stepMotionFades(doc, clock.motionFades, clock.time), clock.time);
+        }
+        const spatial = doc.nodes.get(id)?.spatial3d;
+        const mesh = spatial?.renderable && clock.collisionMeshes?.get(spatial.renderable.meshAssetId);
+        const { parts, fallback } = sample(body.collider, mesh?.motion, spatial?.animation);
+        if (fallback && diagnostics && diagnostics.length < 32)
+            diagnostics.push(id + ": unavailable bone pose, using saved rest boxes. Check the rig and refit.");
+        bodies.set(id, { ...body, boneParts: parts });
+    }
+}
 function matrix(t:Transform3D):number[]{
     const {position:p,rotation:q,scale:s}=t;
     return nodeMatrix({translation:[p.x,p.y,p.z],rotation:[q.x,q.y,q.z,q.w],scale:[s.x,s.y,s.z]});
@@ -76,8 +100,8 @@ function worldShape(bodies:ReadonlyMap<string,Body3D>,body:Body3D):CollisionShap
     const c=body.collider?.center;
     // Keep the actor origin unchanged for children, camera motion and gameplay.
     const m=c?multiplyMat4(world,nodeMatrix({translation:[c.x,c.y,c.z]})):world;
-    if(body.collider?.kind==="convex")return {...body,convexParts:[transformedHull3D(body.collider,m)]};
-    if(body.collider?.kind==="compound")return {...body,convexParts:body.collider.parts.map(p=>transformedHull3D(p,m))};
+    if(body.collider?.kind==="convex" || body.collider?.kind==="compound" || body.collider?.kind==="bones")
+        return {...body,convexParts:contactMeshes3D(body).map(p=>transformedHull3D(p,m))};
     if(body.collider?.kind==="box"){
         const h=body.collider.halfExtents,scaled=multiplyMat4(m,nodeMatrix({scale:[h.x,h.y,h.z]}));
         return {...body,convexParts:[transformedHull3D(centeredBox,scaled)]};

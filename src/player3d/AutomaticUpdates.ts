@@ -2,12 +2,13 @@
  * @module AutomaticUpdates
  * @description Native desktop update delivery. Check a pinned HTTPS directory, prefer a signed delta and keep the current session intact.
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
 import { parseUpdateFeed, updateFeedUrl, type UpdateFeed } from "../core/export/ExportPresets";
+import { waitUntil } from "../core/export/GameRollout";
 import { checkSaveCompatibility, type SaveBuild } from "../electron/SaveCompatibility";
-import { announcementFile, ANNOUNCEMENT_LIMIT, verifyAnnouncement, verifyDownload, type Download } from "../runtime/GameFeed";
+import { announcementFile, ANNOUNCEMENT_LIMIT, verifyAnnouncement, verifyDownload, type Announcement, type Download } from "../runtime/GameFeed";
 import { UPDATE_LIMIT, type GameUpdate } from "../runtime/GameUpdate";
 import { isGamePatch } from "../runtime/GamePatch";
 import type { DesktopUpdates } from "./DesktopUpdates";
@@ -16,6 +17,7 @@ const { readBounded } = require("../electron/readBounded") as {
     readBounded(file: string, max: number, reason?: string): Promise<Buffer>
 };
 const PAUSED = "automatic-updates-off";
+const ACTIVATING = "automatic-update-starting";
 const { createProgressFile } = require("./progressFile");
 const QUEUE = "next-launch";
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
@@ -59,14 +61,45 @@ async function request(url: URL, limit: number, signal: AbortSignal, fetcher: ty
 
 export type Delivery = { announcement: Buffer; bytes: Buffer; update: GameUpdate; patched: boolean };
 
+/** Random per installation and channel. No machine identifiers, cookies or cohort headers. */
+async function rolloutBucket(directory: string, gameId: string) {
+    const path = join(directory, "rollout-seed");
+    let seed = await readLocal(path, 32);
+    if (!seed) {
+        const generated = randomBytes(32);
+        try {
+            await fs.writeFile(path, generated, { flag: "wx", mode: 0o600, flush: true });
+            seed = generated;
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+            seed = await readLocal(path, 32);
+        }
+    }
+    if (seed?.length !== 32) throw new Error("Invalid local rollout seed.");
+    const hash = createHash("sha256").update(seed).update(gameId).digest();
+    return Math.floor(hash.readUInt32LE(0) * 100 / 2 ** 32);
+}
+
 export class AutomaticUpdates {
     private readonly feed: UpdateFeed;
+    rolloutStatus?: string;
     constructor(private readonly store: DesktopUpdates, config: UpdateFeed,
                 private readonly bundled: () => Promise<SaveBuild>, private readonly fetcher = fetch) {
         this.feed = parseUpdateFeed(config);
     }
 
     private current() { return { ...this.store.original, ...this.store.current }; }
+
+    private async eligible(release: Announcement): Promise<boolean> {
+        const plan = release.rollout;
+        const now = Date.now();
+        if (!plan || now >= Date.parse(plan.stages[plan.stages.length - 1].at)) return true;
+        const bucket = await rolloutBucket(await this.store.checkedDirectory(), release.gameId);
+        const at = waitUntil(plan, bucket, now);
+        if (!at) return true;
+        this.rolloutStatus = "v" + release.version + " · Scheduled for " + new Date(at).toLocaleString();
+        return false;
+    }
 
     private validate(announcement: Buffer, bytes: Buffer, patched: boolean): Delivery {
         const release = verifyAnnouncement(announcement, this.feed, this.current());
@@ -79,6 +112,7 @@ export class AutomaticUpdates {
     }
 
     async download(signal: AbortSignal): Promise<Delivery | null> {
+        this.rolloutStatus = undefined;
         const current = this.current();
         const folder = updateFeedUrl(this.feed);
         const url = (name: string) => new URL(name, folder);
@@ -86,6 +120,8 @@ export class AutomaticUpdates {
             ANNOUNCEMENT_LIMIT, signal, this.fetcher, true);
         if (!announcement) return null;
         const release = verifyAnnouncement(announcement, this.feed, current);
+        signal.throwIfAborted();
+        if (!await this.eligible(release)) return null;
         const file = async (item: Download) => {
             const bytes = await request(url(item.name), item.bytes, signal, this.fetcher);
             if (!bytes) throw new Error("Missing update file.");
@@ -106,18 +142,46 @@ export class AutomaticUpdates {
         return this.validate(announcement, await file(release.full), false);
     }
 
+    async activationPending() {
+        return !!(await readLocal(join(await this.store.checkedDirectory(), ACTIVATING), 36));
+    }
+
     async enabled() {
-        return !(await readLocal(join(await this.store.checkedDirectory(), PAUSED), 16));
+        const dir = await this.store.checkedDirectory();
+        return !(await readLocal(join(dir, PAUSED), 16)) && !(await readLocal(join(dir, ACTIVATING), 36));
+    }
+
+    /** Disarm the queue before even trying the first frame. If the process
+     * exits here, an explicit re-enable is required. A successful activation
+     * may remove only its own temporary pause, never another player's choice. */
+    async beginActivation() {
+        const marker = join(await this.store.checkedDirectory(), ACTIVATING);
+        const token = randomUUID();
+        await fs.writeFile(marker, token, { flag: "wx", mode: 0o600, flush: true });
+        await this.discard();
+        return async () => {
+            await this.store.checkedDirectory();
+            if ((await readLocal(marker, 36))?.toString() === token) {
+                await fs.unlink(marker).catch(error => { if (!missing(error)) throw error; });
+            }
+            return this.enabled();
+        };
     }
 
     async setEnabled(enabled: boolean) {
-        const flag = join(await this.store.checkedDirectory(), PAUSED);
+        const dir = await this.store.checkedDirectory();
+        const flag = join(dir, PAUSED);
         if (enabled) {
+            if (await this.activationPending()) {
+                await this.discard();
+                await fs.unlink(join(dir, ACTIVATING)).catch(error => { if (!missing(error)) throw error; });
+            }
             await fs.unlink(flag).catch(error => { if (!missing(error)) throw error; });
         } else {
             await fs.writeFile(flag, "off\n", { flag: "wx", mode: 0o600, flush: true })
                 .catch(error => { if (error.code !== "EEXIST") throw error; });
             await this.discard();
+            await fs.unlink(join(dir, ACTIVATING)).catch(error => { if (!missing(error)) throw error; });
         }
     }
 
@@ -152,7 +216,10 @@ export class AutomaticUpdates {
         if (!data) return null;
         if (data.length < 4 || data.readUInt32LE(0) > ANNOUNCEMENT_LIMIT) throw new Error("Damaged queued update.");
         const end = 4 + data.readUInt32LE(0);
-        return this.validate(data.subarray(4, end), data.subarray(end), false);
+        const announcement = data.subarray(4, end);
+        // A restored profile or corrected system clock can move a queued build back outside its window.
+        if (!await this.eligible(verifyAnnouncement(announcement, this.feed, this.current()))) return null;
+        return this.validate(announcement, data.subarray(end), false);
     }
 }
 

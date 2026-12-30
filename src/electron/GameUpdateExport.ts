@@ -3,6 +3,7 @@
  * @description Build complete game updates, optional incremental patches and signed announcements.
  */
 import { sign } from "node:crypto";
+import { parseRollout, rolloutSummary, type GameRollout } from "../core/export/GameRollout";
 import { desktopIdentity, parseGameBranding, updateFeedUrl, type GameBranding } from "../core/export/ExportPresets";
 import { announcementFile, describeDownload, downloadName, type Announcement } from "../runtime/GameFeed";
 import { createGamePatch } from "../runtime/GamePatch";
@@ -46,9 +47,11 @@ async function predecessor(build: SaveBuild, branding: GameBranding, previous: s
 
 /** Only the main process file picker and CLI can supply paths here. */
 export async function prepareGameUpdate(build: SaveBuild, branding: GameBranding | undefined, previous: string,
-                                        options: { signingKey?: string; incremental?: boolean } = {}) {
+                                        options: { signingKey?: string; incremental?: boolean; rollout?: GameRollout } = {}) {
     if (!branding) throw new Error("Set a game title and version in Custom game branding to create an update.");
     const { title, version, updates } = parseGameBranding(branding);
+    const rollout = options.rollout === undefined ? undefined : parseRollout(options.rollout);
+    if (rollout && !updates) throw new Error("Staged rollouts require a signed automatic update feed.");
     if (version === "0.0.0") throw new Error("Increase the game version before exporting an update.");
     if (updates && !options.signingKey) throw new Error("Choose this game's private signing key with --sign-key.");
     if (!updates && options.signingKey) throw new Error("Set up automatic updates in the preset before signing.");
@@ -74,9 +77,11 @@ export async function prepareGameUpdate(build: SaveBuild, branding: GameBranding
                 (100 * (1 - delta.length / bytes.length)).toFixed(1) + "% (" + delta.length + " of " + bytes.length + " bytes).";
         } else message += " Full update only. The patch would not save space.";
     } else if (options.incremental !== false) message += " Full update only. A patch needs the previous HTML or full update.";
+    if (rollout) message += " " + rolloutSummary(rollout) + ".";
     const summary = message;
     if (updates && key) {
-        const release: Announcement = { format: "canvas-fogworks-game-feed-v1", url: updates.url,
+        const release: Announcement = { format: rollout ? "canvas-fogworks-game-feed-v2" : "canvas-fogworks-game-feed-v1",
+            url: updates.url, ...(rollout && { rollout }),
             ...(updates.channel && { channel: updates.channel }),
             ...identity, full: describeDownload(filename, bytes), ...(patch && { patch }) };
         const signature = sign(null, Buffer.from(JSON.stringify(release)), key).toString("base64");

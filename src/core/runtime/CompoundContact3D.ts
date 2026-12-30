@@ -3,6 +3,8 @@ import type {CollisionShape3D,Contact3D} from "./Collision3D";
 import {ConvexHull3D,ContactSphere3D,convexContact3D,sphereConvexContact3D,transformedHull3D} from "./ConvexContact3D";
 import {generateBlockout} from "../geometry/Blockout3D";
 import {MAX_CONVEX_PARTS} from "../geometry/ConvexDecomposition3D";
+import {MAX_BONE_BOXES, boneSampler3D} from "../geometry/BoneCollision3D";
+import {SPATIAL_3D_VALUE_MAX} from "../document/Spatial3D";
 import {colliderCenter3D} from "../geometry/MeshCollision3D";
 import {nodeMatrix} from "../import/Gltf";
 type V=[number,number,number];
@@ -14,6 +16,17 @@ function bounds(hull:ConvexHull3D):Bound{
     const min:V=[Infinity,Infinity,Infinity],max:V=[-Infinity,-Infinity,-Infinity];
     for(const vertex of hull.vertices)for(let i=0;i<3;i++){min[i]=Math.min(min[i],vertex[i]);max[i]=Math.max(max[i],vertex[i]);}
     return {min,max};
+}
+export function contactMeshes3D(shape: CollisionShape3D) {
+    const { collider } = shape;
+    if (collider?.kind === "bones") {
+        const meshes = shape.boneParts ?? boneSampler3D(0, SPATIAL_3D_VALUE_MAX)(collider).parts;
+        if (!meshes.length || meshes.length > MAX_BONE_BOXES) throw new Error("Invalid bone box count.");
+        return meshes;
+    }
+    const meshes=collider?.kind==="compound"?collider.parts:[collider?.kind==="convex"?collider:centeredBox];
+    if(!meshes.length||meshes.length>MAX_CONVEX_PARTS)throw new Error("Invalid convex part count.");
+    return meshes;
 }
 function parts(shape:CollisionShape3D):Part[]{
     if(shape.convexParts!==undefined){
@@ -29,9 +42,7 @@ function parts(shape:CollisionShape3D):Part[]{
     }
     const half=collider.kind==="box"?collider.halfExtents:{x:1,y:1,z:1};
     const transform=nodeMatrix({translation:[p.x,p.y,p.z],rotation:[q.x,q.y,q.z,q.w],scale:[s.x*half.x,s.y*half.y,s.z*half.z]});
-    const meshes=collider.kind==="compound"?collider.parts:[collider.kind==="convex"?collider:centeredBox];
-    if(!meshes.length||meshes.length>MAX_CONVEX_PARTS)throw new Error("Invalid convex part count.");
-    return meshes.map(mesh=>{
+    return contactMeshes3D(shape).map(mesh=>{
         const hull=transformedHull3D(mesh,transform);
         return {hull,bounds:bounds(hull)};
     });

@@ -414,6 +414,8 @@ export function migrateIfNeeded(raw: any, currentSchema: string = SCHEMA_VERSION
     if (version === "94") { raw = { ...raw, version: "95" }; version = "95"; }
     // 95 -> 96: keep all existing collider shapes and fit settings unchanged.
     if (version === "95") { raw = { ...raw, version: "96" }; version = "96"; }
+    // 96 -> 97: bone reduction and bone colliders are opt-in.
+    if (version === "96") { raw = { ...raw, version: "97" }; version = "97"; }
 
     // 4. Fully migrated?
     if (version === currentSchema) {

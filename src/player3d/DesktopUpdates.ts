@@ -9,6 +9,7 @@ import { parseUpdateFeed, type UpdateFeed } from "../core/export/ExportPresets";
 import { compareGameVersions, readGameUpdate, UPDATE_LIMIT, type GameUpdate } from "../runtime/GameUpdate";
 import { applyGamePatch, isGamePatch } from "../runtime/GamePatch";
 import type { SaveBuild } from "../electron/SaveCompatibility";
+import { stageTrial, trialState, TRIAL } from "./UpdateTrial";
 const { readBounded } = require("../electron/readBounded") as { readBounded(file: string, max: number, message: string): Promise<Buffer> };
 
 export type Release = { gameId: string; version: string };
@@ -29,9 +30,10 @@ export async function readUpdateFile(file: string) {
     return readBounded(file, UPDATE_LIMIT, "The game update exceeds the file limit.");
 }
 
-/** A slot directory is immutable once published. Rename of a new, nonempty
- * directory makes the entire update visible together and excludes a competing
- * writer for that same generation. Player saves never live under this root. */
+/** A slot's payload and fallback are immutable once published. The optional
+ * health marker is cleared on confirmation. A new, nonempty directory makes
+ * each update visible together and excludes competing writers for that
+ * generation. Player saves never live under this root. */
 export class DesktopUpdates {
     readonly directory: string;
     private readonly parent: string;
@@ -39,6 +41,8 @@ export class DesktopUpdates {
     private selected = 0;
     private active: Release;
     private busy = false;
+    private recovering = false;
+    private confirmation?: () => void;
 
     constructor(profile: string, readonly original: Original, channel?: UpdateFeed) {
         const { title, mode, gameId, version } = original;
@@ -57,6 +61,7 @@ export class DesktopUpdates {
     }
 
     get current(): Release { return this.active; }
+    get confirmStartup() { return this.confirmation; }
 
     private async slots(create = false) {
         for (const dir of [this.parent, this.directory]) {
@@ -122,26 +127,72 @@ export class DesktopUpdates {
 
     /** Try the latest commit, the retained working version, then the immutable
      * bundled game. A private stage from an interrupted update is never opened. */
-    async start<T>(open: Open<T>) {
+    async start<T>(open: Open<T>, pauseUpdates?: () => Promise<void>) {
         const warnings: string[] = [];
         const slots = await this.slots().catch(error => {
             warnings.push(error.message);
             return [];
         });
         this.head = slots[0] ?? 0;
-        for (const id of [this.head, await this.fallback(this.head, slots)]) {
-            if (!id) break;
+        if (!this.head) {
+            this.select(0, null);
+            return { player: await open(null), warnings };
+        }
+        const state = await trialState(join(this.directory, slot(this.head))).catch(() => "interrupted");
+        if (state === "live") throw new Error("Another window is checking this game update. Try again shortly.");
+        if (state === "confirmed") {
             try {
-                const { update } = await this.load(id);
+                const { update } = await this.load(this.head);
                 const player = await open(update);
-                this.select(id, update);
+                this.select(this.head, update);
                 return { player, warnings };
             } catch (error) {
                 warnings.push(error instanceof Error ? error.message : String(error));
             }
+        } else warnings.push("The previous launch ended before the updated game finished its startup checks.");
+        return this.restore(slots, open, warnings, pauseUpdates, state === "interrupted");
+    }
+
+    /** The same fallback path handles renderer failures and interrupted desktop
+     * processes. Pause delivery before committing a rollback so a crash cannot
+     * create an install-fail-download loop. Never open the failed candidate. */
+    async recover<T>(open: Open<T>, reason: string, pauseUpdates?: () => Promise<void>) {
+        if (!this.confirmation || this.busy) throw new Error("The update being checked has changed.");
+        this.confirmation = undefined;
+        this.recovering = true;
+        try {
+            return await this.restore(await this.snapshot(), open, [reason], pauseUpdates, true);
+        } finally { this.recovering = false; }
+    }
+
+    private async restore<T>(slots: number[], open: Open<T>, warnings: string[],
+                             pauseUpdates?: () => Promise<void>, persist = false) {
+        const previous = await this.fallback(this.head, slots);
+        for (const id of previous ? [previous, 0] : [0]) {
+            let candidate: Candidate;
+            let player: T;
+            try {
+                candidate = await this.load(id);
+                player = await open(candidate.update);
+            } catch (error) {
+                if (!id) throw error;
+                warnings.push(error instanceof Error ? error.message : String(error));
+                continue;
+            }
+            this.select(id, candidate.update);
+            if (persist || pauseUpdates) {
+                try {
+                    await pauseUpdates?.();
+                    // The fallback already reached its first frame. Keep that
+                    // window alive even if storage no longer accepts writes.
+                    await this.activate(candidate, async () => null, true);
+                } catch (error) {
+                    warnings.push("Could not save rollback. " + (error instanceof Error ? error.message : String(error)));
+                }
+            }
+            return { player, warnings, rolledBack: true };
         }
-        this.select(0, null);
-        return { player: await open(null), warnings };
+        throw new Error("Cannot start the bundled game.");
     }
 
     private async snapshot() {
@@ -166,8 +217,10 @@ export class DesktopUpdates {
         return applyGamePatch(update ? update.build : await bundled(), input);
     }
 
-    async install<T extends { destroy(): void }>(bytes: Buffer, open: Open<T>) {
-        return this.activate({ bytes, update: this.inspect(bytes) }, open);
+    async install<T extends { destroy(): void }>(bytes: Buffer, open: Open<T>, options: { checkStartup?: boolean } = {}) {
+        if (this.recovering) throw new Error("Automatic rollback is already in progress.");
+        if (this.confirmation) throw new Error("Wait for the current game update to finish its startup checks.");
+        return this.activate({ bytes, update: this.inspect(bytes) }, open, false, options.checkStartup);
     }
 
     async previous(): Promise<Release> {
@@ -183,6 +236,7 @@ export class DesktopUpdates {
     }
 
     async rollback<T extends { destroy(): void }>(target: Release, open: Open<T>) {
+        if (this.recovering) throw new Error("Automatic rollback is already in progress.");
         if (this.active.version === this.original.version) throw new Error("The bundled version is already active.");
         const id = target.version === this.original.version ? 0 : await this.fallback(this.selected, await this.snapshot());
         const candidate = await this.load(id);
@@ -192,7 +246,7 @@ export class DesktopUpdates {
         return this.activate(candidate, open, true);
     }
 
-    private async activate<T extends { destroy(): void }>(candidate: Candidate, open: Open<T>, rollback = false) {
+    private async activate<T extends { destroy(): void } | null>(candidate: Candidate, open: Open<T>, rollback = false, checkStartup = false) {
         if (this.busy) throw new Error("An update is already in progress.");
         this.busy = true;
         let stage: string | undefined;
@@ -210,11 +264,18 @@ export class DesktopUpdates {
             finally { await handle.close(); }
             if (!(await readUpdateFile(file)).equals(candidate.bytes)) throw new Error("Game update verification failed.");
             player = await open(candidate.update);
+            const destination = join(this.directory, slot(next));
+            const healthy = checkStartup ? await stageTrial(stage, destination) : undefined;
             await this.snapshot();
-            await fs.rename(stage, join(this.directory, slot(next)));
+            await fs.rename(stage, destination);
             stage = undefined;
             this.head = next;
             this.select(next, candidate.update);
+            this.confirmation = healthy && (() => {
+                if (this.head !== next || !this.confirmation) return;
+                healthy();
+                this.confirmation = undefined;
+            });
             // Only reclaim our own named files. Unexpected files and redirected
             // directories stay untouched. A cleanup failure cannot undo a commit.
             for (const id of slots) {
@@ -224,6 +285,7 @@ export class DesktopUpdates {
                     await realDirectory(dir);
                     await fs.unlink(join(dir, NAME));
                     await fs.unlink(join(dir, FALLBACK)).catch(() => {});
+                    await fs.unlink(join(dir, TRIAL)).catch(() => {});
                     await fs.rmdir(dir);
                 } catch { /* A later update can retry cleanup. */ }
             }
@@ -234,6 +296,7 @@ export class DesktopUpdates {
         } finally {
             if (stage) {
                 await fs.unlink(join(stage, FALLBACK)).catch(() => {});
+                await fs.unlink(join(stage, TRIAL)).catch(() => {});
                 await fs.unlink(join(stage, NAME)).catch(() => {});
                 await fs.rmdir(stage).catch(() => {});
             }

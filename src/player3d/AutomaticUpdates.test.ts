@@ -2,7 +2,8 @@
  * @module AutomaticUpdates.test
  * @description Signed feed production, incremental downloads, fallback and unattended restart with save protection.
  */
-import { sign } from "node:crypto";
+import { createHash, sign } from "node:crypto";
+import { parseRollout, parseRolloutFlag, waitUntil } from "../core/export/GameRollout";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -279,4 +280,81 @@ test("only auto-switch when an existing save would restore, including inherited 
     expect(await needsSaveConfirmation(profile, update, () => slot.read())).toBe(true);
     await slot.write("damaged");
     expect(await needsSaveConfirmation(profile, update, () => slot.read())).toBe(true);
+});
+
+const early = "2031-02-01T12:00Z", everyone = "2031-02-02T12:00Z";
+const plan = { initial: 10, stages: [{ at: early, percent: 40 }, { at: everyone, percent: 100 }] };
+
+test("stages admit increasing groups at exact UTC minutes and always end at 100%", () => {
+    expect(parseRolloutFlag(`10,40@${early},100@${everyone}`)).toEqual(plan);
+    const buckets = Array.from({ length: 100 }, (_, i) => i);
+    for (const [now, count] of [[Date.parse(early) - 1, 10], [Date.parse(early), 40], [Date.parse(everyone), 100]]) {
+        expect(buckets.filter(n => !waitUntil(plan, n, now))).toEqual(buckets.slice(0, count));
+    }
+    expect(waitUntil(plan, 10, 0)).toBe(early);
+    expect(waitUntil(plan, 40, 0)).toBe(everyone);
+    for (const value of [null, [], { ...plan, extra: true }, { ...plan, stages: [] },
+        { ...plan, stages: Array(8).fill(plan.stages[1]) }, { ...plan, initial: 40 },
+        { ...plan, initial: -1 }, { ...plan, initial: 10.5 }, { ...plan, stages: [plan.stages[0]] },
+        { ...plan, stages: [{ at: "2031-02-30T12:00Z", percent: 100 }] },
+        { ...plan, stages: [{ at: "2031-02-01T12:00", percent: 100 }] },
+        { ...plan, stages: [{ at: early, percent: "100" }] }, { ...plan, stages: [plan.stages[0], { at: early, percent: 100 }] }
+    ]) expect(() => parseRollout(value)).toThrow();
+    expect(() => parseRolloutFlag(`10,50,100@${everyone}`)).toThrow();
+});
+
+test("a signed rollout gates payload requests and offline activation, including after a relaunch", async () => {
+    const rollout = { ...plan, initial: 0 };
+    const release = await prepareGameUpdate(updated, branding(), html, { signingKey, rollout });
+    files = new Map(release.files.map(item => [item.filename, item.bytes]));
+    const clock = jest.spyOn(Date, "now").mockReturnValue(Date.parse(early) - 1);
+    try {
+        expect(await online.download(control.signal)).toBeNull();
+        expect(online.rolloutStatus).toContain("Scheduled");
+        const seedFile = join(store.directory, "rollout-seed");
+        const seed = readFileSync(seedFile);
+        expect(seed.length).toBe(32);
+        const hash = createHash("sha256").update(seed).update(nextId).digest();
+        const firstGroup = hash.readUInt32LE(0) / 2 ** 32 < 0.4;
+        const before = online.rolloutStatus;
+        connect();
+        expect(await online.download(control.signal)).toBeNull();
+        expect(readFileSync(seedFile)).toEqual(seed);
+        expect(online.rolloutStatus).toEqual(before);
+        expect(requests).toEqual([manifest, manifest]);
+        clock.mockReturnValue(Date.parse(early));
+        expect(!!await online.download(control.signal)).toBe(firstGroup);
+        expect(requests.filter(name => name === patch)).toHaveLength(firstGroup ? 1 : 0);
+        clock.mockReturnValue(Date.parse(everyone));
+        const delivery = await online.download(control.signal);
+        expect(delivery?.patched).toBe(true);
+        expect(online.rolloutStatus).toBeUndefined();
+        await online.stage(delivery!, control.signal);
+        connect();
+        const downloads = requests.length;
+        clock.mockReturnValue(Date.parse(early) - 1);
+        expect(await online.queued()).toBeNull();
+        clock.mockReturnValue(Date.parse(everyone));
+        expect((await online.queued())?.update.gameId).toBe(nextId);
+        expect(requests).toHaveLength(downloads);
+    } finally { clock.mockRestore(); }
+});
+
+test("unsigned rollout changes and invalid signed schedules fail before payload requests", async () => {
+    const data = JSON.parse(files.get(manifest)!.toString());
+    expect(data.release.format).toBe("canvas-fogworks-game-feed-v1");
+    data.release.rollout = plan;
+    files.set(manifest, Buffer.from(JSON.stringify(data)));
+    await expect(online.download(control.signal)).rejects.toThrow(/signature/);
+    for (const change of [{}, { format: "canvas-fogworks-game-feed-v2", rollout: null },
+        { format: "canvas-fogworks-game-feed-v2", rollout: { ...plan, initial: 100 } }]) {
+        const release = { ...data.release, ...change };
+        const signature = sign(null, Buffer.from(JSON.stringify(release)), await readUpdateKey(signingKey)).toString("base64");
+        files.set(manifest, Buffer.from(JSON.stringify({ release, signature })));
+        await expect(online.download(control.signal)).rejects.toThrow(/rollout/);
+    }
+    expect(requests).toEqual(Array(4).fill(manifest));
+    await expect(prepareGameUpdate(updated, { title: original.title, version: "1.1.0" }, html, { rollout: plan }))
+        .rejects.toThrow(/signed/);
+    expect(existsSync(join(store.directory, "rollout-seed"))).toBe(false);
 });

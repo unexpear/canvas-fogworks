@@ -16,6 +16,8 @@ import { createGameUpdate, readBundledGame, readGameUpdate, renderGameUpdate, UP
 import { captureProgress2D, restoreProgress2D, serializeProgress } from "../runtime/PlayerProgress";
 import { adoptProgress } from "../runtime/SaveMigration";
 import { DesktopUpdates, readUpdateFile, type Release } from "./DesktopUpdates";
+import { AutomaticUpdates } from "./AutomaticUpdates";
+import { TRIAL } from "./UpdateTrial";
 const { createProgressFile } = require("./progressFile");
 
 const identity = { title: "Game update test", version: "1.0.0", mode: "2d" as const };
@@ -238,6 +240,201 @@ test("a missing streamed buffer blocks activation even if the outer file checksu
     await expect(spatial.install(truncated, candidate)).rejects.toThrow(/stream/);
     expect(candidate).not.toHaveBeenCalled();
     expect(existsSync(spatial.directory)).toBe(false);
+});
+
+test("an update under observation can be confirmed, rolled back or superseded without stale acknowledgements", async () => {
+    await store.install(second.bytes, open, { checkStartup: true });
+    const check = store.confirmStartup!;
+    const marker = join(dirname(slots()[0]), TRIAL);
+    expect(existsSync(marker)).toBe(true);
+    await expect(new DesktopUpdates(profile, original).start(open)).rejects.toThrow(/Another window/);
+    await expect(store.install(third.bytes, open)).rejects.toThrow(/startup checks/);
+    check();
+    expect(store.confirmStartup).toBeUndefined();
+    expect(existsSync(marker)).toBe(false);
+    expect((await restart()).player.gameId).toBe(second.gameId);
+    await store.install(third.bytes, open, { checkStartup: true });
+    const old = store.confirmStartup!;
+    await store.rollback(await store.previous(), open);
+    await store.install(third.bytes, open, { checkStartup: true });
+    const next = store.confirmStartup!;
+    old();
+    expect(store.confirmStartup).toBe(next);
+    next();
+    await expect(store.recover(open, "late failure")).rejects.toThrow(/changed/);
+    expect((await restart()).player.gameId).toBe(third.gameId);
+});
+
+test("a renderer failure restores the last working build, pauses delivery and never reopens the rejected game", async () => {
+    await store.install(second.bytes, open);
+    await store.install(third.bytes, open, { checkStartup: true });
+    const failed = slots()[1];
+    const saves = join(profile, "player-progress");
+    await createProgressFile(saves, second.gameId).write("before");
+    await createProgressFile(saves, third.gameId).write("after");
+    const pause = jest.fn(async () => { expect(existsSync(failed)).toBe(true); });
+    const launch = jest.fn(open);
+    const result = await store.recover(launch, "renderer stopped", pause);
+    expect(pause).toHaveBeenCalledTimes(1);
+    expect(result.player.gameId).toBe(second.gameId);
+    expect(result.warnings).toEqual(["renderer stopped"]);
+    expect(existsSync(failed)).toBe(false);
+    expect(launch).toHaveBeenCalledTimes(1);
+    const clean = await restart();
+    expect(clean.warnings).toEqual([]);
+    expect(clean.player.gameId).toBe(second.gameId);
+    expect((await store.previous()).gameId).toBe(original.gameId);
+    expect(await createProgressFile(saves, second.gameId).read()).toBe("before");
+    expect(await createProgressFile(saves, third.gameId).read()).toBe("after");
+});
+
+test.each(["interrupted", "missing previous", "bad marker"])("recover an unconfirmed install after %s", async cause => {
+    await store.install(second.bytes, open);
+    await store.install(third.bytes, open, { checkStartup: true });
+    const [prior, latest] = slots();
+    const file = join(dirname(latest), TRIAL);
+    writeFileSync(file, cause === "bad marker" ? "bad data" : "1234");
+    if (cause === "missing previous") rmSync(prior);
+    const signal = jest.spyOn(process, "kill").mockImplementation(() => {
+        throw Object.assign(new Error("dead"), { code: "ESRCH" });
+    });
+    const pause = jest.fn(async () => {});
+    const launch = jest.fn(open);
+    const target = cause === "missing previous" ? original : second;
+    try {
+        const recovered = await new DesktopUpdates(profile, original).start(launch, pause);
+        expect(recovered.player.gameId).toBe(target.gameId);
+        expect(recovered.warnings[0]).toMatch(/previous launch/);
+        if (cause === "bad marker") expect(signal).not.toHaveBeenCalled();
+        else expect(signal).toHaveBeenCalledWith(1234, 0);
+    } finally { signal.mockRestore(); }
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(pause).toHaveBeenCalledTimes(1);
+    expect(existsSync(latest)).toBe(false);
+    const clean = await restart();
+    expect(clean.warnings).toEqual([]);
+    expect(clean.player.gameId).toBe(target.gameId);
+});
+
+test("failure to save a rollback leaves the recovery marker and still opens the bundled version", async () => {
+    await store.install(second.bytes, open, { checkStartup: true });
+    const file = join(dirname(slots()[0]), TRIAL);
+    const result = await store.recover(open, "failed", async () => { throw new Error("full disk"); });
+    expect(result.player.gameId).toBe(original.gameId);
+    expect(result.warnings.join(" ")).toMatch(/full disk/);
+    expect(existsSync(file)).toBe(true);
+    expect(store.confirmStartup).toBeUndefined();
+});
+
+test("an early crash and recovery in one channel cannot replace a second live trial", async () => {
+    const channel = (name: string) => new DesktopUpdates(profile, original, {
+        url: "https://games.example.org/", publicKey: "MCowBQYDK2VwAyEA" + "A".repeat(43) + "=", channel: name
+    });
+    const stable = channel("stable"), beta = channel("beta");
+    await stable.install(second.bytes, open, { checkStartup: true });
+    await beta.install(second.bytes, open, { checkStartup: true });
+    const crash = stable.recover(open, "crash");
+    await expect(stable.recover(open, "duplicate")).rejects.toThrow(/changed/);
+    await expect(stable.install(third.bytes, open)).rejects.toThrow(/in progress/);
+    expect((await crash).player.gameId).toBe(original.gameId);
+    await expect(channel("beta").start(open)).rejects.toThrow(/Another window/);
+    beta.confirmStartup!();
+    expect((await channel("beta").start(open)).player.gameId).toBe(second.gameId);
+    expect((await channel("stable").start(open)).player.gameId).toBe(original.gameId);
+});
+
+test("a later failed launch of an acknowledged update permanently restores the working version", async () => {
+    await store.install(second.bytes, open);
+    await store.install(third.bytes, open, { checkStartup: true });
+    store.confirmStartup!();
+    const next = new DesktopUpdates(profile, original);
+    const pause = jest.fn(async () => {});
+    const restored = await next.start(async candidate => {
+        if (candidate?.gameId === third.gameId) throw new Error("unusable release");
+        return open(candidate);
+    }, pause);
+    expect(restored.warnings).toEqual(["unusable release"]);
+    expect(pause).toHaveBeenCalledTimes(1);
+    expect(restored.player.gameId).toBe(second.gameId);
+    expect((await restart()).player.gameId).toBe(second.gameId);
+});
+
+test("the native player disarms the queue before opening an automatic update and keeps the old window on failure", async () => {
+    const { prepareGameUpdate } = await import("../electron/GameUpdateExport");
+    const signingKey = join(profile, "signing.cfkey");
+    const feed = { url: "https://games.example.org/", publicKey: await require("../electron/updateKeys").createUpdateKey(signingKey) };
+    const html = join(profile, "game.html");
+    writeFileSync(html, template);
+    const prepared = await prepareGameUpdate(build("next"), { title: original.title, version: "1.1.0", updates: feed },
+        original.gameId, { signingKey });
+    store = new DesktopUpdates(profile, original, feed);
+    const online = new AutomaticUpdates(store, feed, async () => build("First"));
+    await online.stage({
+        announcement: prepared.files.find(file => file.filename.endsWith(".json"))!.bytes,
+        bytes: prepared.bytes, update: readGameUpdate(prepared.bytes), patched: false
+    }, new AbortController().signal);
+    const originalWindow = {
+        webContents: { setBackgroundThrottling: jest.fn(), executeJavaScript: async () => true },
+        isDestroyed: () => false, setMenu: jest.fn(), setAutoHideMenuBar: jest.fn(), setMenuBarVisibility: jest.fn(), destroy: jest.fn()
+    };
+    const messages = jest.fn();
+    let attempts = 0, paused = false;
+    const createGameWindow = async (_: string, options: { page?: string }) => {
+        if (!options.page) return originalWindow;
+        attempts++;
+        paused = !await online.enabled() && !existsSync(join(store.directory, "next-launch"));
+        throw new Error("Cannot present this game");
+    };
+    jest.doMock("electron", () => ({ dialog: { showMessageBox: messages }, Menu: { buildFromTemplate: jest.fn() } }));
+    jest.doMock("./desktopWindow", () => ({ createGameWindow, readWindowProgress: async () => null }));
+    try {
+        const { launchDesktopGame } = require("./updateMenu");
+        const launch = () => launchDesktopGame({ ...original, html, profile, updateFeed: feed, show: false });
+        expect(await launch()).toBe(originalWindow);
+        expect(await launch()).toBe(originalWindow);
+        expect(originalWindow.destroy).not.toHaveBeenCalled();
+        expect(attempts).toBe(1);
+        expect(paused).toBe(true);
+        expect(await online.enabled()).toBe(false);
+        expect(messages).toHaveBeenCalledTimes(1);
+        expect(messages.mock.calls[0][1].detail).toMatch(/Cannot present/);
+    } finally {
+        jest.dontMock("electron");
+        jest.dontMock("./desktopWindow");
+    }
+});
+
+test("an interrupted trial stays paused offline until re-enabled and a concurrent pause always wins", async () => {
+    const feed = { url: "https://games.example.org/", publicKey: "MCowBQYDK2VwAyEA" + "A".repeat(43) + "=" };
+    const connect = () => new AutomaticUpdates(new DesktopUpdates(profile, original, feed), feed, async () => build("First"));
+    const first = connect();
+    const stale = await first.beginActivation();
+    const restarted = connect();
+    expect(await restarted.activationPending()).toBe(true);
+    expect(await restarted.enabled()).toBe(false);
+    expect(await restarted.queued()).toBeNull();
+    await restarted.setEnabled(true);
+    expect(await restarted.enabled()).toBe(true);
+    const finish = await restarted.beginActivation();
+    expect(await stale()).toBe(false);
+    expect(await restarted.activationPending()).toBe(true);
+    await first.setEnabled(false);
+    expect(await finish()).toBe(false);
+    expect(await connect().enabled()).toBe(false);
+    await restarted.setEnabled(true);
+    const complete = await restarted.beginActivation();
+    expect(await complete()).toBe(true);
+    expect(await connect().enabled()).toBe(true);
+});
+
+test("confirming startup refuses redirected storage and leaves a foreign marker intact", async () => {
+    await store.install(second.bytes, open, { checkStartup: true });
+    const dir = dirname(slots()[0]);
+    const other = join(profile, "other");
+    renameSync(dir, other);
+    symlinkSync(other, dir, process.platform === "win32" ? "junction" : "dir");
+    expect(store.confirmStartup).toThrow(/redirected/);
+    expect(existsSync(join(other, TRIAL))).toBe(true);
 });
 
 test("oversized files, directory inputs and redirected storage cannot supply updates", async () => {

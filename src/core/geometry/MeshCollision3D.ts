@@ -6,6 +6,8 @@
 import { Collider3D, SPATIAL_3D_VALUE_MAX, Transform3D, Vec3 } from "../document/Spatial3D";
 import { GLTF_MAX_PRIMITIVES, GLTF_MAX_VERTICES, multiplyMat4, nodeMatrix } from "../import/Gltf";
 import type { MeshInstance } from "../import/MeshData";
+import type { GltfMotion } from "../import/GltfMotion";
+import { fitBoneBoxes } from "./BoneCollision3D";
 import { fitConvexMesh } from "./ConvexCollider3D";
 import { DEFAULT_CONVEX_PARTS, decomposeMesh, MAX_DECOMPOSITION_TRIANGLES } from "./ConvexDecomposition3D";
 
@@ -31,10 +33,11 @@ export const MIN_HALF_EXTENT = 0.01;
  * Omit node and parent transforms here. They follow the body at runtime.
  */
 export function fitMeshCollider3D(instances: readonly MeshInstance[], kind: Collider3D["kind"], padding = 0,
-                                  importTransform?: readonly number[], maxParts = DEFAULT_CONVEX_PARTS): Collider3D {
-    if (kind !== "box" && kind !== "sphere" && kind !== "convex" && kind !== "compound")
-        throw new Error("Choose a box, sphere, convex hull or convex decomposition.");
+                                  importTransform?: readonly number[], maxParts = DEFAULT_CONVEX_PARTS, motion?: GltfMotion): Collider3D {
     if (!Number.isFinite(padding) || padding < 0) throw new Error("Padding must be a finite, nonnegative distance.");
+    if (kind === "bones") return fitBoneBoxes(instances, motion, padding, importTransform, MIN_HALF_EXTENT, SPATIAL_3D_VALUE_MAX);
+    if (kind !== "box" && kind !== "sphere" && kind !== "convex" && kind !== "compound")
+        throw new Error("Choose a box, sphere, convex hull, convex decomposition or per-bone boxes.");
     if (instances.length > GLTF_MAX_PRIMITIVES) throw new Error("Too many mesh instances to generate collision.");
 
     // Bound total work across repeated placements of the same primitive. Traverse indexed

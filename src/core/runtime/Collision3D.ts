@@ -7,12 +7,15 @@ import { colliderCenter3D } from "../geometry/MeshCollision3D";
 import { nodeMatrix } from "../import/Gltf";
 import {compoundContact3D} from "./CompoundContact3D";
 import type {ConvexHull3D} from "./ConvexContact3D";
+import type {ConvexMesh3D} from "../geometry/ConvexCollider3D";
 type V = [number, number, number];
 export interface CollisionShape3D {
     transform: Transform3D; collider: Collider3D | null;
     /** Transient world-space convex parts, prepared by the runtime projection, never persisted.
      * When present these replace the primitive collider; [] explicitly means no solid volume. */
     convexParts?:readonly ConvexHull3D[];
+    /** Joint boxes in model space for this simulation step. */
+    boneParts?: readonly ConvexMesh3D[];
 }
 export interface Contact3D { normal: V; depth: number; }
 const dot = (a: V, b: V) => a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
@@ -32,7 +35,8 @@ function geometry(body: CollisionShape3D) {
 export function contact3D(a: CollisionShape3D, b: CollisionShape3D): Contact3D | null {
     if(a.convexParts!==undefined || b.convexParts!==undefined ||
         a.collider?.kind==="convex" || b.collider?.kind==="convex" ||
-        a.collider?.kind==="compound" || b.collider?.kind==="compound")
+        a.collider?.kind==="compound" || b.collider?.kind==="compound" ||
+        a.collider?.kind==="bones" || b.collider?.kind==="bones")
         return compoundContact3D(a,b);
     if (!a.collider || !b.collider) return null;
     const ga = geometry(a), gb = geometry(b), delta = sub(ga.center,gb.center);

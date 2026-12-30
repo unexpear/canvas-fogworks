@@ -10,11 +10,16 @@ retain their shape. A local change to a keyframe list overrides that list as a u
 
 [Automatic mesh LODs](3D-FOUNDATION.md#asset-cooking-for-games) reuse vertex
 attributes across levels. [Skins and morph targets](3D-FOUNDATION.md#animated-mesh-lods)
-retain full near detail. Distant levels use the same pose with fewer triangles.
+retain full near detail. Distance levels reduce triangles. For characters that also need
+less joint animation, set **Library → Assets → Import settings → Skeletal LODs**.
+Distant weighted vertices can follow a retained ancestor, so watch small details
+such as hands and faces when choosing the target joint count.
 Preview silhouettes at joint bends and expression extremes when adjusting [custom model thresholds](3D-FOUNDATION.md#per-mesh-lod-overrides).
 [Fitted boxes, spheres and single or compound hulls](3D-FOUNDATION.md#generate-collision-for-imported-3d-models)
 follow placement transforms. Their shapes stay fixed in the imported pose
-throughout a clip, including during skinning and morphing. Scrub extreme poses
+throughout a clip. For a moving hit area, choose **Per-bone boxes** on a
+skinned model. These boxes follow the full joint animation and stay rigid
+through morphs. Scrub extreme poses
 and test the fit in Play. After changing a clip, repeat the [save check](GAMEPLAY-FOUNDATIONS.md#checking-save-compatibility)
 against the edited revision before shipping it.
 

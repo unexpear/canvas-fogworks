@@ -7,6 +7,7 @@
 import { gltfMaterials, GltfImageSource, GltfJson, GltfTextureBinding, multiplyMat4, parseGlb, parseGltf } from "../core/import/Gltf";
 import type { Material3D, MeshAsset3D } from "../renderer/Scene3D";
 import { readGltfMotion } from "../core/import/GltfMotion";
+import { prepareSkeletalLods } from "../core/import/SkeletalLod";
 import { Asset3D, AssetImportSettings, importSettingsError, importSettingsKey } from "../core/document/Spatial3D";
 import { decodeRadianceHdr, HdrEnvironmentImage } from "../renderer/HdrEnvironment";
 import type { Asset3DReader, ProjectAsset3DReader, Environment3DReader, ProjectEnvironment3DReader } from "./ProjectReadHost";
@@ -185,6 +186,8 @@ export async function loadAsset3D(reader: Asset3DReader, folder: string, filePat
     }
     const motion = readGltfMotion(json, buffer, result.instances);
     if (motion && importTransform) motion.importTransform = importTransform;
+    const skeletalLods = motion && settings?.skeletalLods ? prepareSkeletalLods(motion, settings.skeletalLods) : undefined;
+    if (settings?.skeletalLods && !skeletalLods) result.notes.push("No skin could be reduced within the requested skeletal LOD settings.");
     const materials = gltfMaterials(json);
     const resolvedMaterials: Material3D[] = [];
     const imageCache = new Map<string, Promise<string | null>>();
@@ -235,6 +238,7 @@ export async function loadAsset3D(reader: Asset3DReader, folder: string, filePat
         mesh: {
             instances: result.instances,
             motion,
+            ...(skeletalLods && { skeletalLods }),
             materialColors: materials.map(m => m.baseColor),
             materialUnlit: materials.map(m => m.unlit),
             materials: resolvedMaterials

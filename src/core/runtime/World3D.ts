@@ -8,15 +8,18 @@ import { ReadonlyDocument } from "../document/Document";
 import { dropHidden } from "../document/Components";
 import { Collider3D, Transform3D, Vec3 } from "../document/Spatial3D";
 import { colliderCenter3D } from "../geometry/MeshCollision3D";
-import { convexInnerRadius } from "../geometry/ConvexCollider3D";
+import { convexInnerRadius, type ConvexMesh3D } from "../geometry/ConvexCollider3D";
+import type { BoneMeshes3D } from "../geometry/BoneCollision3D";
+import { contactMeshes3D } from "./CompoundContact3D";
 import { animateWorld3D } from "./AnimationWorld";
-import { bodyContact3D,bodyGeometry3D,localDisplacement3D,worldDisplacement3D,parentMinimumScale3D } from "./BodyContact3D";
+import { bodyContact3D,bodyGeometry3D,localDisplacement3D,worldDisplacement3D,parentMinimumScale3D,poseBoneBodies3D } from "./BodyContact3D";
 import { hasAreaEvents3D, materializeGameplay3D, stepRules3D, respawnCheckpoint3D, MAX_RULE_SOUNDS } from "./Gameplay3D";
 
 export const FIXED_STEP_3D = 1 / 60;
 export const MAX_STEPS_PER_FRAME_3D = 5;
 
 export interface Body3D {
+    boneParts?: readonly ConvexMesh3D[];
     parentBodyId?: string | null;
     solidParts?: readonly import("../geometry/Blockout3D").BlockoutPart[];
     nodeId: string;
@@ -27,6 +30,8 @@ export interface Body3D {
 }
 
 export interface World3DState {
+    /** Decoded read-only motion sources supplied by the host, never part of progress. */
+    collisionMeshes?: BoneMeshes3D;
     behaviorState?: import("./BehaviorRuntime").BehaviorState;
     spawns?: readonly import("./Gameplay3D").Spawn3D[];
     despawned?: ReadonlySet<string>;
@@ -53,7 +58,7 @@ function copyTransform(transform: Transform3D): Transform3D {
 }
 
 /** Projects authored components into a fresh transient world. */
-export function world3DFrom(doc: ReadonlyDocument): World3DState {
+export function world3DFrom(doc: ReadonlyDocument, collisionMeshes?: BoneMeshes3D): World3DState {
     doc = dropHidden(doc);
     const bodies = new Map<string, Body3D>(); let cameraNodeId: string | null = null;
     for (const [nodeId, node] of doc.nodes) {
@@ -63,7 +68,10 @@ export function world3DFrom(doc: ReadonlyDocument): World3DState {
             collider: node.spatial3d.collider ?? null,
             dynamic: node.entity?.body === "dynamic", velocity: { x: 0, y: 0, z: 0 } });
     }
-    return animateWorld3D(doc, { bodies, time: 0, accumulator: 0, outcome: "running", transitionTo: null, cameraNodeId });
+    const diagnostics: string[] = [];
+    poseBoneBodies3D(doc, bodies, { time: 0, collisionMeshes }, undefined, diagnostics);
+    return animateWorld3D(doc, { bodies, time: 0, accumulator: 0, outcome: "running", transitionTo: null, cameraNodeId,
+        ...(collisionMeshes && { collisionMeshes }), ...(diagnostics.length && { diagnostics }) });
 }
 
 function minimumExtent(body: Body3D): number {
@@ -79,9 +87,8 @@ function minimumExtent(body: Body3D): number {
     if (!body.collider) return Infinity;
     if (body.collider.kind === "sphere") return body.collider.radius
         * Math.max(Math.abs(scale.x), Math.abs(scale.y), Math.abs(scale.z));
-    if (body.collider.kind === "convex" || body.collider.kind === "compound") {
-        const radius = body.collider.kind === "convex" ? convexInnerRadius(body.collider)
-            : Math.min(...body.collider.parts.map(convexInnerRadius));
+    if (body.collider.kind === "convex" || body.collider.kind === "compound" || body.collider.kind === "bones") {
+        const radius = Math.min(...contactMeshes3D(body).map(convexInnerRadius));
         return radius * Math.min(Math.abs(scale.x), Math.abs(scale.y), Math.abs(scale.z));
     }
     const half = body.collider.halfExtents;
@@ -102,9 +109,9 @@ function reach(body: Body3D): number {
     }
     if (!body.collider) return 0;
     if (body.collider.kind === "sphere") return 2 * minimumExtent(body);
-    if (body.collider.kind === "convex" || body.collider.kind === "compound") {
+    if (body.collider.kind === "convex" || body.collider.kind === "compound" || body.collider.kind === "bones") {
         let maximum = 0;
-        const parts = body.collider.kind === "compound" ? body.collider.parts : [body.collider];
+        const parts = contactMeshes3D(body);
         for (const part of parts) for (const [x,y,z] of part.vertices)
             maximum = Math.max(maximum, Math.abs(x * scale.x), Math.abs(y * scale.y), Math.abs(z * scale.z));
         return 2 * maximum;
@@ -114,7 +121,7 @@ function reach(body: Body3D): number {
 }
 
 function alignedOn(body: Body3D, axis: keyof Vec3): boolean {
-    if (body.solidParts || body.collider?.kind === "convex" || body.collider?.kind === "compound") return false;
+    if (body.solidParts || body.collider?.kind === "convex" || body.collider?.kind === "compound" || body.collider?.kind === "bones") return false;
     if (body.collider?.kind === "sphere") return true;
     const q = body.transform.rotation;
     // A rotation about the tested axis leaves its projection unchanged.
@@ -208,6 +215,8 @@ export function stepWorld3D(doc: ReadonlyDocument, world: World3DState,
     const diagnostics: string[] = [];
     for (const [id, source] of world.bodies) bodies.set(id, { ...source, transform: copyTransform(source.transform),
         velocity: { ...source.velocity } });
+    poseBoneBodies3D(doc, bodies, { time: world.time + FIXED_STEP_3D, collisionMeshes: world.collisionMeshes,
+        motionFades: world.motionFades }, undefined, diagnostics);
     const statics: Body3D[] = [], triggers: Body3D[] = [];
     for (const body of bodies.values()) {
         if (!body.collider && !body.solidParts?.length) continue;
@@ -229,7 +238,7 @@ export function stepWorld3D(doc: ReadonlyDocument, world: World3DState,
             // A fitted sheet can have arbitrarily little thickness. Let the
             // mover's own extent bound its travel through a convex contact,
             // so even distant sheets cannot consume the entire step budget.
-            if (other.collider?.kind === "convex" || other.collider?.kind === "compound") continue;
+            if (other.collider?.kind === "convex" || other.collider?.kind === "compound" || other.collider?.kind === "bones") continue;
             minimum = Math.min(minimum, extent(other, worldSpace));
         }
         return minimum;
@@ -347,11 +356,11 @@ export function advanceWorld3D(doc: ReadonlyDocument, world: World3DState, elaps
         : { ...carried, accumulator: Math.max(0, accumulator) };
 }
 
-export function restartRun3D(doc: ReadonlyDocument): World3DState { return world3DFrom(doc); }
+export function restartRun3D(doc: ReadonlyDocument, meshes?: BoneMeshes3D): World3DState { return world3DFrom(doc, meshes); }
 
 export function respawnRun3D(doc: ReadonlyDocument, previous: World3DState, controlled: string): World3DState {
     if (previous.checkpoint?.playerId === controlled) return respawnCheckpoint3D(previous, doc);
-    const fresh = world3DFrom(doc), body = fresh.bodies.get(controlled), old = previous.bodies.get(controlled);
+    const fresh = world3DFrom(doc, previous.collisionMeshes), body = fresh.bodies.get(controlled), old = previous.bodies.get(controlled);
     if (!body) return fresh;
     const anchorId = doc.nodes.get(controlled)?.entity?.respawnAt;
     const anchor = anchorId ? fresh.bodies.get(anchorId) : undefined;

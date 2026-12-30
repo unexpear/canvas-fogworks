@@ -45,8 +45,8 @@ function editorBundle() {
                 return { path: "output/Copper", cache: "Build cache", cook: "Linux cook" };
             },
             async gameUpdateKey() { return "MCowBQYDK2VwAyEA" + "A".repeat(43) + "="; },
-            async exportGameUpdate(folder, doc, file, options, mode, fromId, fonts, stream, incremental, publish) {
-                window.updateOptions = { options, mode, fromId, stream, incremental, ...(publish && { publish }) };
+            async exportGameUpdate(folder, doc, file, options, mode, fromId, fonts, stream, incremental, publish, rollout) {
+                window.updateOptions = { options, mode, fromId, stream, incremental, ...(publish && { publish }), ...(rollout && { rollout }) };
                 return { path: "output/Copper.cfupdate", cache: "Build cache" };
             },
             async exportGame3D(folder, doc, file, fonts, options) {
@@ -137,14 +137,20 @@ async function exercise(page) {
     await act('enter(field("Mesh LODs"), "custom")');
     await act('enter(field("Model LOD 1 error"), "0.015")');
     await act('enter(field("Model LOD 1 pixels"), "192")');
+    await act('enter(field("Skeletal LODs"), "2")');
+    await act('enter(field("Skeletal LOD 1 joints"), "24")');
+    await act('enter(field("Skeletal LOD 1 pixels"), "144")');
     if (process.env.FOGWORKS_SMOKE_ARTIFACTS) {
         fs.mkdirSync(process.env.FOGWORKS_SMOKE_ARTIFACTS, { recursive: true });
         await act('field("Model LOD 1 triangles (%)").scrollIntoView({block:"center"})');
         fs.writeFileSync(path.join(process.env.FOGWORKS_SMOKE_ARTIFACTS, "model-lods.png"), (await page.capturePage()).toPNG());
+        await act('field("Skeletal LOD 1 joints").scrollIntoView({block:"center"})');
+        fs.writeFileSync(path.join(process.env.FOGWORKS_SMOKE_ARTIFACTS, "skeletal-lods.png"), (await page.capturePage()).toPNG());
     }
     await click("Apply & reimport");
     await wait('document.querySelector("dialog").innerText.includes("Applied import settings")');
     const modelSettings = { unitScale: 0.01, upAxis: "Z", meshRatio: 100,
+        skeletalLods: [{ pixels: 144, joints: 24 }, { pixels: 64, joints: 8 }],
         lodLevels: [{ ratio: 50, error: 0.015, pixels: 192 }, { ratio: 25, error: 0.04, pixels: 64 }] };
     assert.deepEqual((await save()).assets3d[0].importSettings, modelSettings);
     await click("Scenes & prefabs");
@@ -368,13 +374,21 @@ async function exercise(page) {
     assert.deepEqual(await run("window.updateOptions"), { options: { ...settings, branding }, mode: "3d",
         fromId: "ab".repeat(32), stream: true, incremental: false });
     await act('window.updateOptions = null; enter(field("Patch publishing"), "folder")');
+    await act('field("Staged rollout").click()');
+    await act('enter(field("Initial rollout (%)"), "5")');
+    await act('[...document.querySelectorAll("button")].find(b => b.textContent === "Add stage").click()');
+    await act('enter(field("Stage 1 total (%)"), "40")');
     if (process.env.FOGWORKS_SMOKE_ARTIFACTS) {
+        await act('field("Stage 1 time (UTC)").scrollIntoView({block:"center"})');
+        fs.writeFileSync(path.join(process.env.FOGWORKS_SMOKE_ARTIFACTS, "rollout.png"), (await page.capturePage()).toPNG());
         await act('field("Patch publishing").scrollIntoView({block:"center"})');
         fs.writeFileSync(path.join(process.env.FOGWORKS_SMOKE_ARTIFACTS, "update-channels.png"), (await page.capturePage()).toPNG());
     }
     await act('[...document.querySelectorAll("button")].find(b => b.textContent === "Export and publish…").click()');
     await wait("window.updateOptions");
     assert.equal(await run("window.updateOptions.publish"), "folder");
+    assert.deepEqual(await run("[window.updateOptions.rollout.initial, ...window.updateOptions.rollout.stages.map(s => s.percent)]"),
+        [5, 40, 100]);
     assert.equal(await run("window.updateOptions.options.branding.updates.channel"), "beta");
     assert.deepEqual(await run("window.desktopOptions"), { options: { ...settings, branding }, mode: "3d", stream: true, installer: true });
     await act('menu("dev.folders")');

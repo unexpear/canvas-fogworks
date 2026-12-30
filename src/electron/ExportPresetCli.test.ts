@@ -198,8 +198,13 @@ test("publish a channel build to a static site and retry without a signing key",
     expect(() => args("--channel", "beta", "--channel", "stable")).toThrow(/only one/);
     expect(() => args("--publish")).toThrow(/--sign-key/);
     expect(() => args("--publish", "--publish-dir", site)).toThrow(/only one/);
+    const schedule = "10,40@2030-06-14T12:00Z,100@2030-06-15T12:00Z";
+    expect(() => args("--rollout")).toThrow(/Missing rollout/);
+    expect(() => args("--rollout", schedule)).toThrow(/--sign-key/);
+    expect(() => args("--rollout", schedule, "--rollout", schedule)).toThrow(/only one/);
+    expect(() => args("--rollout", "5,90@2030-06-14T12:00Z")).toThrow(/100%/);
     const options = args("--channel", "beta", "--publish-dir", site, "--sign-key", key, "--update-from", from,
-        "--cache", "--cache-dir", join(site, "cache"));
+        "--rollout", schedule, "--cache", "--cache-dir", join(site, "cache"));
     const beta = options.branding.updates;
     const env = { FOGWORKS_PUBLISH_URL: updates.url + "stable/", FOGWORKS_PUBLISH_TOKEN: "test" };
     await expect(publicationOptions(beta, { kind: "https" }, before, key, env)).rejects.toThrow(/exact HTTPS/);
@@ -217,6 +222,10 @@ test("publish a channel build to a static site and retry without a signing key",
     const announcement = join(output, files.find(name => name.endsWith(".json"))!);
     const { release } = JSON.parse(readFileSync(announcement, "utf8"));
     expect(release.channel).toBe("beta");
+    expect(release.format).toBe("canvas-fogworks-game-feed-v2");
+    expect(release.rollout).toEqual({ initial: 10, stages: [
+        { percent: 40, at: "2030-06-14T12:00Z" }, { percent: 100, at: "2030-06-15T12:00Z" }
+    ] });
     expect(release.patch.bytes).toBeLessThan(release.full.bytes);
     rmSync(key);
     const retry = [announcement, "--preset", file, "--publish-dir", site];

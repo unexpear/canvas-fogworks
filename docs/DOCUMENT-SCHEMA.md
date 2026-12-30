@@ -21,7 +21,7 @@
 <!-- re-read 2026-08-10 for schema 64: `Node.className` and `Node.userData` are documented
      below. The earlier note stands — the rectangle gesture added no field. -->
 
-> 🔒 Frozen contract · schema v96 (app v0.0.5). Types are in `src/core/document/`.
+> 🔒 Frozen contract · schema v97 (app v0.0.5). Types are in `src/core/document/`.
 
 Schema 86 adds optional `Node.spatial3d.blockout`: editable box/wall/ramp dimensions, stair
 count, or room thickness/ceiling. Geometry buffers are derived, not persisted. Dimensions are
@@ -129,6 +129,31 @@ from the established 2D transform and deformation mesh contracts.
 Asset `source` values are bounded, normalized project-relative paths. They are provenance for
 reimport, not identity; scene references use `Asset3D.id`. References are allowed to be unresolved
 so an asset removal leaves an inert component rather than a document that cannot be opened.
+
+### Skeletal detail and bone collision (schema 97)
+
+Migration from 96 changes the version alone. Omitted settings keep the
+original skeleton and all previous collider shapes.
+
+- For a glTF or GLB model, `Asset3D.importSettings.skeletalLods` accepts
+  one or two `{ pixels, joints }` records. Both are integers. Screen diameter
+  ranges from 1 to 16,384 pixels and joint targets range from 1 to 128.
+  Both values decrease at the second level. Omit the field to keep the
+  full skeleton. [Skeletal LODs](3D-FOUNDATION.md#skeletal-lods) derive
+  reduced joint palettes at load time.
+- A `spatial3d.collider` of kind `"bones"` stores 1–128 `bones`, each with a
+  distinct glTF `joint` node index, optional `name`, joint-local `center` and
+  positive `halfExtents`, and a 16-number column-major `rest` transform.
+  A box may have `disabled: true`. At least one must stay enabled.
+  The [bone collider validator](../src/core/geometry/BoneCollision3D.ts)
+  checks that the saved rest boxes are usable. Missing motion or a mismatched
+  joint falls back to the stored pose. Active boxes follow the full pose
+  independently of the selected render level. See
+  [Fit boxes to a skeleton](3D-FOUNDATION.md#fit-boxes-to-a-skeleton).
+
+[Rollout schedules](STANDALONE-PLAYER.md#staged-rollouts) live in signed
+game announcements. Startup recovery uses
+the desktop player's local update slots. Neither changes saved progress.
 
 ### Compound mesh colliders (schema 96)
 

@@ -7,18 +7,21 @@
      The frozen contracts summarised here are unchanged.
      api surface pins exact history retention. Schema and milestone claims are unchanged. -->
 
-> **Frozen contracts · schema v96 (app v0.0.5) · current through project recovery, gameplay rules, offline 2D export and native mesh playback.**
+> **Frozen contracts · schema v97 (app v0.0.5) · current through project recovery, gameplay rules, offline 2D export and native mesh playback.**
 
 Open **Library** beside **Logic** for [asset management and linked prefabs](PRODUCTION-WORK.md#project-library).
 The [scene transfer guide](PRODUCTION-WORK.md#move-a-scene-between-projects) explains how to share a single-root `.vde` between projects.
 
 Use **Folders → Export** to [prepare assets](PRODUCTION-WORK.md#cook-assets-and-save-export-presets)
 or [build a branded game](PRODUCTION-WORK.md#brand-and-export-a-desktop-game) on Windows or Linux.
-[Override static and animated mesh LODs](3D-FOUNDATION.md#per-mesh-lod-overrides),
+[Configure skeletal LODs and bone boxes](DOCUMENT-SCHEMA.md#skeletal-detail-and-bone-collision-schema-97),
+[override static and animated mesh LODs](3D-FOUNDATION.md#per-mesh-lod-overrides),
 [fit boxes, spheres, single or compound hulls](3D-FOUNDATION.md#generate-collision-for-imported-3d-models),
 select BC1, BC3 or ETC1, [check player saves](GAMEPLAY-FOUNDATIONS.md#checking-save-compatibility),
 [create a game installer](STANDALONE-PLAYER.md#build-a-game-installer)
 and [publish signed patches to update channels](STANDALONE-PLAYER.md#publish-signed-updates).
+Learn about [staged rollouts](STANDALONE-PLAYER.md#staged-rollouts) and
+[automatic rollback](STANDALONE-PLAYER.md#automatic-rollback).
 The [rendering tests](TESTING.md#engine-regressions) cover detail selection and texture fallback.
 
 Current workflow scope, limits, commands and measured budgets: [Production workflows](PRODUCTION-WORK.md).

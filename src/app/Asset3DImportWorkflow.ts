@@ -8,6 +8,7 @@ import { ReadonlyDocument } from "../core/document/Document";
 import { ASSET_3D_ID_MAX, Asset3D, AssetImportSettings, Collider3D, IDENTITY_TRANSFORM_3D } from "../core/document/Spatial3D";
 import { fitMeshCollider3D } from "../core/geometry/MeshCollision3D";
 import type { MeshInstance } from "../core/import/MeshData";
+import type { GltfMotion } from "../core/import/GltfMotion";
 import { meshImportTransform3D } from "../runtime/Asset3DLoader";
 import { copySpatial3D } from "../renderer/Gizmo3D";
 import { Action } from "../core/actions/Action";
@@ -60,7 +61,7 @@ export function materialAssetSource(meshSource: string, slot: number): string {
 export function asset3DImportActions(
     doc: ReadonlyDocument, relative: string, name: string, newId: () => string,
     materials: readonly { name: string }[] = [],
-    collision?: { kind: Collider3D["kind"]; sourceInstances: readonly MeshInstance[] }
+    collision?: { kind: Collider3D["kind"]; sourceInstances: readonly MeshInstance[]; motion?: GltfMotion }
 ): Asset3DImportPlan {
     const assetId = newId(), modelId = newId();
     const asset = sourceRecord(doc, assetId, "mesh", relative, name);
@@ -72,7 +73,7 @@ export function asset3DImportActions(
     // The folder picker decodes source units before the project-relative path
     // and its saved import settings are known. Apply those settings exactly once.
     const collider = collision && fitMeshCollider3D(collision.sourceInstances, collision.kind, 0,
-        meshImportTransform3D(asset.importSettings));
+        meshImportTransform3D(asset.importSettings), undefined, collision.motion);
     const placed = placeModelActions(doc, assetId, materialIds, modelId, newId, collider);
     return {
         ...placed, assetId, materialIds, importSettings: asset.importSettings,

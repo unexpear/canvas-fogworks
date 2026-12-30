@@ -19,7 +19,10 @@ The texture cap and BC1, BC3 and ETC1 options leave sprite sheets and tile dimen
 The [3D cooker](3D-FOUNDATION.md#asset-cooking-for-games) uses preset LOD targets
 and [per-model overrides](3D-FOUNDATION.md#per-mesh-lod-overrides) for static and [animated indexed meshes](3D-FOUNDATION.md#animated-mesh-lods).
 Imported models support [box, sphere, convex hull and compound fitting](3D-FOUNDATION.md#generate-collision-for-imported-3d-models).
+Skinned models can use [reduced joint counts and animated collision boxes](DOCUMENT-SCHEMA.md#skeletal-detail-and-bone-collision-schema-97).
 Both game modes can [publish signed patches to separate channels](STANDALONE-PLAYER.md#publish-signed-updates).
+Desktop players support [timed rollout stages](STANDALONE-PLAYER.md#staged-rollouts)
+and [automatic rollback](STANDALONE-PLAYER.md#automatic-rollback) during startup.
 The export drawer checks saves and creates per-user installers for both game modes.
 Playable 2D maps can ship as [branded desktop games](PRODUCTION-WORK.md#brand-and-export-a-desktop-game). Editing and
 Tiled interchange continue to use the original images.

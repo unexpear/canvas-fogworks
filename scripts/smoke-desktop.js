@@ -31,13 +31,18 @@ function verify() {
             const output = launch(process.execPath, [path.join(__dirname, "smoke-player-startup.js"), executable], folder);
             assert.match(output, /Packaged player startup passed/);
             const data = fs.mkdtempSync(path.join(folder, "isolated-player-"));
-            for (const step of ["download", "activate", "paused", ...(mode === "3d" ? ["beta", "back"] : [])]) {
+            const steps = ["download", "activate", "paused"];
+            if (mode === "3d") {
+                steps.unshift("scheduled");
+                steps.push("beta", "back");
+            }
+            for (const step of steps) {
                 const switched = launch(require("electron"), [path.join(__dirname, "smoke-desktop-update.js"),
                     path.join(path.dirname(executable), "resources", "app"), update, from, to, data, step], folder);
                 assert.match(switched, /UPDATE_ROLLBACK_READY/);
             }
         }
-        console.log("Desktop installers, save checks, signed patch publishing, automatic updates, channel switching and rollback passed. Launched branded 2D and streamed 3D games, including 2D progress save and restore.");
+        console.log("Desktop installers, save checks, signed patch publishing, staged updates, channel switching and automatic rollback passed. Launched branded 2D and streamed 3D games, including 2D progress save and restore.");
     } finally {
         fs.rmSync(folder, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 });
     }
@@ -111,7 +116,8 @@ function editor() {
                     const changed = JSON.parse(args[0]);
                     changed.document.saveMigrations = [{ fromGameId, versions: [1, 2, 3, 4, 5, 6] }];
                     const next = { ...options, branding: { ...options.branding, version: "2.2.0" } };
-                    return api.exportGameUpdate(folder, JSON.stringify(changed, null, 2), args[1], next, args[3], "", [], args[5], true, "folder");
+                    const rollout = args[3] === "3d" ? { initial: 0, stages: [{ percent: 100, at: "2025-01-01T00:00Z" }] } : undefined;
+                    return api.exportGameUpdate(folder, JSON.stringify(changed, null, 2), args[1], next, args[3], "", [], args[5], true, "folder", rollout);
                 };
                 window.installGame = () => api.exportDesktopGame(folder, ...args, true);
                 return api.exportDesktopGame(folder, ...args);
@@ -147,6 +153,7 @@ function editor() {
             assert.ok(!fs.readdirSync(out).some(file => file.endsWith(".cfkey")));
             assert.ok(fs.statSync(update.path).size > 0);
             assert.match(update.update, /Published/);
+            if (mode === "3d") assert.match(update.update, /Staged rollout/);
             const published = mode === "3d" ? path.join(site, "stable") : site;
             const names = fs.readdirSync(published);
             assert.equal(names.length, 3);

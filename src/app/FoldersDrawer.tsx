@@ -855,9 +855,12 @@ export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImpo
                                 <option value="sphere">Fit sphere</option>
                                 <option value="convex">Fit convex hull</option>
                                 <option value="compound">Automatic convex decomposition</option>
+                                <option value="bones">Per-bone boxes</option>
                             </select>
                         </label>
-                        {modelCollision && <small>Fits the imported pose once. Refit in the 3D inspector after changing the model.
+                        {modelCollision === "bones" ? <small>Fit boxes to weighted joints of a skinned model.
+                            Each box follows its bone during animation. Adjust them in the 3D inspector.</small>
+                            : modelCollision && <small>Fits the imported pose once. Refit in the 3D inspector after changing the model.
                             {modelCollision === "convex" && " One hull spans gaps and recesses."}
                             {modelCollision === "compound" && " Uses up to 8 hulls to preserve openings. Adjust the limit in the inspector."}</small>}
                         <select
@@ -872,7 +875,8 @@ export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImpo
                                     if (!isProjectCurrent()) return;
                                     await onImport3D(file.path, file.name.replace(/\.(gltf|glb)$/i, ""), loaded, modelCollision || undefined);
                                     setImportNote(`Imported ${loaded.mesh.instances.length} primitive${loaded.mesh.instances.length === 1 ? "" : "s"}`
-                                        + (modelCollision === "compound" ? " · Fitted compound collider"
+                                        + (modelCollision === "bones" ? " · Fitted per-bone boxes"
+                                            : modelCollision === "compound" ? " · Fitted compound collider"
                                             : modelCollision === "convex" ? " · Fitted convex hull" : modelCollision ? ` · Fitted ${modelCollision} collider` : "")
                                         + (loaded.notes.length ? ` · ${loaded.notes[0]}` : ""));
                                 } catch (err) { setImportNote(String(err instanceof Error ? err.message : err)); }
@@ -1136,10 +1140,10 @@ export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImpo
                     </>}
                     <GameUpdatePanel key={presets.library.selected} branding={presets.options.branding}
                         stream={presets.draft.stream} disabled={exporting}
-                        onExport={(mode, fromId, incremental, publish) => runExport("Game update", async folder => {
+                        onExport={(mode, fromId, incremental, publish, rollout) => runExport("Game update", async folder => {
                             const result = await api.exportGameUpdate(folder, serializeDocument(getDocument()), getProjectPath(),
                                 presets.options, mode, fromId, mode === "3d" ? registeredFontPayloads() : undefined,
-                                mode === "3d" && presets.draft.stream, incremental, publish);
+                                mode === "3d" && presets.draft.stream, incremental, publish, rollout);
                             return result && gameResult(result);
                         })} />
                     <SaveCheckPanel

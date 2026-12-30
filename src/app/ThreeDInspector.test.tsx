@@ -185,6 +185,50 @@ describe("SHELL-001 extracted 3D inspector DOM", () => {
         expect(host.querySelector<HTMLSelectElement>('[aria-label="Mesh collider shape"]')!.value).toBe("box");
     });
 
+    it("fits a skinned mesh and edits each local box as an undoable change", async () => {
+        const asset = animatedTriangle(), doc = gameReference();
+        const { motion, instances } = asset;
+        motion.nodes[1].name = "Upper";
+        motion.nodes.push({ name: "Lower" });
+        motion.parents.push(1);
+        motion.skins[0].joints.push(2);
+        motion.skins[0].inverseBind.push([...motion.skins[0].inverseBind[0]]);
+        motion.influences.get(instances[0])!.joints[4] = 1;
+        doc.assets3d = [{ id: "mesh", kind: "mesh", source: "actor.glb" }];
+        doc.nodes.get("player")!.spatial3d = { transform: IDENTITY_TRANSFORM_3D, renderable: { meshAssetId: "mesh" } };
+        const dispatcher = new ActionDispatcher(doc);
+        const actor = () => dispatcher.getDocument().nodes.get("player") as Node;
+        const render = () => root.render(<ThreeDInspector node={actor()} assets={doc.assets3d!} meshes={new Map([["mesh",asset]])}
+            onChange={next => {
+                expect(dispatcher.dispatchAction(new SetSpatial3DAction(dispatcher.getDocument(), "player", next)).success).toBe(true);
+                render();
+            }} />);
+        const button = (name: string) => Array.from(host.querySelectorAll("button")).find(b => b.textContent === name)!;
+        const field = (name: string) => host.querySelector<HTMLInputElement>(`[aria-label="${name}"]`)!;
+        const choose = (name: string,value: string) => act(async () => {
+            field(name).value = value;
+            field(name).dispatchEvent(new Event("change", { bubbles: true }));
+        });
+        await act(async () => render());
+        await choose("Mesh collider shape", "bones");
+        await act(async () => button("Generate collider").click());
+        expect(host.textContent).toContain("2 of 2 active");
+        expect(field("Collision bone").textContent).toContain("Lower");
+        await act(async () => field("Enable bone box").click());
+        await choose("Collision bone","1");
+        expect(field("Enable bone box").disabled).toBe(true);
+        await act(async () => setInputValue(field("Bone half size x"),"0"));
+        expect(button("Apply bone box").disabled).toBe(true);
+        await act(async () => setInputValue(field("Bone half size x"),"0.75"));
+        await act(async () => setInputValue(field("Bone center y"),"-0.25"));
+        await act(async () => button("Apply bone box").click());
+        expect(actor().spatial3d!.collider).toMatchObject({ kind:"bones", bones:[
+            {joint:1,disabled:true}, {joint:2,center:{y:-.25},halfExtents:{x:.75}}
+        ] });
+        dispatcher.undo();
+        expect(actor().spatial3d!.collider).toMatchObject({ bones:[{disabled:true},{halfExtents:{x:.01}}] });
+    });
+
     it("shows the current collision wireframe behind the gizmo and clears it on the next frame", () => {
         const doc = gameReference();
         const spatial = copySpatial3D({ transform: IDENTITY_TRANSFORM_3D, renderable: { meshAssetId: "mesh" },

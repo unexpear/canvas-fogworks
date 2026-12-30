@@ -350,6 +350,39 @@ describe("SHELL-001 extracted folders drawer", () => {
         expect(host.querySelector('[role="status"]')?.textContent).toContain("3 BC3 textures");
     });
 
+    it("edits the rollout for this release and refuses non-increasing or incomplete stages", async () => {
+        const api = { pickFolder: jest.fn().mockResolvedValue("out"), exportGameUpdate: jest.fn().mockResolvedValue(null) };
+        await render({}, api);
+        await click(buttonNamed(host, "Export"));
+        await click(control("Custom game branding"));
+        const enter = async (name: string, value: string) => act(async () => setValue(control<HTMLInputElement>(name), value));
+        await enter("Game title", "Copper");
+        await click(control("Automatic game updates"));
+        await enter("HTTPS update folder", "https://example.org/test/");
+        await enter("Public verification key", "MCowBQYDK2VwAyEA" + "A".repeat(43) + "=");
+        await click(control("Staged rollout"));
+        await enter("Initial rollout (%)", "0");
+        await enter("Stage 1 time (UTC)", "2030-09-01T10:00");
+        await click(buttonNamed(host, "Add stage"));
+        const submit = buttonNamed(host, "Export game update…");
+        await enter("Stage 1 total (%)", "0");
+        expect(submit.disabled).toBe(true);
+        await enter("Stage 1 total (%)", "15");
+        await enter("Stage 2 time (UTC)", "2030-09-01T10:00");
+        expect(submit.disabled).toBe(true);
+        await enter("Stage 2 time (UTC)", "2030-09-02T13:00");
+        expect(submit.disabled).toBe(false);
+        await click(submit);
+        expect(api.exportGameUpdate.mock.calls[0][10]).toEqual({ initial: 0, stages: [
+            { percent: 15, at: "2030-09-01T10:00Z" }, { percent: 100, at: "2030-09-02T13:00Z" }
+        ] });
+        await click(buttonNamed(host, "Remove stage 1"));
+        expect(control<HTMLInputElement>("Stage 1 total (%)").value).toBe("100");
+        await click(control("Staged rollout"));
+        await click(submit);
+        expect(api.exportGameUpdate.mock.calls[1][10]).toBeUndefined();
+    });
+
     it("exports updates only with valid branding and confines the previous build to the native picker or a game ID", async () => {
         const api = { pickFolder: jest.fn().mockResolvedValue("out"), exportGameUpdate: jest.fn()
             .mockResolvedValueOnce(null)
@@ -362,7 +395,7 @@ describe("SHELL-001 extracted folders drawer", () => {
         expect(exportButton().disabled).toBe(true);
         await act(async () => setValue(control("Game title"), "Copper"));
         await click(exportButton());
-        expect(api.exportGameUpdate.mock.calls[0].slice(4)).toEqual(["2d", "", undefined, false, true, undefined]);
+        expect(api.exportGameUpdate.mock.calls[0].slice(4)).toEqual(["2d", "", undefined, false, true, undefined, undefined]);
         expect(host.querySelector('[role="status"]')).toBeNull();
         await click(control("Stream 3D assets in desktop and CLI"));
         await choose("Game update target", "3d");
@@ -371,7 +404,7 @@ describe("SHELL-001 extracted folders drawer", () => {
         const id = "af".repeat(32);
         await act(async () => setValue(control("Previous game ID"), id));
         await click(exportButton());
-        expect(api.exportGameUpdate.mock.calls[1].slice(4)).toEqual(["3d", id, [], true, false, undefined]);
+        expect(api.exportGameUpdate.mock.calls[1].slice(4)).toEqual(["3d", id, [], true, false, undefined, undefined]);
         expect(control("Include incremental patch").hasAttribute("disabled")).toBe(true);
         expect(host.querySelector('[role="status"]')?.textContent).toContain("Existing saves stay");
         await choose("Game update target", "2d");

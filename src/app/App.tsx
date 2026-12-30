@@ -1460,7 +1460,7 @@ export function App() {
     const beginRun = () => {
         const entry = dispatcher.getDocument();
         es.world = es.playing && workspace !== "3d" ? restartRun(entry) : null;
-        world3dRef.current = es.playing && workspace === "3d" ? restartRun3D(entry) : null;
+        world3dRef.current = es.playing && workspace === "3d" ? restartRun3D(entry, assetCache.meshes) : null;
         resetPlayClocks();
     };
 
@@ -1479,7 +1479,7 @@ export function App() {
             // A restart or Stop invalidates the pending load and clears its marker.
             if (!await runtime.transition(api, currentFilePathRef.current, target) || !es.playing) return;
             const runtimeDoc = runtime.document!;
-            const opened = openCampaignLevel(runtimeDoc, campaign, runtime.filePath!, profile, EDITOR_CAMPAIGN_GAME_ID);
+            const opened = openCampaignLevel(runtimeDoc, campaign, runtime.filePath!, profile, EDITOR_CAMPAIGN_GAME_ID, runtime.meshes);
             releaseHeldInput();
             audioRef.current?.stop();
             es.frame = frameOnLoad(runtimeDoc);
@@ -1798,7 +1798,8 @@ export function App() {
                     else emitTranslateGizmo3D(host, axes);
                 }
                 if (selected && !es.playing) {
-                    emitMeshCollider3D(host, meshColliderPath3D(doc, frame3d, selected, host.clientWidth, host.clientHeight));
+                    emitMeshCollider3D(host, meshColliderPath3D(doc, frame3d, selected, host.clientWidth, host.clientHeight,
+                        assetCache.meshes, (es.frame ?? 0) / (doc.timeline?.fps ?? 24)));
                 }
             } else {
                 const former3d = canvasRef.current.firstElementChild as HTMLCanvasElement | null;
@@ -2245,7 +2246,7 @@ export function App() {
         }
         const doc = dispatcher.getDocument();
         const plan = asset3DImportActions(doc, relative, name, generateUUID, loaded.materials,
-            kind && { kind, sourceInstances: loaded.mesh.instances });
+            kind && { kind, sourceInstances: loaded.mesh.instances, motion: loaded.mesh.motion });
         if (!dispatcher.dispatchAction(new TransactionAction(doc, "import-3d", plan.actions)).success) {
             throw new Error("Could not import this model. Check the project and asset limits.");
         }

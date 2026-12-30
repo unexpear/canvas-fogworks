@@ -4,12 +4,14 @@
  */
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { desktopIdentity, parseUpdateFeed, type UpdateFeed } from "../core/export/ExportPresets";
+import { parseRollout, type GameRollout } from "../core/export/GameRollout";
 import { compareGameVersions, UPDATE_LIMIT } from "./GameUpdate";
 
 export type GameIdentity = { mode: "2d" | "3d"; title: string; version: string; gameId: string };
 export type Download = { name: string; bytes: number; sha256: string };
 export interface Announcement extends GameIdentity {
-    format: "canvas-fogworks-game-feed-v1";
+    format: "canvas-fogworks-game-feed-v1" | "canvas-fogworks-game-feed-v2";
+    rollout?: GameRollout;
     url: string;
     channel?: string;
     fromGameId: string;
@@ -54,7 +56,12 @@ export function verifyAnnouncement(bytes: Buffer, config: UpdateFeed, current: G
         !verify(null, Buffer.from(JSON.stringify(release)), createPublicKey({
             key: Buffer.from(feed.publicKey, "base64"), format: "der", type: "spki"
         }), Buffer.from(signature, "base64"))) throw new Error("Invalid game release signature.");
-    if (release.format !== "canvas-fogworks-game-feed-v1" || release.url !== feed.url || release.channel !== feed.channel ||
+    // Older players understand only v1 and would otherwise ignore a new eligibility rule.
+    if (release.format === "canvas-fogworks-game-feed-v2") parseRollout(release.rollout);
+    else if (release.format !== "canvas-fogworks-game-feed-v1" || release.rollout !== undefined) {
+        throw new Error("Unsupported game release format or rollout.");
+    }
+    if (release.url !== feed.url || release.channel !== feed.channel ||
         release.mode !== current.mode || release.title !== current.title || release.fromGameId !== current.gameId ||
         typeof release.gameId !== "string" || !id.test(release.gameId) || release.gameId === current.gameId ||
         compareGameVersions(release.version, current.version) <= 0) throw new Error("This release does not update the installed game.");

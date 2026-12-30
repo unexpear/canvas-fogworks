@@ -70,7 +70,7 @@ export interface MeshInstance {
 export interface GpuSkin {
     joints: Float32Array;
     weights: Float32Array;
-    /** Column-major matrices, `GPU_SKIN_JOINTS` of them. Unused slots are identity. */
+    /** Up to `GPU_SKIN_JOINTS` column-major matrices. Reduced skins upload only the slots they use. */
     palette: Float32Array;
     /** Transformed corners for the influencing joints of a sampled LOD primitive. */
     poseBounds?: Float32Array;

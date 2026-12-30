@@ -15,6 +15,16 @@ version active until the player confirms the switch. [Update channel](STANDALONE
 changes take effect at startup before resolving the current build, downloads
 or save slots. Legacy feeds retain their original storage paths.
 
+With [staged rollout](STANDALONE-PLAYER.md#staged-rollouts), the desktop host
+checks a signed schedule before fetching content and on queued activation.
+[Automatic rollback](STANDALONE-PLAYER.md#automatic-rollback) monitors the
+first 30 seconds after installation and can restore the previous build after
+an interrupted launch. The game renderer has no access to the rollout seed.
+
+In 3D, the host supplies decoded mesh motion to the simulation when creating
+or restoring the world. Bone collision follows the full animation, independent
+of screen size. The player derives reduced palettes from model import settings.
+
 A spawned hierarchy occupies consecutive records in the existing progress format.
 Restore validates a complete tree against the level before replaying its removals,
 physics and pending behavior. Campaign restoration reuses the same path in both profiles.

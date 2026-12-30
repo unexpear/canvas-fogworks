@@ -4,7 +4,7 @@ import { dropHidden } from "../document/Components";
 import type { GameplayRule } from "../document/Gameplay";
 import { Entity, playerEntityId } from "../document/Entity";
 import type { Body3D, World3DState } from "./World3D";
-import { bodiesOverlap3D, bodyGeometry3D, bodyWorldPosition3D } from "./BodyContact3D";
+import { bodiesOverlap3D, bodyGeometry3D, bodyWorldPosition3D, poseBoneBodies3D } from "./BodyContact3D";
 import { interactionTarget, Position } from "./Interaction";
 import { tickBehaviors, BehaviorEvent } from "./BehaviorRuntime";
 import { resolveBehavior } from "../document/BehaviorAssets";
@@ -107,7 +107,9 @@ export function applyRules3D(doc: ReadonlyDocument, initial: World3DState,
                     const actor = planSpawn(live, templateId, "3d", spawns.length, position);
                     if (actor.records.some(s => world.bodies.has(s.id))) throw new Error("Spawn ID conflict.");
                     const bodies = new Map(world.bodies);
-                    spawnBodies3D({ ...live, nodes: actor.nodes, rootNodeUuids: [actor.records[0].id] }, actor.records, bodies);
+                    const spawned = { ...live, nodes: actor.nodes, rootNodeUuids: [actor.records[0].id] };
+                    spawnBodies3D(spawned, actor.records, bodies);
+                    poseBoneBodies3D(spawned, bodies, world, actor.records.map(record => record.id), diagnostics);
                     world = { ...world, bodies, spawns: [...spawns, ...actor.records] };
                 } catch (error) {
                     diagnostics.push(error instanceof Error ? error.message : "Invalid 3D spawn.");
@@ -180,6 +182,7 @@ export function respawnCheckpoint3D(world: World3DState, doc?: ReadonlyDocument)
         y: camera.transform.position.y + checkpoint.position.y - body.transform.position.y,
         z: camera.transform.position.z + checkpoint.position.z - body.transform.position.z } } });
     bodies.set(checkpoint.playerId, { ...body, transform: { ...body.transform, position: { ...checkpoint.position } }, velocity: { x: 0, y: 0, z: 0 } });
+    if (doc && !world.bodies.has(checkpoint.playerId)) poseBoneBodies3D(doc, bodies, world, [checkpoint.playerId]);
     const despawned = new Set(world.despawned); despawned.delete(checkpoint.playerId);
     return { ...world, bodies, despawned, outcome: "running", transitionTo: null, accumulator: 0, gameplayContacts: [] };
 }

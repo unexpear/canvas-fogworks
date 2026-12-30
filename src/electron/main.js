@@ -1036,7 +1036,7 @@ ipcMain.handle("game-update-key", async (event, action) => {
 });
 
 async function exportPlayer(event, folder, content, sourceProjectPath, options,
-    { mode, fonts, desktop = false, stream = false, installer = false, review = false, update = false, fromId, incremental = true, publish }) {
+    { mode, fonts, desktop = false, stream = false, installer = false, review = false, update = false, fromId, incremental = true, publish, rollout }) {
     if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error("Unapproved game export sender.");
     if (!review && !approvedExportFolders.has(folder)) throw new Error("Choose an export folder first.");
     if (sourceProjectPath && !approvedSavePaths.has(sourceProjectPath)) throw new Error("Unapproved game project path.");
@@ -1089,7 +1089,7 @@ async function exportPlayer(event, folder, content, sourceProjectPath, options,
             }
             publication = await publicationOptions(branding.updates, target, folder, signingKey);
         }
-        const prepared = await prepareGameUpdate(build, branding, previous, { signingKey, incremental });
+        const prepared = await prepareGameUpdate(build, branding, previous, { signingKey, incremental, rollout });
         const files = prepared.files.map(part => resolveInsideFolder(folder, part.filename));
         const existing = new Set();
         for (const [i, file] of files.entries()) {
@@ -1154,8 +1154,8 @@ ipcMain.handle("export-game-3d", (event, folder, content, project, fonts, option
     exportPlayer(event, folder, content, project, options, { mode: "3d", fonts }));
 ipcMain.handle("export-desktop-game", (event, folder, content, project, options, mode, fonts, stream, installer) =>
     exportPlayer(event, folder, content, project, options, { mode, fonts, desktop: true, stream, installer }));
-ipcMain.handle("export-game-update", (event, folder, content, project, options, mode, fromId, fonts, stream, incremental, publish) =>
-    exportPlayer(event, folder, content, project, options, { mode, fonts, stream, update: true, fromId, incremental, publish }));
+ipcMain.handle("export-game-update", (event, folder, content, project, options, mode, fromId, fonts, stream, incremental, publish, rollout) =>
+    exportPlayer(event, folder, content, project, options, { mode, fonts, stream, update: true, fromId, incremental, publish, rollout }));
 ipcMain.handle("check-game-save", (event, content, project, options, mode, fonts, stream) =>
     exportPlayer(event, null, content, project, options, { mode, fonts, stream, review: true }));
 

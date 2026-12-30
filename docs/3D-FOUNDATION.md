@@ -8,7 +8,7 @@ Use the [project library](PRODUCTION-WORK.md#project-library) to find models and
 environments, reload or relink their sources, and place linked 3D hierarchies. A plain
 parent of 3D nodes receives an identity transform on capture so its offset moves the group.
 
-<!-- describes: src/core/document, src/core/runtime, src/core/import, src/runtime, src/renderer, src/core/geometry/MeshCollision3D.ts, src/core/geometry/ConvexCollider3D.ts, src/core/geometry/ConvexDecomposition3D.ts, src/core/geometry/ConvexDecomposition3D.test.ts, src/app/Asset3DImportWorkflow.ts, src/app/ThreeDInspector.tsx, src/app/AssetImportPanel.tsx, src/app/MeshLodFields.tsx, src/electron/GameAssetCook.ts, src/electron/GamePackageExport.ts, src/electron/MeshCollisionExport.test.ts -->
+<!-- describes: src/core/document, src/core/runtime, src/core/import, src/runtime, src/renderer, src/core/geometry/MeshCollision3D.ts, src/core/geometry/ConvexCollider3D.ts, src/core/geometry/ConvexDecomposition3D.ts, src/core/geometry/ConvexDecomposition3D.test.ts, src/core/geometry/BoneCollision3D.ts, src/core/geometry/BoneCollision3D.test.ts, src/app/Asset3DImportWorkflow.ts, src/app/ThreeDInspector.tsx, src/app/AssetImportPanel.tsx, src/app/MeshLodFields.tsx, src/electron/GameAssetCook.ts, src/electron/GamePackageExport.ts, src/electron/MeshCollisionExport.test.ts -->
 <!-- Reviewed 2026-12-19. Project switches clear pending camera and gizmo drags. The bitmap cache applies to the 2D renderer. The 3D material and streaming paths are unchanged. -->
 <!-- Reviewed 2026-12-19. Game provenance accepts prerelease app versions. Package format and 3D behavior are unchanged. -->
 <!-- re-read 2026-10-20: schema 91 adds optional Spatial3D fog, particles and lightString. The renderer adds per-pixel clustered point lights, distance and height fog, CPU-evaluated billboard particles and generated light-string geometry with bulb lights. In-fog glow is fake additive sprites. Meshes, collision and import are unchanged. -->
@@ -42,14 +42,14 @@ placements intact.
 
 1. Save the project. Under **Folders → Import**, choose **Find glTF/GLB models…**
    and pick a folder.
-2. Set **Generate collision** to **Fit box**, **Fit sphere**, **Fit convex hull**
-   or **Automatic convex decomposition**, then select a model. One undo removes
+2. Set **Generate collision** to **Fit box**, **Fit sphere**, **Fit convex hull**,
+   **Automatic convex decomposition** or **Per-bone boxes**, then select a model. One undo removes
    the whole import. Leave it **Off** (the default) for a purely visual model.
 3. To fit an existing placement, select it in the **3D workspace**. Under
    **Mesh collision**, choose **Shape**, set **Padding** in local units and click
    **Generate collider**. A dashed mint outline in the viewport shows the
    selected collider while editing. The inspector shows its local center and
-   size, radius, hull details or number of parts.
+   size, radius, hull details, number of parts or bone settings.
 4. Use **Refit collider** after changing the model, import scale or up axis.
    Enter the desired padding each time. Switching shape offers a replacement.
    **Remove** clears the shape. These edits support undo and redo.
@@ -74,7 +74,29 @@ and signed scale.
 Try the approach to an obstacle from several directions and check that
 intended passages are still open.
 
-### What the fit covers
+### Fit boxes to a skeleton
+
+Choose **Per-bone boxes** on a skinned glTF or GLB model. Select a **Bone**
+under **Mesh collision** and adjust **Local center** and **Half size** in
+joint-local units. Click **Apply bone box** before switching bones. Clear
+**Enable box** for joints that need no contact, such as fingers. Keep at least
+one box enabled. **Refit collider** replaces all these edits.
+
+Each vertex used by a skinned triangle contributes to the joint with its
+strongest weight. The fitter uses inverse bind matrices to enclose these
+vertices in up to 128 joint-local boxes. Padding uses imported model units
+along each rest-pose axis. Rigid attachments and morph targets do not
+contribute to the fit. Inspect elbows and knees through a full animation
+cycle since blended vertices can extend beyond a box.
+
+Play samples the full skeleton at 60 Hz, including clip blends, regardless
+of visual LOD. All enabled boxes act as one body or trigger. Test fast swings
+for missed contacts between steps. More boxes increase the cost of contact
+tests. If a joint is unavailable, renamed or collapsed, the affected box
+uses its saved rest pose and the simulation reports a diagnostic. Refit
+after changing the rig, especially when reordering unnamed joints.
+
+### What a fixed shape covers
 
 The fit combines the full-detail triangles of all mesh instances in the
 imported pose, including the glTF hierarchy and import settings. Unused
@@ -127,7 +149,12 @@ instance creates a local override. Apply the edit to the prefab to share it,
 or keep the override for just that instance. Rebuild the game and check save
 compatibility when changing collision in a released level.
 
-Schema 96 adds compound colliders. Each stores the fitted hulls around one
+Schema 97 adds `bones` colliders. Each box stores its glTF node index,
+optional name, center, half-extents, rest transform and optional disabled
+flag. Loading a checkpoint rebuilds the boxes at the resumed level's first
+simulation step. The progress file does not store an animation playhead.
+
+Schema 96 introduced compound colliders. Each stores the fitted hulls around one
 local center and the chosen hull budget. Schema 95 introduced single convex
 hulls as local vertices and outward-facing polygons. The center and all hull
 data stay together when merging prefab changes. Use a matching editor and
@@ -237,7 +264,8 @@ level shares the source joint influences, morph deltas and animation clips.
 The engine samples the pose once before choosing a level. GPU skinning uses
 bounds for each joint's influenced vertices, so unused joints cannot hold a
 distant character at full detail. CPU skinning and morphs use the posed vertices.
-Lower levels reduce drawn triangles and keep the original animation workload.
+Triangle levels alone keep the original rig. You can also reduce the number
+of animated joints with [skeletal LODs](#skeletal-lods).
 
 The cooker accounts for normalized weights by joint and for shape deltas,
 including shapes that start at zero weight. It locks edges between disjoint
@@ -248,6 +276,31 @@ The animation limits still apply, including four influences per vertex,
 128 joints per skin, eight morph targets and 100,000 deformed vertices per
 model. The tolerance estimates deformation error. Check extreme poses in
 the exported game and lower **Error** or **Pixels** if a switch is visible.
+
+### Skeletal LODs
+
+Open **Library → Assets → Import settings** on a skinned glTF or GLB model.
+Under **Skeletal LODs** choose one or two lower detail levels and click
+**Apply & reimport**. The defaults target 16 joints per skin at 160 pixels
+and 8 joints at 64 pixels. **Full skeleton** disables joint reduction and is
+the default for every model. These settings work in the editor and exported
+games, including **Original assets**, with or without extra triangle levels.
+
+**Target joints** accepts 1–128 and **Pixels** accepts 1–16,384. A second
+level must decrease both values. Each placement uses the projected diameter
+of the coarsest animated skeleton, including morph offsets, to choose one
+level across all of its skinned primitives. Check the transition in Play
+at the intended resolution. Increase the joint budget if a limb loses too
+much motion or lower the pixel threshold to move the switch farther away.
+
+The importer ranks branches by their total vertex influence and moves
+weights to retained ancestors, merging repeated influences. It keeps
+independent roots and incompatible bind transforms separate, so some
+rigs can exceed their target. The player skips unneeded tracks, preserves
+clip timing and blends, and can move a skin with 16 or fewer remaining
+joints to the GPU. Larger palettes use CPU skinning. Morph targets still
+run on the full vertex data. Per-bone collision samples the original rig
+at every distance. The simplified visual pose can differ from those boxes.
 
 ### Per-mesh LOD overrides
 

@@ -3,7 +3,7 @@
  * @description Bounded glTF TRS and morph sampling, four-influence skinning, and a 16-joint GPU palette.
  *
  * Morph deltas are applied before skinning, which is the glTF order. GPU skinning uploads that
- * palette; skins with more than 16 joints stay on the CPU path. Both paths share one vertex formula.
+ * palette when the selected skeleton fits. Both paths share one vertex formula.
  */
 import { GltfJson, GltfNode, readAccessor, nodeMatrix, multiplyMat4 } from "./Gltf";
 import { GpuSkin, MeshInstance, MeshPrimitive, MESH_IDENTITY } from "./MeshData";
@@ -15,9 +15,11 @@ export const GLTF_DEFORMED_VERTICES_MAX = 100000;
 
 interface Channel { node: number; path: "translation" | "rotation" | "scale" | "weights"; times: Float64Array; values: Float64Array; interpolation: string; width: number; }
 interface Clip { name: string; duration: number; channels: Channel[]; }
-interface Skin { joints: number[]; inverseBind: number[][]; }
-interface Influence {
+export interface Skin { joints: number[]; inverseBind: number[][]; }
+export interface Influence {
     joints: Float64Array; weights: Float64Array; skin: number;
+    /** Every slot, including zero-weight slots, fits the compact joint palette. */
+    compact?: boolean;
     gpu?: Pick<GpuSkin, "joints" | "weights">;
     jointBounds?: Float32Array;
 }
@@ -214,6 +216,7 @@ function blendMatrix(joints: readonly (readonly number[])[], indices: ArrayLike<
     const transform = new Array(16).fill(0);
     for (let c = 0; c < 4; c++) {
         const weight = weights[vertex * 4 + c], joint = joints[indices[vertex * 4 + c]];
+        if (weight === 0) continue;
         for (let k = 0; k < 16; k++) transform[k] += weight * joint[k];
     }
     return transform;
@@ -234,9 +237,9 @@ function applyMorph(primitive: MeshPrimitive, morph: Morph, weights: ArrayLike<n
     return { positions, normals: normals ?? primitive.normals };
 }
 
-/** Joint-local bounds cover only vertices with positive weight. Padding the
- * palette with identities must not anchor a moving mesh to its bind pose. */
-function jointBounds(positions: ArrayLike<number>, influence?: Influence) {
+/** Joint-local bounds cover only vertices with positive weight. Unused
+ * joints must not anchor a moving mesh to its bind pose. */
+export function jointBounds(positions: ArrayLike<number>, influence?: Influence) {
     const boxes = new Float32Array(6 * (influence ? GPU_SKIN_JOINTS : 1));
     for (let i = 0; i < boxes.length; i += 6) {
         boxes.fill(Infinity, i, i + 3);
@@ -258,13 +261,14 @@ function jointBounds(positions: ArrayLike<number>, influence?: Influence) {
 /** Nonnegative normalized skin weights keep all vertices within the convex
  * hull of the joint-transformed box corners, including during clip blends. */
 export function gpuSkinBounds(positions: ArrayLike<number>, palette: ArrayLike<number>, boxes = jointBounds(positions)): Float32Array {
-    const out = new Float32Array(8 * GPU_SKIN_JOINTS * 3);
+    const count = Math.min(GPU_SKIN_JOINTS, Math.floor(palette.length / 16));
+    const out = new Float32Array(8 * count * 3);
     let at = 0;
-    for (let joint = 0; joint < GPU_SKIN_JOINTS; joint++) {
+    for (let joint = 0; joint < count; joint++) {
         const box = boxes.length === 6 ? 0 : joint * 6;
         if (boxes[box] === Infinity) continue;
         const offset = joint * 16;
-        const matrix = palette.length >= offset + 16 ? Array.from({ length: 16 }, (_, i) => palette[offset + i]) : MESH_IDENTITY;
+        const matrix = Array.from({ length: 16 }, (_, i) => palette[offset + i]);
         for (let i = 0; i < 8; i++) {
             const point = transformPoint(matrix, boxes[box + (i & 4 ? 3 : 0)],
                 boxes[box + (i & 2 ? 4 : 1)], boxes[box + (i & 1 ? 5 : 2)]);
@@ -274,39 +278,72 @@ export function gpuSkinBounds(positions: ArrayLike<number>, palette: ArrayLike<n
     return out.subarray(0, at);
 }
 
-export function sampleGltfMotion(motion: GltfMotion, instances: readonly MeshInstance[], seconds: number, playback?: MotionPlayback, skinning: SkinningMode = "cpu"): MeshInstance[] {
-    const pose = (clipIndex: number | undefined) => {
-        const nodes = motion.nodes.map(n => ({ ...n })), weights = new Map<number, number[]>();
-        const clip = clipIndex === undefined ? undefined : motion.clips[clipIndex];
-        if (clip) {
-            let time = Math.max(0, seconds * (playback?.speed ?? 1));
-            time = playback?.loop !== false && clip.duration > 0 ? time % clip.duration : Math.min(time, clip.duration);
-            for (const channel of clip.channels) {
-                const value = sample(channel, time);
-                if (channel.path === "weights") weights.set(channel.node, value);
-                else nodes[channel.node][channel.path] = value;
-            }
+const tracks = new WeakMap<Clip, Map<number, Channel[]>>();
+/** Resolve channels by node once per imported clip. Duration still includes all tracks,
+ * so switching between skeletons preserves phase and the primary/secondary mix. */
+function indexedTracks(clip: Clip) {
+    let result = tracks.get(clip);
+    if (!result) {
+        result = new Map();
+        for (const channel of clip.channels) {
+            const existing = result.get(channel.node);
+            if (existing) existing.push(channel);
+            else result.set(channel.node, [channel]);
         }
-        return { nodes, weights };
+        tracks.set(clip, result);
+    }
+    return result;
+}
+
+/** Sample a node only when requested, including the ancestors it actually needs.
+ * Collision can always request the full source pose before skin inverse binds and
+ * import transform. A distant visual skin can skip whole unused branches. */
+export function sampleGltfPose(motion: GltfMotion, seconds: number, playback?: MotionPlayback) {
+    const pose = (clipIndex: number | undefined) => {
+        const clip = clipIndex === undefined ? undefined : motion.clips[clipIndex];
+        const channels = clip && indexedTracks(clip);
+        let time = Math.max(0, seconds * (playback?.speed ?? 1));
+        if (clip) time = playback?.loop !== false && clip.duration > 0 ? time % clip.duration : Math.min(time, clip.duration);
+        const samples: GltfNode[] = [];
+        return (id: number) => {
+            if (samples[id]) return samples[id];
+            const active = channels?.get(id);
+            if (!active) return motion.nodes[id];
+            const node = { ...motion.nodes[id] };
+            for (const channel of active) {
+                node[channel.path] = sample(channel, time);
+            }
+            return samples[id] = node;
+        };
     };
     const primary = pose(playback?.clip);
     const blend = Math.max(0, Math.min(1, playback?.blend ?? 0));
     const secondary = playback?.secondaryClip !== undefined && blend > 0 ? pose(playback.secondaryClip) : undefined;
-    if (secondary) {
-        for (let id = 0; id < primary.nodes.length; id++) {
-            primary.nodes[id].translation = mix(primary.nodes[id].translation ?? [0,0,0], secondary.nodes[id].translation ?? [0,0,0], blend, false);
-            primary.nodes[id].scale = mix(primary.nodes[id].scale ?? [1,1,1], secondary.nodes[id].scale ?? [1,1,1], blend, false);
-            primary.nodes[id].rotation = mix(primary.nodes[id].rotation ?? [0,0,0,1], secondary.nodes[id].rotation ?? [0,0,0,1], blend, true);
-        }
-    }
     const worlds: number[][] = [];
-    const world = (id: number): number[] => worlds[id] ??= motion.parents[id] === -1 ? nodeMatrix(primary.nodes[id]) : multiplyMat4(world(motion.parents[id]), nodeMatrix(primary.nodes[id]));
+    const world = (id: number): number[] => {
+        if (worlds[id]) return worlds[id];
+        const a = primary(id), b = secondary?.(id);
+        const local = nodeMatrix(b && b !== a ? { ...a,
+            translation: mix(a.translation ?? [0,0,0], b.translation ?? [0,0,0], blend, false),
+            scale: mix(a.scale ?? [1,1,1], b.scale ?? [1,1,1], blend, false),
+            rotation: mix(a.rotation ?? [0,0,0,1], b.rotation ?? [0,0,0,1], blend, true) } : a);
+        const parent = motion.parents[id];
+        return worlds[id] = parent === -1 ? local : multiplyMat4(world(parent), local);
+    };
     const weightsFor = (morph: Morph) => {
-        const from = primary.weights.get(morph.node) ?? Array.from(morph.base);
+        const from = primary(morph.node).weights ?? Array.from(morph.base);
         if (!secondary) return from;
-        const to = secondary.weights.get(morph.node) ?? Array.from(morph.base);
+        const to = secondary(morph.node).weights ?? Array.from(morph.base);
         return mix(from, to, blend, false);
     };
+    return { world, weightsFor };
+}
+
+export type GltfPose = ReturnType<typeof sampleGltfPose>;
+
+export function sampleGltfMotion(motion: GltfMotion, instances: readonly MeshInstance[], seconds: number,
+    playback?: MotionPlayback, skinning: SkinningMode = "cpu", pose: GltfPose = sampleGltfPose(motion, seconds, playback)): MeshInstance[] {
+    const { world, weightsFor } = pose;
     return instances.map(instance => {
         const sourceMatrix = instance.nodeIndex === undefined ? instance.matrix : world(instance.nodeIndex);
         // Unindexed instances already carry their imported static matrix. A sampled
@@ -322,12 +359,13 @@ export function sampleGltfMotion(motion: GltfMotion, instances: readonly MeshIns
         const joints = skin.joints.map((id, i) => multiplyMat4(invMesh, multiplyMat4(world(id), skin.inverseBind[i])));
         const gpu = skinning === "gpu" && joints.length <= GPU_SKIN_JOINTS;
         if (gpu) {
-            const palette = new Float32Array(GPU_SKIN_JOINTS * 16);
-            for (let i = 0; i < GPU_SKIN_JOINTS; i++) palette.set(i < joints.length ? joints[i] : MESH_IDENTITY, i * 16);
-            // These attributes are immutable across clips and detail levels.
+            // All four slots of every vertex are validated, including unused ones.
+            const palette = new Float32Array(joints.length * 16);
+            for (let i = 0; i < joints.length; i++) palette.set(joints[i], i * 16);
+            // Each skeleton keeps its own immutable attributes across clips.
             const attributes = skinData.gpu ??= { joints: Float32Array.from(skinData.joints), weights: Float32Array.from(skinData.weights) };
             const skinPayload: GpuSkin = { ...attributes, palette };
-            if (base.lods?.length) {
+            if (base.lods?.length || skinData.compact) {
                 const boxes = skinData.jointBounds ?? jointBounds(base.positions, skinData);
                 skinPayload.poseBounds = gpuSkinBounds(base.positions, palette, boxes);
             }

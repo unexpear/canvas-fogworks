@@ -14,11 +14,55 @@ import { findPrefabInstance, prefabOverrides } from "../core/document/PrefabInst
 import { fitMeshCollider3D } from "../core/geometry/MeshCollision3D";
 import { queryCollisions3D } from "../core/runtime/World3D";
 import { gameplayFixture } from "../core/tests/fixtures/GameplayFixture";
+import { animatedTriangle } from "../core/examples/AnimatedTriangle";
 import { copySpatial3D } from "../renderer/Gizmo3D";
 import { createPackageReader } from "../runtime/GamePackage";
 import { PlayerSession3D } from "../runtime/PlayerSession3D";
 import { loadAsset3D } from "../runtime/Asset3DLoader";
-import { collectGamePackage } from "./GamePackageExport";
+import { collectGamePackage, externalizePackageStreams } from "./GamePackageExport";
+
+test("streamed desktop content keeps animated bone contacts across save and restore", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "fogworks-bone-stream-"));
+    try {
+        const { instances, motion, json, buffer } = animatedTriangle();
+        const doc = gameplayFixture();
+        const file = join(folder, "entry.vde");
+        doc.assets3d = [{ id:"rig", kind:"mesh", source:"actor.gltf" }];
+        const lever = doc.nodes.get("lever")!;
+        lever.entity = { goal:true };
+        lever.spatial3d!.transform.position.x = 0;
+        lever.spatial3d!.renderable = { meshAssetId:"rig" };
+        lever.spatial3d!.animation = { clip:0, loop:false };
+        lever.spatial3d!.collider = fitMeshCollider3D(instances,"bones",0,undefined,undefined,motion);
+        doc.nodes.get("player")!.spatial3d!.transform.position.x = 2;
+        const saved = serializeDocument(doc);
+        json.buffers![0].uri = "skin.bin";
+        writeFileSync(file,saved);
+        writeFileSync(join(folder,"actor.gltf"),JSON.stringify(json));
+        writeFileSync(join(folder,"skin.bin"),buffer);
+        const manifest = await collectGamePackage(file,saved,{ cook:{ target:"linux", maxTextureSize:0, optimize:true, autoLod:true } });
+        const { serialized, chunks } = externalizePackageStreams(manifest);
+        expect(chunks.length).toBeGreaterThan(0);
+        const reader = createPackageReader(serialized, { async read(id) {
+            return new Uint8Array(chunks.find(c => c.id === id)!.bytes);
+        } });
+        const player = new PlayerSession3D(reader, reader.entryKey, createHash("sha256").update(serialized).digest("hex"));
+        expect(await player.start()).toBe(true);
+        const progress = player.saveProgress();
+        for (let i = 0; i < 2; i++) {
+            if (i) {
+                expect(await player.restoreProgress(progress)).toBe(true);
+                player.resume();
+            }
+            expect(player.world!.diagnostics ?? []).toEqual([]);
+            expect(queryCollisions3D(player.world!,"player")).toEqual([]);
+            for (let frame = 0; frame < 24; frame++) player.advance(frame * 17);
+            expect(player.world!.outcome).toBe("won");
+            expect(queryCollisions3D(player.world!,"player")).toEqual(["lever"]);
+        }
+        player.stop();
+    } finally { rmSync(folder, {recursive:true, force:true}); }
+});
 
 test.each(["sphere", "convex", "compound"] as const)("a %s override survives a prefab update and package reload with save progress", async shape => {
     const bytes = readFileSync(join(__dirname, "../core/tests/fixtures/triangle.gltf"));

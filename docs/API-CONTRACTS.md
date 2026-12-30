@@ -18,7 +18,7 @@
      sentence about a grid inheriting an object layer's opacity lived in the code comment, the
      mutant note and ACTION-SYSTEM.md — not here; `TilePlacement` is not part of this surface. -->
 
-> 🔒 Frozen contract · schema v96 (app v0.0.5) · current through gameplay rules, native mesh playback and production workflow seams. The public surface each layer depends on.
+> 🔒 Frozen contract · schema v97 (app v0.0.5) · current through gameplay rules, native mesh playback and production workflow seams. The public surface each layer depends on.
 
 `ProjectSession` owns acknowledged saves and recovery; `stepGameplay` is shared by the editor and offline 2D player. `readGltfMotion`/`sampleGltfMotion` handle bounded imported TRS/skin playback, and `contact3D` supplies oriented collision contacts. Current scope and limits: [Production workflows](PRODUCTION-WORK.md).
 
@@ -2790,7 +2790,7 @@ interface ElectronAPI {
   exportGameUpdate(folder: string, content: string, project: string | null, options: GameExportOptions,
                    mode: "2d" | "3d", fromId: string,
                    fonts?: { data: string }[], stream?: boolean, incremental?: boolean,
-                   publish?: "https" | "folder"): Promise<GameExportResult | null>;
+                   publish?: "https" | "folder", rollout?: GameRollout): Promise<GameExportResult | null>;
   checkGameSave(content: string, project: string | null, options: GameExportOptions, mode: "2d" | "3d",
                 fonts?: { data: string }[], stream?: boolean): Promise<SaveCheckResult | null>;
   exportGame(folder: string, content: string, project: string | null,
@@ -2896,8 +2896,10 @@ response must fit in 8 KiB and contain the following fields.
 
 ```ts
 type Download = { name: string; bytes: number; sha256: string };
+type GameRollout = { initial: number; stages: readonly { percent: number; at: string }[] };
 type Announcement = {
-  format: "canvas-fogworks-game-feed-v1";
+  format: "canvas-fogworks-game-feed-v1" | "canvas-fogworks-game-feed-v2";
+  rollout?: GameRollout;
   url: string;
   channel?: string;
   mode: "2d" | "3d";
@@ -2910,6 +2912,12 @@ type Announcement = {
 };
 type SignedAnnouncement = { release: Announcement; signature: string };
 ```
+
+Version 1 omits `rollout`. Version 2 requires a [schedule](STANDALONE-PLAYER.md#staged-rollouts)
+with 0–99% initially and 1–7 dated increases ending at 100%. Each `at` is
+a UTC minute in `YYYY-MM-DDTHH:mmZ` form. Both percentages and times increase
+strictly. The editor, CLI and verifier share [validation](../src/core/export/GameRollout.ts).
+The player checks eligibility before fetching a payload and on queued activation.
 
 The base64 signature covers the UTF-8 bytes of `JSON.stringify(release)`.
 Preserve field order. [GameFeed](../src/runtime/GameFeed.ts) checks the signature,
@@ -3167,7 +3175,12 @@ type Collider3D =
     | { kind: "box"; halfExtents: Vec3; center?: Vec3 }
     | { kind: "sphere"; radius: number; center?: Vec3 }
     | ({ kind: "convex"; center?: Vec3 } & ConvexMesh3D)
-    | { kind: "compound"; center?: Vec3; parts: readonly ConvexMesh3D[]; maxParts?: number };
+    | { kind: "compound"; center?: Vec3; parts: readonly ConvexMesh3D[]; maxParts?: number }
+    | { kind: "bones"; bones: readonly BoneBox3D[] };
+interface BoneBox3D {
+    joint: number; name?: string; center: Vec3; halfExtents: Vec3;
+    rest: readonly number[]; disabled?: boolean;
+}
 interface Spatial3D {
     blockout?: BlockoutShape;
     solidTree?: SolidTree3D;
@@ -3188,6 +3201,7 @@ interface AssetImportSettings {
     unitScale?: number; upAxis?: "Y" | "Z"; animations?: boolean;
     meshRatio?: 100 | 75 | 50 | 25;
     lodLevels?: false | readonly MeshLodLevel[];
+    skeletalLods?: readonly { pixels: number; joints: number }[];
     exposureEV?: number; flipHorizontal?: boolean;
 }
 interface Asset3D {
@@ -3198,7 +3212,8 @@ interface Asset3D {
 function spatial3DError(value: unknown): string | null;
 function assets3DError(value: unknown): string | null;
 function fitMeshCollider3D(instances: readonly MeshInstance[], kind: Collider3D["kind"],
-                           padding?: number, importTransform?: readonly number[], maxParts?: number): Collider3D;
+                           padding?: number, importTransform?: readonly number[], maxParts?: number,
+                           motion?: GltfMotion): Collider3D;
 function convexMeshError(mesh: Partial<ConvexMesh3D>, limit: number): string | null;
 class SetSpatial3DAction extends Action;
 class SetAssets3DAction extends Action;
@@ -3220,6 +3235,10 @@ offsets from `center` (the node pivot when omitted). Each face lists the
 indices of one outward-wound polygon. The resulting hull is self-contained.
 Compound fits accept up to 65,536 triangles and return one or more hulls
 sharing the same center. `maxParts` defaults to 8 and accepts 1–16.
+Bone fits require the decoded rig. [Schema 97](DOCUMENT-SCHEMA.md#skeletal-detail-and-bone-collision-schema-97)
+stores the joint-local boxes and rest transforms. The runtime samples the
+unreduced skeleton for collision. Skeletal LODs control only visual skinning,
+independently of cooked triangle LODs.
 The cooker preserves the near indices for skinned or morphing meshes.
 Additional levels use the same joint weights and morph targets. Projected
 size comes from the sampled pose.

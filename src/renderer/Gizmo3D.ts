@@ -5,7 +5,8 @@
  */
 
 import { DeepReadonly, ReadonlyDocument } from "../core/document/Document";
-import { Quaternion, Spatial3D } from "../core/document/Spatial3D";
+import { Quaternion, Spatial3D, SPATIAL_3D_VALUE_MAX } from "../core/document/Spatial3D";
+import { BoneMeshes3D, boneSampler3D } from "../core/geometry/BoneCollision3D";
 import type { ConvexMesh3D } from "../core/geometry/ConvexCollider3D";
 import { Frame3D, invertMat4, MAT4_IDENTITY, multiplyMat4, transformPoint4 } from "./Scene3D";
 
@@ -73,7 +74,10 @@ export function copySpatial3D(s: DeepReadonly<Spatial3D>): Spatial3D {
             meshAssetId: s.renderable.meshAssetId,
             ...(s.renderable.materialAssetIds ? { materialAssetIds: [...s.renderable.materialAssetIds] } : {})
         } } : {}),
-        ...(s.collider ? { collider: {
+        ...(s.collider ? { collider: s.collider.kind === "bones"
+            ? { kind: "bones" as const, bones: s.collider.bones.map(b => ({
+                ...b, rest: [...b.rest], center: { ...b.center }, halfExtents: { ...b.halfExtents }
+            })) } : {
             ...(s.collider.kind === "box"
                 ? { kind: "box" as const, halfExtents: { ...s.collider.halfExtents } }
                 : s.collider.kind === "convex" ? { kind: "convex" as const, ...copyHull(s.collider) }
@@ -107,7 +111,8 @@ function projected(frame: Frame3D, width: number, height: number,
 
 /** Inspector overlay only. Reuse the current placement matrix, independent of
  * mesh availability and LOD. A sphere keeps the solver's conservative radius. */
-export function meshColliderPath3D(doc: ReadonlyDocument, frame: Frame3D, nodeId: string, width: number, height: number) {
+export function meshColliderPath3D(doc: ReadonlyDocument, frame: Frame3D, nodeId: string, width: number, height: number,
+                                   meshes?: BoneMeshes3D, seconds = (doc.frame ?? 0) / (doc.timeline?.fps ?? 24)) {
     const node = doc.nodes.get(nodeId), world = frame.worlds.get(nodeId);
     const collider = node?.spatial3d?.collider;
     if (!node?.spatial3d?.renderable || !collider || !world || width <= 0 || height <= 0) return "";
@@ -133,9 +138,11 @@ export function meshColliderPath3D(doc: ReadonlyDocument, frame: Frame3D, nodeId
         const p = at(start), q = at(end);
         if (p.every(Number.isFinite) && q.every(Number.isFinite)) path += `M${p.join(",")}L${q.join(",")}`;
     }
-    if (collider.kind === "convex" || collider.kind === "compound") {
+    if (collider.kind === "convex" || collider.kind === "compound" || collider.kind === "bones") {
         const m = multiplyMat4(vp, world);
-        const parts = collider.kind === "compound" ? collider.parts : [collider];
+        const parts = collider.kind === "bones" ? boneSampler3D(seconds, SPATIAL_3D_VALUE_MAX)(collider,
+            meshes?.get(node.spatial3d.renderable.meshAssetId)?.motion, node.spatial3d.animation).parts
+            : collider.kind === "compound" ? collider.parts : [collider];
         for (const part of parts) {
             const vertices = part.vertices.map(([x,y,z]) => transformPoint4(m, x + center.x, y + center.y, z + center.z));
             for (const face of part.faces) for (let i = 0; i < face.length; i++) {

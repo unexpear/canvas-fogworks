@@ -13,7 +13,8 @@ import { dropHidden } from "../core/document/Components";
 import { Camera3D, Transform3D } from "../core/document/Spatial3D";
 import { GpuSkin, MeshInstance, MeshPrimitive } from "../core/import/MeshData";
 import { DEFAULT_LOD_LEVELS } from "../core/export/ExportPresets";
-import { gpuSkinBounds, GltfMotion, sampleGltfMotion } from "../core/import/GltfMotion";
+import { gpuSkinBounds, GltfMotion, type GltfPose, sampleGltfMotion, sampleGltfPose } from "../core/import/GltfMotion";
+import type { SkeletalLods } from "../core/import/SkeletalLod";
 import { HdrEnvironmentImage } from "./HdrEnvironment";
 import { EnvironmentIbl3D, preparedEnvironment3D } from "./EnvironmentIbl3D";
 import {generateBlockout,BlockoutShape} from "../core/geometry/Blockout3D";
@@ -40,6 +41,7 @@ function blockoutMesh(shape:BlockoutShape):MeshPrimitive{
 
 export interface MeshAsset3D {
     motion?: GltfMotion;
+    skeletalLods?: SkeletalLods;
     instances: readonly MeshInstance[];
     /** Linear RGBA per source material slot. Missing slots use the viewport default. */
     materialColors?: readonly (readonly [number, number, number, number])[];
@@ -267,17 +269,21 @@ export function projectionMatrix3D(camera: Camera3D, aspect: number): Mat4 {
 const DEFAULT_CAMERA: Camera3D = { kind: "perspective", near: 0.1, far: 1000, verticalFovDegrees: 60 };
 const DEFAULT_CAMERA_WORLD = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 5, 1];
 
-/** Select once per instance so color, picking and shadows use identical triangles.
- * Project the cached local sphere in camera space to account for parent scale,
- * import transforms, zoom and resolution. Keep close or clipped meshes intact. */
+/** Project in camera space to account for placement, import transforms, zoom and
+ * resolution. Keep unknown, near-clipped and behind-camera geometry at full detail. */
+function projectedDiameter(positions: Float32Array, mv: Mat4, camera: Camera3D, verticalPixels: number, skin?: GpuSkin) {
+    const bounds = drawBoundingSphere3D(positions, mv, skin);
+    if (!bounds || !bounds.radius || !(verticalPixels > 0)) return Infinity;
+    const depth = -bounds.center[2];
+    if (depth - bounds.radius <= camera.near) return Infinity;
+    return bounds.radius * verticalPixels / (camera.kind === "perspective" ? depth : 1);
+}
+
+/** Select once per instance so color, picking and shadows use identical triangles. */
 function selectMeshLod(instance: MeshInstance, model: Mat4, view: Mat4, camera: Camera3D, verticalPixels: number) {
     const base = instance.primitive;
     if (!base.lods?.length || base.lods.length > DEFAULT_LOD_LEVELS.length || !(verticalPixels > 0)) return base;
-    const bounds = drawBoundingSphere3D(base.positions, multiplyMat4(view, model), instance.skin);
-    if (!bounds || !bounds.radius) return base;
-    const depth = -bounds.center[2];
-    if (depth - bounds.radius <= camera.near) return base;
-    const diameter = bounds.radius * verticalPixels / (camera.kind === "perspective" ? depth : 1);
+    const diameter = projectedDiameter(base.positions, multiplyMat4(view, model), camera, verticalPixels, instance.skin);
     for (let i = base.lods.length - 1; i >= 0; i--) {
         const threshold = base.lodPixels?.[i] ?? DEFAULT_LOD_LEVELS[i].pixels;
         if (diameter <= threshold) return { ...base, indices: base.lods[i] };
@@ -374,9 +380,9 @@ export function buildFrame3D(doc: ReadonlyDocument, meshes: MeshLibrary3D, width
         diagnostics.push(`${droppedLights} light(s) beyond the ${MAX_SCENE_LIGHTS_3D}-light scene limit were ignored.`);
     }
 
-    // Sampling depends on the asset, playback settings and this frame's clock.
-    // Model transforms, material overrides and picking ids still belong to each placement.
-    const poses = new Map<MeshAsset3D, Map<string, readonly MeshInstance[]>>();
+    // Near and far placements share sampled tracks, never incompatible skin palettes.
+    type Sample = { pose: GltfPose; bounds?: Float32Array; draws: Map<GltfMotion, readonly MeshInstance[]> };
+    const poses = new Map<MeshAsset3D, Map<string, Sample>>();
     const draws: Draw3D[] = [...stringDraws];
     // Planes and billboards differ in model, crop and material only.
     let compositionQuad: MeshPrimitive | undefined;
@@ -435,11 +441,23 @@ export function buildFrame3D(doc: ReadonlyDocument, meshes: MeshLibrary3D, width
                 if (!samples) poses.set(asset, samples = new Map());
                 const playback = node.spatial3d?.animation;
                 const key = JSON.stringify(playback ?? null);
-                const cached = samples.get(key);
+                let sample = samples.get(key);
+                if (!sample) {
+                    const pose = sampleGltfPose(asset.motion, animationSeconds, playback);
+                    sample = { pose, bounds: asset.skeletalLods?.bounds(pose), draws: new Map() };
+                    samples.set(key, sample);
+                }
+                let motion = asset.motion;
+                if (asset.skeletalLods && sample.bounds) {
+                    const model = motion.importTransform ? multiplyMat4(nodeWorld, motion.importTransform) : nodeWorld;
+                    const size = projectedDiameter(sample.bounds, multiplyMat4(view, model), camera, height * projection[5]);
+                    for (const level of asset.skeletalLods.levels) if (size <= level.pixels) motion = level.motion;
+                }
+                const cached = sample.draws.get(motion);
                 if (cached) instances = cached;
                 else {
-                    instances = sampleGltfMotion(asset.motion, asset.instances, animationSeconds, playback, "gpu");
-                    samples.set(key, instances);
+                    instances = sampleGltfMotion(motion, asset.instances, animationSeconds, playback, "gpu", sample.pose);
+                    sample.draws.set(motion, instances);
                 }
             }
         } catch (error) { diagnostics.push(`${id}: animation failed; showing imported mesh. ${String(error)}`); }

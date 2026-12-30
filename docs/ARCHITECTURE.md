@@ -22,7 +22,7 @@
      not its readers; API-CONTRACTS carries the reader's surface. -->
 
 
-> 🔒 Frozen contract · schema v96 (app v0.0.5). Includes typed gameplay rules, offline 2D delivery, native mesh playback and opt-in oriented 3D contact resolution.
+> 🔒 Frozen contract · schema v97 (app v0.0.5). Includes typed gameplay rules, offline 2D delivery, native mesh playback and opt-in oriented 3D contact resolution.
 
 The file lifecycle is separate from editor history (`ProjectSession`); runtime event/command execution is shared with the standalone player (`GameplaySession`). Imported skeletal buffers remain transient and derive from confined source files, not document history. [Production workflows](PRODUCTION-WORK.md) records the current limits and measurements.
 
@@ -136,8 +136,10 @@ of physics. The cooker resolves per-source detail overrides against the export
 preset before sharing or caching mesh variants. `ConvexCollider3D` constructs
 and validates a bounded hull. `ConvexDecomposition3D` splits surfaces into
 multiple hulls. All parts share a local origin and a single body. For animated
-meshes, the renderer selects a detail level from the sampled pose while
-physics keeps the fitted shape. See [collision generation](3D-FOUNDATION.md#generate-collision-for-imported-3d-models).
+meshes, the renderer can reduce both triangle count and joint count.
+`SkeletalLod` merges compatible weights onto ancestors and retains the source
+rig. `BoneCollision3D` samples that full rig in the simulation. Static fits
+keep their imported shapes. See [collision generation](3D-FOUNDATION.md#generate-collision-for-imported-3d-models).
 
 ### Desktop content delivery
 
@@ -146,10 +148,14 @@ delta from an exact predecessor. An optional HTTPS feed carries a signed
 announcement binding both files to a source, destination and optional channel.
 `GameUpdatePublish` checks the signed release and reads back each download
 before publishing its announcement. `UpdateChannels` resolves the selected
-channel and progress directory before opening any windows. The player main
+channel and progress directory before opening any windows. `GameRollout`
+validates an optional signed sequence of UTC stages. Each player checks
+a local group assignment before fetching game data. The player main
 process verifies downloads, reconstructs a complete update and stages it
 outside the game installation. On restart, it rechecks the signature, content
-and save compatibility before switching. The renderer has no signing key,
+and save compatibility before switching. `UpdateTrial` monitors the newly
+installed game's first 30 seconds. A pending marker allows recovery on
+restart after a process exit. The renderer has no signing key,
 network access or authority to install updates. See the
 [delivery guide](STANDALONE-PLAYER.md#automatic-game-updates).
 
