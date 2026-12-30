@@ -11,6 +11,7 @@ export type Download = { name: string; bytes: number; sha256: string };
 export interface Announcement extends GameIdentity {
     format: "canvas-fogworks-game-feed-v1";
     url: string;
+    channel?: string;
     fromGameId: string;
     full: Download;
     patch?: Download;
@@ -41,12 +42,19 @@ export function verifyDownload(data: Buffer, expected: Download) {
 export function verifyAnnouncement(bytes: Buffer, config: UpdateFeed, current: GameIdentity): Announcement {
     const feed = parseUpdateFeed(config);
     if (bytes.length > ANNOUNCEMENT_LIMIT) throw new Error("Oversized game release announcement.");
-    const { release, signature } = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    const envelope = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    // Only the release is signed. Never forward unrelated fields in the
+    // enclosing file when an author retries a saved export.
+    if (!envelope || typeof envelope !== "object" || Array.isArray(envelope) ||
+        Object.keys(envelope).some(key => key !== "release" && key !== "signature")) {
+        throw new Error("Unexpected unsigned data in the game release announcement.");
+    }
+    const { release, signature } = envelope;
     if (!release || typeof signature !== "string" || !/^[A-Za-z0-9+/]{86}==$/.test(signature) ||
         !verify(null, Buffer.from(JSON.stringify(release)), createPublicKey({
             key: Buffer.from(feed.publicKey, "base64"), format: "der", type: "spki"
         }), Buffer.from(signature, "base64"))) throw new Error("Invalid game release signature.");
-    if (release.format !== "canvas-fogworks-game-feed-v1" || release.url !== feed.url ||
+    if (release.format !== "canvas-fogworks-game-feed-v1" || release.url !== feed.url || release.channel !== feed.channel ||
         release.mode !== current.mode || release.title !== current.title || release.fromGameId !== current.gameId ||
         typeof release.gameId !== "string" || !id.test(release.gameId) || release.gameId === current.gameId ||
         compareGameVersions(release.version, current.version) <= 0) throw new Error("This release does not update the installed game.");

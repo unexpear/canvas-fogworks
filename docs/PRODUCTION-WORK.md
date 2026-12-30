@@ -20,7 +20,7 @@ the game packaging and linked-level budgets.
 
 **Project format 95** adds per-mesh detail settings and convex colliders. Opening an older project does not
 rewrite it. The first in-place desktop upgrade offers a copy or **Back Up and Upgrade**.
-Upgrading `level.vde` saves the exact old file as `level.vde.pre-v95.bak` beside it,
+Upgrading `level.vde` saves the exact old file as `level.vde.pre-v96.bak` beside it,
 adding a number if needed. To reopen that version with an older editor, copy the backup
 to a fresh `.vde` name in the same folder. Keep its assets with it. A backup of the
 project file does not include external dependencies.
@@ -263,7 +263,8 @@ the current settings. Use **Import JSON…** on another machine.
 - **Mesh simplification** aims to keep 75%, 50% or 25% of the triangles in eligible
   indexed glTF and GLB meshes. It protects borders and limits visual error. Check
   the reported triangle reduction and inspect the result in motion. Skinned and
-  morphing meshes keep their original geometry.
+  morphing meshes retain full near detail and can use [animated LODs](3D-FOUNDATION.md#animated-mesh-lods)
+  at a distance.
 
 - Enable **Automatic mesh LODs** for one or two lighter versions of the near mesh.
   Adjust the percentage of triangles, allowed error and screen diameter for each
@@ -272,7 +273,7 @@ the current settings. Use **Import JSON…** on another machine.
   Set [per-mesh overrides](3D-FOUNDATION.md#per-mesh-lod-overrides) in **Library →
   Assets → Import settings** to keep a hero model at full detail or simplify
   a distant prop more aggressively. A
-  [fitted box, sphere or convex hull](3D-FOUNDATION.md#generate-collision-for-imported-3d-models)
+  [fitted box, sphere or single or compound hull](3D-FOUNDATION.md#generate-collision-for-imported-3d-models)
   stays the same across all levels.
 
 These settings start off. They work independently of **Optimize assets**.
@@ -283,7 +284,9 @@ To update an existing desktop game, keep the original title, increase the
 version and follow [Desktop game updates and rollback](STANDALONE-PLAYER.md#desktop-game-updates-and-rollback).
 To [deliver patches automatically](STANDALONE-PLAYER.md#automatic-game-updates),
 configure the HTTPS directory and public key before shipping the desktop
-build. Archive the game HTML and streams for the next patch.
+build. Choose the [channels](STANDALONE-PLAYER.md#update-channels) players
+can use. Archive each channel's game HTML and streams for the next patch.
+Use **Desktop game update → After signing** to [publish from the editor](STANDALONE-PLAYER.md#publish-signed-updates).
 
 ### Brand and export a desktop game
 

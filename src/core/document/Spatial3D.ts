@@ -12,6 +12,7 @@
 
 import {BlockoutShape,blockoutError} from "../geometry/Blockout3D";
 import { ConvexMesh3D, convexMeshError } from "../geometry/ConvexCollider3D";
+import { CompoundMesh3D, compoundMeshError } from "../geometry/ConvexDecomposition3D";
 import {SolidTree3D,solidTreeError} from "../geometry/SolidTree3D";
 import { Fog3D, fog3DError, LightString3D, lightString3DError, ParticleEmitter3D, particles3DError } from "./Effects3D";
 import type { ReadonlyNode } from "./SceneGraph";
@@ -63,7 +64,8 @@ export interface Renderable3D {
 export type Collider3D =
     | { kind: "box"; halfExtents: Vec3; center?: Vec3 }
     | { kind: "sphere"; radius: number; center?: Vec3 }
-    | ({ kind: "convex"; center?: Vec3 } & ConvexMesh3D);
+    | ({ kind: "convex"; center?: Vec3 } & ConvexMesh3D)
+    | ({ kind: "compound"; center?: Vec3 } & CompoundMesh3D);
 
 export interface Spatial3D {
     /** Editable procedural solid; buffers are derived, never stored. Schema 86. */
@@ -379,13 +381,17 @@ export function spatial3DError(spatial: unknown): string | null {
 
     if (s.collider !== undefined) {
         const collider = s.collider as Partial<Collider3D>;
-        if (!collider || typeof collider !== "object" || (collider.kind !== "box" && collider.kind !== "sphere" && collider.kind !== "convex"))
-            return "spatial3d.collider.kind must be box, sphere or convex";
+        if (!collider || typeof collider !== "object" ||
+            (collider.kind !== "box" && collider.kind !== "sphere" && collider.kind !== "convex" && collider.kind !== "compound"))
+            return "spatial3d.collider.kind must be box, sphere, convex or compound";
         if (collider.center !== undefined) {
             const centerErr = vec3Error("spatial3d.collider.center", collider.center);
             if (centerErr) return centerErr;
         }
-        if (collider.kind === "convex") {
+        if (collider.kind === "compound") {
+            const partsErr = compoundMeshError(collider, SPATIAL_3D_VALUE_MAX);
+            if (partsErr) return "spatial3d.collider " + partsErr;
+        } else if (collider.kind === "convex") {
             const hullErr = convexMeshError(collider, SPATIAL_3D_VALUE_MAX);
             if (hullErr) return "spatial3d.collider " + hullErr;
         } else if (collider.kind === "box") {

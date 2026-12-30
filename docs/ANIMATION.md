@@ -9,9 +9,10 @@ positions on the 2D root, its states, keyframes and channels. Relative motion ha
 retain their shape. A local change to a keyframe list overrides that list as a unit.
 
 [Automatic mesh LODs](3D-FOUNDATION.md#asset-cooking-for-games) reuse vertex
-attributes for eligible static geometry. Skinned and morphing primitives keep
-their original indices even with [custom model thresholds](3D-FOUNDATION.md#per-mesh-lod-overrides).
-[Fitted boxes, spheres and convex hulls](3D-FOUNDATION.md#generate-collision-for-imported-3d-models)
+attributes across levels. [Skins and morph targets](3D-FOUNDATION.md#animated-mesh-lods)
+retain full near detail. Distant levels use the same pose with fewer triangles.
+Preview silhouettes at joint bends and expression extremes when adjusting [custom model thresholds](3D-FOUNDATION.md#per-mesh-lod-overrides).
+[Fitted boxes, spheres and single or compound hulls](3D-FOUNDATION.md#generate-collision-for-imported-3d-models)
 follow placement transforms. Their shapes stay fixed in the imported pose
 throughout a clip, including during skinning and morphing. Scrub extreme poses
 and test the fit in Play. After changing a clip, repeat the [save check](GAMEPLAY-FOUNDATIONS.md#checking-save-compatibility)

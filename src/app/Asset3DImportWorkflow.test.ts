@@ -53,7 +53,7 @@ describe("3D asset import workflow", () => {
         expect(current.nodes.get(plan.modelId)?.spatial3d?.renderable?.materialAssetIds).toEqual(plan.materialIds);
     });
 
-    test.each(["box", "convex"] as const)("import and %s collision are one edit including existing source units and axis settings", async kind => {
+    test.each(["box", "convex", "compound"] as const)("import and %s collision are one edit including existing source units and axis settings", async kind => {
         const settings = { unitScale: 2, upAxis: "Z" as const };
         const doc = createEmptyDocument();
         doc.assets3d = [{ id: "existing", kind: "mesh", source: "triangle.gltf", importSettings: settings }];

@@ -8,6 +8,7 @@ import React from "react";
 import { Node } from "../core/document/Node";
 import { Asset3D, Collider3D, Light3D, Spatial3D, Vec3 } from "../core/document/Spatial3D";
 import { fitMeshCollider3D } from "../core/geometry/MeshCollision3D";
+import { DEFAULT_CONVEX_PARTS, MAX_CONVEX_PARTS } from "../core/geometry/ConvexDecomposition3D";
 import { copySpatial3D } from "../renderer/Gizmo3D";
 import { MeshAsset3D } from "../renderer/Scene3D";
 import {BlockoutPanel} from "./BlockoutPanel";
@@ -61,11 +62,16 @@ function MeshCollision({ spatial, mesh, failure, onChange }: {
     const current = spatial.collider;
     const [kind, setKind] = React.useState<Collider3D["kind"]>(current?.kind ?? "box");
     const [padding, setPadding] = React.useState("0");
+    const savedLimit = current?.kind === "compound" ? current.maxParts ?? Math.max(DEFAULT_CONVEX_PARTS,current.parts.length) : undefined;
+    const [limit, setLimit] = React.useState(String(savedLimit ?? DEFAULT_CONVEX_PARTS));
+    React.useEffect(() => setLimit(String(savedLimit ?? DEFAULT_CONVEX_PARTS)), [savedLimit]);
     const [error, setError] = React.useState("");
     React.useEffect(() => { if (current) setKind(current.kind); }, [current?.kind]);
     React.useEffect(() => setError(""), [mesh, current?.kind]);
     const distance = Number(padding);
-    const valid = padding !== "" && Number.isFinite(distance) && distance >= 0;
+    const maxParts = Number(limit);
+    const validLimit = kind !== "compound" || (Number.isInteger(maxParts) && maxParts >= 1 && maxParts <= MAX_CONVEX_PARTS);
+    const valid = padding !== "" && Number.isFinite(distance) && distance >= 0 && validLimit;
     const format = (n: number) => String(Number(n.toPrecision(5)));
     const vector = (v: Vec3, factor = 1) => [v.x, v.y, v.z].map(n => format(n * factor)).join(factor === 1 ? ", " : " × ");
     const write = (collider?: Collider3D) => {
@@ -77,7 +83,7 @@ function MeshCollision({ spatial, mesh, failure, onChange }: {
     };
     const fit = () => {
         if (!valid || failure || !mesh) return;
-        try { write(fitMeshCollider3D(mesh.instances, kind, distance)); }
+        try { write(fitMeshCollider3D(mesh.instances, kind, distance, undefined, maxParts)); }
         catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     };
     const button = { ...selectStyle, padding: "4px 2px", marginBottom: 0 };
@@ -85,6 +91,9 @@ function MeshCollision({ spatial, mesh, failure, onChange }: {
         {current && <div role="status" style={{ color: colors.text, overflowWrap: "anywhere" }}>
             {current.kind === "box" ? "Box size " + vector(current.halfExtents, 2)
                 : current.kind === "sphere" ? "Sphere radius " + format(current.radius)
+                : current.kind === "compound" ? <>Convex decomposition · {current.parts.length} {current.parts.length === 1 ? "hull" : "hulls"}
+                    {current.parts.some(p => p.simplified) && " · Simplified"}
+                    {current.parts.length === current.maxParts && " · At hull limit"}</>
                 : <>{current.simplified ? "Simplified convex hull" : "Convex hull"} · {current.vertices.length} vertices · {current.faces.length} faces</>}
             <div>{current.center ? "Local center " + vector(current.center) : "Centered on pivot"}</div>
         </div>}
@@ -95,6 +104,7 @@ function MeshCollision({ spatial, mesh, failure, onChange }: {
                     <option value="box">Box</option>
                     <option value="sphere">Sphere</option>
                     <option value="convex">Convex hull</option>
+                    <option value="compound">Convex decomposition</option>
                 </select>
             </label>
             <label style={labelStyle}>Padding
@@ -102,6 +112,10 @@ function MeshCollision({ spatial, mesh, failure, onChange }: {
                     onChange={e => { setPadding(e.target.value); setError(""); }} style={{ ...selectStyle, boxSizing: "border-box" }} />
             </label>
         </div>
+        {kind === "compound" && <label style={labelStyle}>Maximum hulls
+            <input aria-label="Maximum hulls" type="number" min="1" max={MAX_CONVEX_PARTS} step="1" value={limit}
+                onChange={e => { setLimit(e.target.value); setError(""); }} style={{ ...selectStyle, boxSizing: "border-box" }} />
+        </label>}
         <div style={{ ...gridStyle, gridTemplateColumns: current ? "2fr 1fr" : "1fr" }}>
             <button type="button" style={button} disabled={!mesh || !!failure || !valid} onClick={fit}>
                 {!current ? "Generate collider" : current.kind === kind ? "Refit collider"
@@ -113,8 +127,12 @@ function MeshCollision({ spatial, mesh, failure, onChange }: {
             {failure ? "Reload the model before fitting. " + failure : !mesh ? "Load the model to generate collision."
                 : "Fits the imported pose. Refit after model or unit changes. Animation and LOD switches leave the shape fixed."}
             {kind === "convex" && <div>One hull encloses the model, including gaps. Complex shapes use up to 26 supporting planes.</div>}
+            {kind === "compound" && <div>Splits separate pieces and recesses into up to {MAX_CONVEX_PARTS} hulls.
+                More hulls cost more in Play. Check openings in the preview. Limit of 65,536 triangles.</div>}
         </div>
-        {(!valid || error) && <div role="alert" style={{ color: "#ffc298" }}>{!valid ? "Enter nonnegative padding." : error}</div>}
+        {(!valid || error) && <div role="alert" style={{ color: "#ffc298" }}>
+            {!validLimit ? `Use a whole number from 1 to ${MAX_CONVEX_PARTS} for maximum hulls.` : !valid ? "Enter nonnegative padding." : error}
+        </div>}
     </Section>;
 }
 

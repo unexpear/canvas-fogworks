@@ -182,6 +182,7 @@ export const CURRENT_VERSION: string = version;
  *   "93" — optional nested prefab links, spawn templates and project-relative scene sources.
  *   "94" — optional project import settings for meshes and HDR environments.
  *   "95" — mesh-specific detail levels and optional convex collision hulls.
+ *   "96" — stored convex parts for automatically decomposed mesh colliders.
  */
 import type { TimelineSettings } from "./Timeline";
 import type { Light } from "./Light";
@@ -189,7 +190,7 @@ import type { Tileset } from "./Tileset";
 import type { Asset3D } from "./Spatial3D";
 import type { DocumentSaveMigration } from "./SaveMigrations";
 
-export const SCHEMA_VERSION = "95";
+export const SCHEMA_VERSION = "96";
 
 /**
  * Recursively strips mutability. `Date` is left intact (it is a value here, and

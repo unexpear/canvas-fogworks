@@ -11,7 +11,9 @@ native host verifies a signed announcement and reconstructs a full update
 from a patch or downloads the full file. The running session keeps its current
 assets. At restart, the host verifies the queued bytes and checks the save
 the new build would load. A failed compatibility check leaves the previous
-version active until the player confirms the switch.
+version active until the player confirms the switch. [Update channel](STANDALONE-PLAYER.md#update-channels)
+changes take effect at startup before resolving the current build, downloads
+or save slots. Legacy feeds retain their original storage paths.
 
 A spawned hierarchy occupies consecutive records in the existing progress format.
 Restore validates a complete tree against the level before replaying its removals,

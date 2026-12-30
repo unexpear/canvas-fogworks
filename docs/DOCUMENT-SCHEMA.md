@@ -21,7 +21,7 @@
 <!-- re-read 2026-08-10 for schema 64: `Node.className` and `Node.userData` are documented
      below. The earlier note stands — the rectangle gesture added no field. -->
 
-> 🔒 Frozen contract · schema v95 (app v0.0.5). Types are in `src/core/document/`.
+> 🔒 Frozen contract · schema v96 (app v0.0.5). Types are in `src/core/document/`.
 
 Schema 86 adds optional `Node.spatial3d.blockout`: editable box/wall/ramp dimensions, stair
 count, or room thickness/ceiling. Geometry buffers are derived, not persisted. Dimensions are
@@ -130,11 +130,26 @@ Asset `source` values are bounded, normalized project-relative paths. They are p
 reimport, not identity; scene references use `Asset3D.id`. References are allowed to be unresolved
 so an asset removal leaves an inert component rather than a document that cannot be opened.
 
+### Compound mesh colliders (schema 96)
+
+Migration from 95 changes only the schema version. Existing projects retain
+their original shapes. [Automatic convex decomposition](3D-FOUNDATION.md#keep-openings-clear-with-several-hulls)
+stores a `spatial3d.collider` with `kind: "compound"`, an optional local
+`center` and 1–16 `parts`. Each part uses the [convex mesh data](#mesh-lod-overrides-and-convex-colliders-schema-95)
+below and shares the collider's origin. An optional integer `maxParts`
+from 1 to 16 caps the part count. The fitter starts with a budget of 8.
+Changing padding or refitting replaces the whole shape. Prefab merges
+keep its center and parts together.
+
+Animated LODs use the existing mesh settings. Generated indices live in the
+game export. Update channels belong to desktop export presets. Publication
+credentials and players' channel choices stay outside the project.
+
 ### Mesh LOD overrides and convex colliders (schema 95)
 
 Migration from 94 changes only the version. Existing projects keep their collider
 shapes and inherit all mesh detail settings from the export preset. Use a schema
-95 editor and player for projects with these new fields.
+95 or newer editor and player for projects with these fields.
 
 For glTF and GLB meshes, `Asset3D.importSettings` accepts two independent
 [overrides](3D-FOUNDATION.md#per-mesh-lod-overrides). Omit either to inherit

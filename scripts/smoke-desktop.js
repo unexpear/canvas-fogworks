@@ -26,18 +26,18 @@ function verify() {
         launch(require("electron"), [__filename, folder], folder);
         const files = JSON.parse(fs.readFileSync(path.join(folder, "players.json"), "utf8"));
         assert.equal(files.length, 2);
-        for (const { executable, update, from, to } of files) {
+        for (const { executable, update, from, to, mode } of files) {
             assert.equal(path.dirname(path.dirname(executable)), fs.realpathSync.native(path.join(folder, "exports")));
             const output = launch(process.execPath, [path.join(__dirname, "smoke-player-startup.js"), executable], folder);
             assert.match(output, /Packaged player startup passed/);
             const data = fs.mkdtempSync(path.join(folder, "isolated-player-"));
-            for (const step of ["download", "activate", "paused"]) {
+            for (const step of ["download", "activate", "paused", ...(mode === "3d" ? ["beta", "back"] : [])]) {
                 const switched = launch(require("electron"), [path.join(__dirname, "smoke-desktop-update.js"),
                     path.join(path.dirname(executable), "resources", "app"), update, from, to, data, step], folder);
                 assert.match(switched, /UPDATE_ROLLBACK_READY/);
             }
         }
-        console.log("Desktop installers, save checks, signed automatic updates, incremental patches and rollback passed. Launched branded 2D and streamed 3D games, including 2D progress save and restore.");
+        console.log("Desktop installers, save checks, signed patch publishing, automatic updates, channel switching and rollback passed. Launched branded 2D and streamed 3D games, including 2D progress save and restore.");
     } finally {
         fs.rmSync(folder, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 });
     }
@@ -48,6 +48,8 @@ function editor() {
     const base = process.argv[2];
     const out = path.join(base, "exports");
     fs.mkdirSync(out);
+    const site = path.join(base, "site");
+    fs.mkdirSync(site);
     const key = path.join(base, "private.cfkey");
     dialog.showSaveDialog = async () => ({ canceled: false, filePath: key });
     const profile = path.join(base, "profile");
@@ -58,8 +60,14 @@ function editor() {
     dialog.showOpenDialog = async (_, options) => ({
         canceled: false, filePaths: [options.title === "Open Project" ? source :
             ["Check save compatibility", "Choose previous game build"].includes(options.title) ? previous :
-                options.title?.startsWith("Sign the update") ? key : out]
+                options.title?.startsWith("Sign the update") ? key : options.title === "Choose the public site folder" ? site : out]
     });
+    dialog.showMessageBox = async (_, options) => {
+        assert.equal(options.title, "Publish game update");
+        assert.equal(options.defaultId, 0);
+        assert.ok(options.detail.includes(site));
+        return { response: 1 };
+    };
     dialog.showErrorBox = (title, text) => { console.error(title, text); app.exit(1); };
     app.once("browser-window-created", (_, window) => {
         window.show = () => {};
@@ -92,7 +100,8 @@ function editor() {
                 canvas.getContext("2d").fillRect(0, 0, 128, 128);
                 const api = window.electronAPI;
                 const options = { cache: true, branding: { title: "Copper & Sky", version: "2.1.3",
-                    updates: { url: "https://updates.example.org/copper/", publicKey: ${JSON.stringify(publicKey)} },
+                    updates: { url: "https://updates.example.org/copper/", publicKey: ${JSON.stringify(publicKey)},
+                        ...(${mode === "3d"} ? { channel: "stable", channels: ["stable", "beta"] } : {}) },
                     icon: canvas.toDataURL().split(",")[1] }, cook: { target: api.desktopTarget,
                     optimize: true, meshRatio: 50, autoLod: true, textureCompression: "bc1", maxTextureSize: 1024 } };
                 const args = [${JSON.stringify(game)}, ${JSON.stringify(source)}, options, "${mode}", [], ${mode === "3d"}];
@@ -102,7 +111,7 @@ function editor() {
                     const changed = JSON.parse(args[0]);
                     changed.document.saveMigrations = [{ fromGameId, versions: [1, 2, 3, 4, 5, 6] }];
                     const next = { ...options, branding: { ...options.branding, version: "2.2.0" } };
-                    return api.exportGameUpdate(folder, JSON.stringify(changed, null, 2), args[1], next, args[3], "", [], args[5]);
+                    return api.exportGameUpdate(folder, JSON.stringify(changed, null, 2), args[1], next, args[3], "", [], args[5], true, "folder");
                 };
                 window.installGame = () => api.exportDesktopGame(folder, ...args, true);
                 return api.exportDesktopGame(folder, ...args);
@@ -137,7 +146,12 @@ function editor() {
             assert.ok(fs.existsSync(path.join(out, mode + "-" + result.gameId + ".json")));
             assert.ok(!fs.readdirSync(out).some(file => file.endsWith(".cfkey")));
             assert.ok(fs.statSync(update.path).size > 0);
-            files.push({ executable: result.path, update: update.path, from: result.gameId, to: update.gameId });
+            assert.match(update.update, /Published/);
+            const published = mode === "3d" ? path.join(site, "stable") : site;
+            const names = fs.readdirSync(published);
+            assert.equal(names.length, 3);
+            for (const name of names) assert.deepEqual(fs.readFileSync(path.join(published, name)), fs.readFileSync(path.join(out, name)));
+            files.push({ executable: result.path, mode, update: path.join(published, path.basename(update.path)), from: result.gameId, to: update.gameId });
         }
         fs.writeFileSync(path.join(base, "players.json"), JSON.stringify(files));
     }

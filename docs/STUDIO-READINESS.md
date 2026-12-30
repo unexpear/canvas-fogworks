@@ -33,12 +33,12 @@ Conflict review covers competing edits, structural changes and shared records.
 The editor stores glTF and HDR import settings. Game exports cache dependency
 analysis, cooked assets and provenance. Portable presets target Web, Windows and
 Linux. The 3D cooker can add BC1, BC3 or ETC1 mipmaps with a PNG fallback and
-generate camera-selected LODs for static indexed meshes. Models can override
-the preset and use a fitted convex collider. File links currently require
+generate camera-selected LODs for static and animated indexed meshes. Models
+can override the preset and use a single hull or automatic convex decomposition. File links currently require
 sources under the project folder.
 
 Desktop games can opt into [signed content delivery](STANDALONE-PLAYER.md#automatic-game-updates)
-with incremental patches, a full download fallback and rollback. Authors
+with update channels, automatic patch publishing, full downloads and rollback. Authors
 manage the HTTPS host and private key. Engine upgrades still require a
 full desktop build.
 

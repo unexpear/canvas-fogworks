@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { serializeDocument } from "../core/document/Serializer";
 import { gameReference } from "../core/examples/ReferenceProjects";
 import { gameHtml } from "../core/export/GameExport";
-import { parseUpdateFeed, type UpdateFeed } from "../core/export/ExportPresets";
+import { parseUpdateFeed, selectUpdateChannel, updateFeedUrl, type UpdateFeed } from "../core/export/ExportPresets";
 import { worldFrom } from "../core/runtime/World";
 import { prepareGameUpdate } from "../electron/GameUpdateExport";
 import { gameBuildId } from "../electron/SaveCompatibility";
@@ -18,6 +18,7 @@ import { announcementFile, verifyAnnouncement, type Announcement } from "../runt
 import { readGameUpdate } from "../runtime/GameUpdate";
 import { AutomaticUpdates, needsSaveConfirmation } from "./AutomaticUpdates";
 import { DesktopUpdates } from "./DesktopUpdates";
+import { gameChannel } from "./UpdateChannels";
 const { createUpdateKey, readUpdateKey, verificationKey } = require("../electron/updateKeys");
 const { createProgressFile } = require("./progressFile");
 
@@ -69,6 +70,66 @@ beforeEach(async () => {
 });
 afterEach(() => rmSync(profile, { recursive: true, force: true, maxRetries: 4 }));
 
+test("legacy folders remain flat and named channels are an explicit, bounded allowlist", async () => {
+    expect(updateFeedUrl(feed)).toBe(feed.url);
+    const legacy = await gameChannel(profile, original.title, original.mode, feed);
+    expect(legacy.progressProfile).toBe(profile);
+    expect(legacy.feed).toEqual(feed);
+    const named = { ...feed, channel: "stable", channels: ["stable", "playtest-2"] };
+    expect(updateFeedUrl(selectUpdateChannel(named, "playtest-2"))).toBe(feed.url + "playtest-2/");
+    expect(() => selectUpdateChannel(feed, "beta")).toThrow();
+    expect(() => selectUpdateChannel(named, "beta")).toThrow();
+    expect(() => selectUpdateChannel({ ...feed, channel: "stable" }, "beta")).toThrow();
+    for (const channel of ["", ".", "../", "s/t", "a%20", "test 2", "stable\n", "Stable", "con", "lpt2", "-preview", "x".repeat(33)]) {
+        expect(() => parseUpdateFeed({ ...feed, channel })).toThrow();
+    }
+    for (const channels of [[], "stable", ["beta"], ["stable", "stable"], ["stable", null], Array(9).fill("stable")]) {
+        expect(() => parseUpdateFeed({ ...named, channels })).toThrow();
+    }
+});
+
+test("switches apply on fresh launch, isolate saves and queues, and reject releases from another channel", async () => {
+    const pinned = { ...feed, channel: "stable", channels: ["stable", "beta"] };
+    const launch = (config: UpdateFeed = pinned) => gameChannel(profile, original.title, original.mode, config);
+    const stable = await launch();
+    const stableStore = new DesktopUpdates(profile, original, stable.feed);
+    const before = new AutomaticUpdates(stableStore, stable.feed!, bundled);
+    await before.setEnabled(false);
+    const saved = (dir: string) => createProgressFile(join(dir, "player-progress"), original.gameId);
+    await saved(stable.progressProfile).write("stable save");
+    await expect(stable.select!("rogue")).rejects.toThrow();
+    await stable.select!("beta");
+    expect(stable.feed!.channel).toBe("stable");
+    const beta = await launch();
+    expect(beta.feed!.channel).toBe("beta");
+    expect(await saved(beta.progressProfile).read()).toBeNull();
+    await saved(beta.progressProfile).write("beta save");
+    const betaStore = new DesktopUpdates(profile, original, beta.feed);
+    const prepared = await prepareGameUpdate(updated, { ...branding(), updates: beta.feed }, html, { signingKey });
+    const delivery = new AutomaticUpdates(betaStore, beta.feed!, bundled, async url => {
+        const file = prepared.files.find(item => String(url) === feed.url + "beta/" + item.filename);
+        if (!file) throw new Error("Unexpected request");
+        return new Response(new Uint8Array(file.bytes));
+    });
+    const signed = prepared.files.find(item => item.filename === manifest)!.bytes;
+    expect(() => verifyAnnouncement(signed, stable.feed!, original)).toThrow();
+    expect(() => verifyAnnouncement(signed, feed, original)).toThrow();
+    expect(() => verifyAnnouncement(files.get(manifest)!, beta.feed!, original)).toThrow();
+    expect(await delivery.enabled()).toBe(true);
+    const pending = await delivery.download(control.signal);
+    expect(pending?.patched).toBe(true);
+    await delivery.stage(pending!, control.signal);
+    await before.setEnabled(true);
+    expect(await before.queued()).toBeNull();
+    expect((await delivery.queued())?.update.gameId).toBe(nextId);
+    const retired = await launch({ ...pinned, channels: ["stable", "test"] });
+    expect(retired.feed!.channel).toBe("stable");
+    await beta.select!("stable");
+    const again = await launch();
+    expect(await saved(again.progressProfile).read()).toBe("stable save");
+    expect((await launch({ ...pinned, url: feed.url + "other/" })).progressProfile).not.toBe(stable.progressProfile);
+});
+
 test("identical base games keep signed channels, keys and offline installs separate", async () => {
     const delivery = await online.download(control.signal);
     await store.install(delivery!.bytes, open);
@@ -98,6 +159,7 @@ test("use a private key only at signing time and pin the HTTPS directory in the 
     expect(() => parseUpdateFeed({ ...feed, privateKey: "no" })).toThrow();
     expect(() => parseUpdateFeed({ ...feed, publicKey: "bad" })).toThrow();
     await expect(prepareGameUpdate(updated, branding(), html)).rejects.toThrow(/signing key/);
+    await expect(prepareGameUpdate(updated, branding("0.0.0"), original.gameId, { signingKey })).rejects.toThrow(/Increase/);
     const other = join(profile, "other.cfkey");
     await createUpdateKey(other);
     await expect(prepareGameUpdate(updated, branding(), html, { signingKey: other })).rejects.toThrow(/does not match/);

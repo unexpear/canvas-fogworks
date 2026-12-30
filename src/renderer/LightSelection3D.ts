@@ -60,9 +60,10 @@ function localSphere(positions: ArrayLike<number>): Sphere3D | null {
 
 /** Conservative world-space sphere around a draw. Null means unknown bounds: nothing is culled. */
 export function drawBoundingSphere3D(positions: ArrayLike<number>, model: readonly number[],
-                                     skin?: Pick<GpuSkin, "palette">): Sphere3D | null {
+                                     skin?: Pick<GpuSkin, "palette" | "poseBounds">): Sphere3D | null {
+    if (skin?.poseBounds) positions = skin.poseBounds;
     let local: Sphere3D | null;
-    if (skin) local = localSphere(gpuSkinBounds(positions, skin.palette));
+    if (skin && !skin.poseBounds) local = localSphere(gpuSkinBounds(positions, skin.palette));
     else if (typeof positions === "object" && localBoundsCache.has(positions)) local = localBoundsCache.get(positions)!;
     else { local = localSphere(positions); localBoundsCache.set(positions, local); }
     if (!local) return null;

@@ -134,7 +134,8 @@ function merge(base: unknown, live: unknown, next: unknown, path: string[], chan
     if (Object.is(base, live)) return next;
     // A hull's indices, vertices and center must come from one fit.
     if (record(base) && record(live) && record(next) &&
-        !(path[0] === "spatial3d" && path[1] === "collider" && own(base, "kind") === "convex") &&
+        !(path[0] === "spatial3d" && path[1] === "collider" &&
+            (own(base, "kind") === "convex" || own(base, "kind") === "compound")) &&
         ["kind", "type"].every(key => own(base, key) === own(live, key) && own(base, key) === own(next, key))) {
         const keys = new Set([...Object.keys(base), ...Object.keys(live), ...Object.keys(next)]);
         const pairs: [string, unknown][] = [];

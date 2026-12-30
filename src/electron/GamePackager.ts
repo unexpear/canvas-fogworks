@@ -6,3 +6,5 @@ export { validateGameBranding } from "./GameBranding";
 export { createGameInstaller } from "./GameInstaller";
 export { checkSaveFile, gameBuildId } from "./SaveCompatibility";
 export { prepareGameUpdate } from "./GameUpdateExport";
+export { publishGameUpdate } from "./GameUpdatePublish";
+export { publicationOptions, publishExportedUpdate } from "./GamePublishing";

@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { SCHEMA_VERSION } from "../core/document/Document";
 import type { CookOptions } from "../core/export/ExportPresets";
 import { parseGlb, parseGltf, type GltfJson } from "../core/import/Gltf";
+import { readGltfMotion, sampleGltfMotion } from "../core/import/GltfMotion";
 import { buildFrame3D, captureFrame3D, pickCapture3D } from "../renderer/Scene3D";
 import { createPackageReader, GAME_PACKAGE_LIMITS } from "../runtime/GamePackage";
 import { RuntimeProject } from "../runtime/RuntimeProject";
@@ -53,6 +54,52 @@ function grid(width = 4) {
     };
     Object.assign(json.accessors![0], { min: [0], max: [80] });
     return { bin, json };
+}
+
+// The grid travels 20 units away from the camera in one second. Split that
+// translation across the rig and shape when testing both effects together.
+function animatedGrid(jointCount: number, morph: boolean, bend = false) {
+    const { json, bin: original } = grid();
+    let bin = original;
+    const add = (array: Uint8Array | Float32Array, type: string, count: number, normalized = false) => {
+        const index = json.accessors!.length;
+        json.accessors!.push({ bufferView: json.bufferViews!.length, count, type,
+            componentType: array instanceof Uint8Array ? 5121 : 5126, ...(normalized && { normalized }) });
+        json.bufferViews!.push({ buffer: 0, byteOffset: bin.length, byteLength: array.byteLength });
+        bin = Buffer.concat([bin, Buffer.from(array.buffer, array.byteOffset, array.byteLength)]);
+        json.buffers![0].byteLength = bin.length;
+        return index;
+    };
+    const primitive = json.meshes![0].primitives[0];
+    const input = add(new Float32Array([0, 1]), "SCALAR", 2);
+    const clip: NonNullable<GltfJson["animations"]>[number] = { samplers: [], channels: [] };
+    json.animations = [clip];
+    if (jointCount) {
+        const joints = new Uint8Array(81 * 4), weights = new Uint8Array(81 * 4);
+        for (let v = 0; v < 81; v++) {
+            const slot = v * 4 + v % 4;
+            joints[slot] = bend && v % 9 >= 4 ? 1 : 0;
+            weights[slot] = 255;
+        }
+        json.nodes![0].skin = 0;
+        json.skins = [{ joints: Array.from({ length: jointCount }, (_, i) => i + 1) }];
+        for (let i = 0; i < jointCount; i++) json.nodes!.push({});
+        // A distant, unused bone must not bias LOD selection.
+        if (jointCount > 1 && !bend) json.nodes![2].translation = [0, 0, 100];
+        primitive.attributes.JOINTS_0 = add(joints, "VEC4", 81);
+        primitive.attributes.WEIGHTS_0 = add(weights, "VEC4", 81, true);
+        const output = add(new Float32Array([0, 0, 0, 0, 0, morph ? -10 : -20]), "VEC3", 2);
+        clip.channels.push({ sampler: clip.samplers.length, target: { node: 1, path: "translation" } });
+        clip.samplers.push({ input, output });
+    }
+    if (morph) {
+        const deltas = new Float32Array(81 * 3);
+        for (let i = 2; i < deltas.length; i += 3) deltas[i] = jointCount ? -10 : -20;
+        primitive.targets = [{ POSITION: add(deltas, "VEC3", 81) }];
+        clip.channels.push({ sampler: clip.samplers.length, target: { node: 0, path: "weights" } });
+        clip.samplers.push({ input, output: add(new Float32Array([0, 1]), "SCALAR", 2) });
+    }
+    return { json, bin, primitive };
 }
 
 function glb(model: GltfJson, bin: Buffer) {
@@ -282,6 +329,122 @@ function meshScene() {
     return scene;
 }
 
+test.each([[2, false], [17, false], [0, true], [2, true]] as const)(
+    "streamed LOD thresholds follow the sampled pose (%i joints, morph %s) and keep picking aligned", async (count, morph) => {
+        const dir = mkdtempSync(join(tmpdir(), "fogworks-deform-"));
+        try {
+            const { json, bin } = animatedGrid(count, morph);
+            const scene = meshScene(), project = join(dir, "entry.vde");
+            scene.document.nodes.triangle.spatial3d.animation = { clip: 0, loop: false };
+            scene.document.nodes.camera.spatial3d.transform.position = { x: 4, y: 4, z: 7 };
+            scene.document.assets3d[0].importSettings = { meshRatio: 25,
+                lodLevels: [{ ratio: 50, pixels: 125, error: 0.02 }, { ratio: 25, pixels: 70, error: 0.04 }] };
+            const content = JSON.stringify(scene);
+            writeFileSync(project, content);
+            json.buffers![0].uri = "triangle.bin";
+            writeFileSync(join(dir, "triangle.gltf"), JSON.stringify(json));
+            writeFileSync(join(dir, "triangle.bin"), bin);
+            const onCook = jest.fn();
+            const result = await collectGamePackage(project, content, { cook, onCook });
+            expect(onCook).toHaveBeenCalledWith(expect.stringContaining("2 mesh LODs (2 animated)"));
+            const { serialized, chunks } = externalizePackageStreams(result);
+            const reader = createPackageReader(serialized, { async read(id) {
+                return new Uint8Array(chunks.find(chunk => chunk.id === id)!.bytes);
+            } });
+            const runtime = new RuntimeProject();
+            expect(await runtime.open(reader, reader.entryKey)).toBe(true);
+            const source = runtime.meshes.get("triangle-mesh")!.instances[0].primitive;
+            expect(source.lodPixels).toEqual([125, 70]);
+            for (const [seconds, triangles] of [[0, 128], [0.25, 64], [1, 32], [0, 128]]) {
+                const frame = buildFrame3D(runtime.document!, runtime.meshes, 128, 128, new Map(), seconds);
+                const draw = frame.draws[0];
+                expect(draw.primitive.indices.length / 3).toBe(triangles);
+                if (count === 2) {
+                    expect(draw.skin!.poseBounds![2]).toBeCloseTo(-20 * seconds);
+                    expect(draw.skin!.palette[14]).toBeCloseTo((morph ? -10 : -20) * seconds);
+                } else {
+                    expect(draw.skin).toBeUndefined();
+                    expect(draw.primitive.positions[2]).toBeCloseTo(-20 * seconds);
+                }
+                expect(pickCapture3D(captureFrame3D(frame, 128, 128), 64, 64)).toBe("triangle");
+            }
+            expect(source.indices).toHaveLength(384);
+            expect(source.positions[2]).toBe(0);
+        } finally { rmSync(dir, { recursive: true, force: true }); }
+    });
+
+test("animated GLB keeps bend vertices and all source animations even with aggressive distance settings", async () => {
+    const { json, bin } = animatedGrid(2, false, true);
+    const source = glb(json, bin).toString("base64");
+    expect(await new GameAssetCook(cook).asset("glb", source)).toBe(source);
+    const preset = { ...cook, autoLod: true, lodLevels: [{ ratio: 1, pixels: 95, error: 1 }] };
+    const cooked = await new GameAssetCook(preset).asset("glb", source);
+    const out = parseGlb(Buffer.from(cooked, "base64"));
+    const posed = (model: GltfJson, data: Uint8Array) => {
+        const { instances } = parseGltf(model, data);
+        return sampleGltfMotion(readGltfMotion(model, data, instances)!, instances, 0.5, { clip: 0 })[0].primitive;
+    };
+    const { lods, lodPixels, ...near } = posed(out.json, out.bin!);
+    expect(near).toEqual(posed(json, bin));
+    expect(lodPixels).toEqual([95]);
+    const used = new Set(lods![0]);
+    for (let i = 0; i < 9; i++) for (const x of [3, 4]) expect(used.has(9 * i + x)).toBe(true);
+    expect(await new GameAssetCook(preset).asset("glb", cooked)).toBe(cooked);
+});
+
+test("default morph weights still deform every level when no clips or skins are present", async () => {
+    const { json, bin } = animatedGrid(0, true);
+    delete json.animations;
+    json.meshes![0].weights = [0.5];
+    const asset = new GameAssetCook({ ...cook, autoLod: true, optimize: true });
+    const out = parseGlb(Buffer.from(await asset.asset("glb", glb(json, bin).toString("base64")), "base64"));
+    const { instances } = parseGltf(out.json, out.bin!);
+    const motion = readGltfMotion(out.json, out.bin!, instances)!;
+    const { primitive } = sampleGltfMotion(motion, instances, 0)[0];
+    expect(primitive.indices).toHaveLength(384);
+    expect(primitive.lods?.map(set => set.length)).toEqual([192, 96]);
+    expect(primitive.positions[2]).toBe(-10);
+});
+
+test.each([1, 8])("LOD generation preserves a local deformation and rigid regions with %i morph targets", async count => {
+    const { json, bin, primitive } = animatedGrid(2, true);
+    delete json.animations;
+    const position = primitive.targets![0].POSITION!;
+    const view = json.bufferViews![json.accessors![position].bufferView!];
+    bin.fill(0, view.byteOffset!, view.byteOffset! + view.byteLength);
+    bin.writeFloatLE(8, view.byteOffset! + (40 * 3 + 2) * 4);
+    // Eight position and normal deltas exhaust the metric's channel budget.
+    primitive.targets = Array.from({ length: count }, () => ({ POSITION: position, NORMAL: position }));
+    const asset = new GameAssetCook({ ...cook, autoLod: true });
+    const out = parseGlb(Buffer.from(await asset.asset("glb", glb(json, bin).toString("base64")), "base64"));
+    const { lods } = parseGltf(out.json, out.bin!).instances[0].primitive;
+    expect(lods?.length).toBeGreaterThan(0);
+    for (const indices of lods!) expect(indices).toContain(40);
+});
+
+const invalidRigs: Record<string, (rig: ReturnType<typeof animatedGrid>) => void> = {
+    "unknown joint": ({ json }) => { json.skins![0].joints[1] = 99; },
+    "duplicate joint": ({ json }) => { json.skins![0].joints[1] = 1; },
+    "undersized second rig": ({ json }) => {
+        json.skins!.push({ joints: [1] });
+        json.nodes!.push({ mesh: 0, skin: 1 });
+    },
+    "missing weights": ({ primitive }) => { delete primitive.attributes.WEIGHTS_0; },
+    "extra influences": ({ primitive }) => { primitive.attributes.JOINTS_1 = primitive.attributes.JOINTS_0; },
+    "zero weights": ({ json, bin, primitive }) => {
+        const view = json.accessors![primitive.attributes.WEIGHTS_0].bufferView!;
+        bin[json.bufferViews![view].byteOffset!] = 0;
+    },
+    "normalized joints": ({ json, primitive }) => { json.accessors![primitive.attributes.JOINTS_0].normalized = true; },
+    "too many morphs": ({ primitive }) => { primitive.targets = Array(9).fill(primitive.targets![0]); }
+};
+test.each(Object.keys(invalidRigs))("unsupported animated inputs keep the original geometry (%s)", async name => {
+    const rig = animatedGrid(2, true, true);
+    invalidRigs[name](rig);
+    const source = glb(rig.json, rig.bin).toString("base64");
+    expect(await new GameAssetCook({ ...cook, autoLod: true }).asset("glb", source)).toBe(source);
+});
+
 test("identical GLB sources can inherit, disable and replace preset LODs independently across cached and CLI builds", async () => {
     const dir = mkdtempSync(join(tmpdir(), "fogworks-override-"));
     try {
@@ -425,7 +588,7 @@ test("conflicting overrides cannot rewrite a shared binary layout within one lev
 const exclusions: Record<string, (json: GltfJson, bin: Buffer) => void> = {
     "unknown extensions": j => { j.extensionsUsed = ["CUSTOM_geometry"]; },
     "skin": j => { j.nodes![0].skin = 0; },
-    "morph": j => { j.meshes![0].primitives[0].targets = [{ POSITION: 1 }]; },
+    "mismatched morph accessor": j => { j.meshes![0].primitives[0].targets = [{ POSITION: 3 }]; },
     "non-triangles": j => { j.meshes![0].primitives[0].mode = 1; },
     "index accessor aliases": j => { j.meshes![0].primitives.push(j.meshes![0].primitives[0]); },
     "non-numeric aliases": j => { j.meshes![0].primitives.push({ attributes: { POSITION: 1 }, indices: "0" as unknown as number }); },

@@ -204,7 +204,7 @@ explicitly called the full gate. Every slice also obeys section 7's common defin
 
 **State:** partial; 2D/3D HTML export, editor packaging, branded Windows and Linux 2D and 3D desktop
 builds and per-user installers from the editor, [offline content updates and rollback](STANDALONE-PLAYER.md#desktop-game-updates-and-rollback),
-[signed HTTPS feeds with incremental patches](STANDALONE-PLAYER.md#automatic-game-updates),
+[signed HTTPS feeds with update channels and automatic patch publishing](STANDALONE-PLAYER.md#automatic-game-updates),
 save checks against previous releases,
 custom font embedding, profile diagnostics, unsigned provenance, a clean-profile
 acceptance smoke, on-demand buffer/image/HDR chunks and `check:player-exe-evidence` exist. The
@@ -243,8 +243,11 @@ offer BC1, BC3 and ETC1 mipmaps and automatic simplification of static indexed
 meshes. The player selects up to two extra detail levels by projected size.
 Presets control the triangle targets, allowed errors and screen thresholds.
 Schema 95 adds [per-model overrides](3D-FOUNDATION.md#per-mesh-lod-overrides).
-Imports and existing model placements can [fit a box, sphere or convex hull](3D-FOUNDATION.md#generate-collision-for-imported-3d-models).
-Deforming mesh LODs, convex decomposition and platform certification remain open.
+Indexed skins and morph targets support [pose-aware level selection](3D-FOUNDATION.md#animated-mesh-lods).
+Imports and existing placements can fit boxes, spheres, single hulls or
+[compound hulls](3D-FOUNDATION.md#keep-openings-clear-with-several-hulls).
+Fixed-pose collision and full vertex animation costs remain constraints.
+Platform certification remains open.
 **Phases:** minimal F1; F4/F5. **Role:** tools/asset engineering.
 
 - **First slice:** explicit reachable-dependency manifest with asset ID, kind, source,
@@ -252,7 +255,7 @@ Deforming mesh LODs, convex decomposition and platform certification remain open
   confinement and redistributable inclusion. Preserve IDs across relocation and reimport.
 - **Expansion:** incremental dependency graph, versioned derived-data cache, background
   jobs, cancellation, source-change detection, cache eviction, texture compression, mipmaps,
-  compound collision fitting, thumbnails, searchable content browser and reference repair.
+  per-bone collision fitting, thumbnails, searchable content browser and reference repair.
   Add formats only with a documented fidelity matrix; never silently discard unsupported data.
 - **Depends:** document contracts, ENG-18 input limits, ENG-16 measurement; renderer/physics
   consumers define compiled formats rather than importers inventing incompatible copies.

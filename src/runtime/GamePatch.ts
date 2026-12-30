@@ -114,8 +114,8 @@ export function createGamePatch(previous: SaveBuild, updateBytes: Uint8Array): B
     return Buffer.from(patch.subarray(0, end));
 }
 
-function replay(input: Buffer, source: Buffer, size: number, output?: Buffer) {
-    let at = COMMANDS, written = 0, commands = 0;
+function replay(input: Buffer, size: number, copy?: { source: Buffer; output: Buffer }) {
+    let at = COMMANDS, written = 0, commands = 0, requiredSourceBytes = 0;
     while (at < input.length) {
         if (at + 4 > input.length || ++commands > MAX_COMMANDS) throw new Error("Invalid game patch operation list.");
         const signed = input.readInt32LE(at);
@@ -124,23 +124,25 @@ function replay(input: Buffer, source: Buffer, size: number, output?: Buffer) {
         if (!length || written + length > size) throw new Error("Invalid game patch operation length.");
         if (signed > 0) {
             if (at + length > input.length) throw new Error("Truncated game patch data.");
-            if (output) input.copy(output, written, at, at + length);
+            if (copy) input.copy(copy.output, written, at, at + length);
             at += length;
         } else {
             if (at + 4 > input.length) throw new Error("Truncated game patch offset.");
             const offset = input.readUInt32LE(at);
             at += 4;
-            if (offset + length > source.length) throw new Error("Game patch copy exceeds the starting build.");
-            if (output) source.copy(output, written, offset, offset + length);
+            requiredSourceBytes = Math.max(requiredSourceBytes, offset + length);
+            if (requiredSourceBytes > (copy?.source.length ?? UPDATE_LIMIT)) throw new Error("Game patch copy exceeds the starting build.");
+            if (copy) copy.source.copy(copy.output, written, offset, offset + length);
         }
         written += length;
     }
     if (written !== size) throw new Error("Incomplete game patch.");
+    return requiredSourceBytes;
 }
 
-/** No files are changed. The result goes through the full update reader and
- * the caller's ordinary version, title and activation checks before installation. */
-export function applyGamePatch(previous: SaveBuild, patch: Uint8Array): Buffer {
+/** Validate the envelope and instructions without needing a copy of the
+ * predecessor. Only replay against that predecessor can verify the result. */
+export function inspectGamePatch(patch: Uint8Array) {
     if (!(patch instanceof Uint8Array) || patch.length > PATCH_LIMIT || patch.length <= COMMANDS) {
         throw new Error("Invalid game patch size.");
     }
@@ -151,15 +153,23 @@ export function applyGamePatch(previous: SaveBuild, patch: Uint8Array): Buffer {
     }
     const size = input.readUInt32LE(RESULT_SIZE);
     if (!size || size > UPDATE_LIMIT) throw new Error("Invalid game patch target size.");
+    return { fromGameId: input.toString("hex", BASE_ID, RESULT_DIGEST),
+        resultSha256: input.toString("hex", RESULT_DIGEST, RESULT_SIZE),
+        resultBytes: size, requiredSourceBytes: replay(input, size) };
+}
+
+/** No files are changed. The result goes through the full update reader and
+ * the caller's ordinary version, title and activation checks before installation. */
+export function applyGamePatch(previous: SaveBuild, patch: Uint8Array): Buffer {
+    const info = inspectGamePatch(patch);
     const source = sourceBytes(previous);
-    if (input.toString("hex", BASE_ID, RESULT_DIGEST) !== source.gameId) {
+    if (info.fromGameId !== source.gameId) {
         throw new Error("This game patch requires a different starting build.");
     }
-    // Validate all offsets, lengths and the exact expanded size before allocation.
-    replay(input, source.bytes, size);
-    const result = Buffer.alloc(size);
-    replay(input, source.bytes, size, result);
-    if (!digest(result).equals(input.subarray(RESULT_DIGEST, RESULT_SIZE))) {
+    if (info.requiredSourceBytes > source.bytes.length) throw new Error("Game patch copy exceeds the starting build.");
+    const result = Buffer.alloc(info.resultBytes);
+    replay(view(patch), result.length, { source: source.bytes, output: result });
+    if (digest(result).toString("hex") !== info.resultSha256) {
         throw new Error("Reconstructed game update checksum mismatch.");
     }
     verifyTarget(previous, source.gameId, result);

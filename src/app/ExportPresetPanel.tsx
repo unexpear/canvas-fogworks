@@ -7,7 +7,7 @@ import { gameIcon } from "./GameIcon";
 import { MeshLodFields } from "./MeshLodFields";
 import { BUILTIN_PRESETS, CookOptions, DEFAULT_LOD_LEVELS, ExportPreset,
     MESH_RATIOS, parseExportPreset, parseGameExportOptions, PRESET_FILE_LIMIT, PRESET_NAME_LIMIT,
-    readExportPreset, TEXTURE_LIMITS } from "../core/export/ExportPresets";
+    readExportPreset, TEXTURE_LIMITS, UpdateFeed, updateFeedUrl } from "../core/export/ExportPresets";
 
 export const PRESET_STORAGE = "canvas-fogworks.export-presets.v1";
 const LIMIT = 32;
@@ -91,11 +91,41 @@ function PresetLods({ cook, change }: { cook: CookOptions; change: (options: Coo
     return <>
         <label><input type="checkbox" aria-label="Automatic mesh LODs" checked={!!cook.autoLod}
             onChange={e => change({ ...defaults, autoLod: e.target.checked })} /> Automatic mesh LODs</label>
-        <div style={hint}>Generate lighter versions of the chosen mesh. The player selects detail by size on screen. Model import settings can override this preset.</div>
+        <div style={hint}>Generate lighter levels for static, skinned and morphing meshes. The player selects detail by size on screen. Import settings can override this preset.</div>
         {cook.autoLod && <>
             <MeshLodFields levels={lodLevels ?? DEFAULT_LOD_LEVELS} onChange={levels => change({ ...cook, lodLevels: levels })} />
             <button type="button" style={button} disabled={!lodLevels} onClick={() => change(defaults)}>Reset LOD defaults</button>
         </>}
+    </>;
+}
+
+function ChannelFields({ feed, change }: { feed: UpdateFeed; change: (next: UpdateFeed) => void }) {
+    const names = feed.channels ?? (feed.channel ? [feed.channel] : []);
+    let address;
+    try { address = updateFeedUrl(feed); } catch { /* The preset reports incomplete fields. */ }
+    return <>
+        <label><input type="checkbox" aria-label="Named update channels" checked={feed.channel !== undefined}
+            onChange={e => change({ url: feed.url, publicKey: feed.publicKey,
+                ...(e.target.checked && { channel: "stable", channels: ["stable"] }) })} /> Named update channels</label>
+        {feed.channel !== undefined && <>
+            <label>Available channels
+                <input style={field} aria-label="Available channels" value={names.join(",")} maxLength={263}
+                    spellCheck={false} placeholder="stable,beta,nightly" onChange={e => {
+                        const channels = e.target.value.split(",").map(name => name.trim());
+                        const channel = feed.channel && channels.includes(feed.channel) ? feed.channel : channels[0];
+                        change({ ...feed, channel, channels });
+                    }} />
+            </label>
+            <div style={hint}>Separate names with commas. Players can switch between these channels on restart. Each has separate saves.</div>
+            <label>Update channel
+                <select style={field} value={feed.channel} aria-label="Update channel"
+                    onChange={e => change({ ...feed, channel: e.target.value })}>
+                    {names.map((name, i) => <option key={i} value={name}>{name}</option>)}
+                </select>
+            </label>
+            <div style={hint}>New players start here. Updates publish to this channel.</div>
+        </>}
+        {address && <div style={hint}>Release folder · {address}</div>}
     </>;
 }
 
@@ -247,7 +277,7 @@ export function ExportPresetPanel({ controls, busy }: { controls: ReturnType<typ
                             {MESH_RATIOS.map(r => <option key={r} value={r}>{r === 100 ? "Off" : "Keep about " + r + "% of triangles"}</option>)}
                         </select>
                     </label>
-                    <div style={hint}>Static indexed meshes only. Borders and detail can keep the count above the target. Review the result before shipping.</div>
+                    <div style={hint}>Near mesh reduction applies to static indexed meshes. Skins and morph targets keep their original near detail.</div>
                     <PresetLods cook={draft.cook} change={cook => patch({ cook })} />
                 </>}
                 {!draft.cook && <div style={hint}>Select a cooking target to enable GPU compression, mesh simplification and automatic LODs.</div>}
@@ -278,7 +308,7 @@ export function ExportPresetPanel({ controls, busy }: { controls: ReturnType<typ
                     <div style={hint}>Square PNG up to 2048 px and 4 MiB. The preset includes a 256 px copy.</div>
                     <label><input type="checkbox" aria-label="Automatic game updates" checked={!!draft.branding.updates}
                         onChange={e => patch({ branding: { ...draft.branding!, updates: e.target.checked
-                            ? { url: "", publicKey: "" } : undefined } })} /> Automatic game updates</label>
+                            ? { url: "", publicKey: "", channel: "stable", channels: ["stable"] } : undefined } })} /> Automatic game updates</label>
                     {draft.branding.updates && <>
                         <div style={hint}>Desktop players check this folder at launch and install signed updates on the next start.
                             Keep this address and key for later versions.</div>
@@ -299,6 +329,7 @@ export function ExportPresetPanel({ controls, busy }: { controls: ReturnType<typ
                         </div>}
                         <div style={hint}>Back up your private .cfkey outside the project. Never upload it.
                             The preset stores only the public key.</div>
+                        <ChannelFields feed={draft.branding.updates} change={updates => patch({ branding: { ...draft.branding!, updates } })} />
                     </>}
                 </>}
                 <label>Preset name

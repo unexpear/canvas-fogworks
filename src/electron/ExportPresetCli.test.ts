@@ -2,7 +2,7 @@
  * @module ExportPresetCli.test
  * @description Preset file safety, flag precedence and a real CLI export from an authored recipe.
  */
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { BUILTIN_PRESETS } from "../core/export/ExportPresets";
@@ -177,4 +177,52 @@ test("signed CLI updates include a smaller streamed patch and never package key 
         expect(bytes.length).toBe(entry.bytes);
         expect(bytes.includes(readFileSync(key))).toBe(false);
     }
+}, 60000);
+
+test("publish a channel build to a static site and retry without a signing key", async () => {
+    const { publishGame } = require("../../scripts/publish-game");
+    const { publicationOptions } = await import("./GamePublishing");
+    const key = join(dir, "game.cfkey");
+    const site = join(dir, "public");
+    mkdirSync(site);
+    const updates = { url: "https://example.org/river/", publicKey: await require("./updateKeys").createUpdateKey(key),
+        channel: "stable", channels: ["stable", "beta"] };
+    const branding = { title: "River", version: "1.0.0", updates };
+    const before = join(dir, "before");
+    await packageGame(project, before, { branding, stream: true });
+    const from = join(before, "app", "game.html");
+    const args = (...flags: string[]) => parsePackageArgs([project, output, "--preset", file, ...flags]);
+    writeFileSync(file, JSON.stringify({ ...BUILTIN_PRESETS.linux, cache: false, stream: true,
+        branding: { ...branding, version: "1.1.0" } }));
+    expect(() => args("--channel", "daily")).toThrow(/not enabled/);
+    expect(() => args("--channel", "beta", "--channel", "stable")).toThrow(/only one/);
+    expect(() => args("--publish")).toThrow(/--sign-key/);
+    expect(() => args("--publish", "--publish-dir", site)).toThrow(/only one/);
+    const options = args("--channel", "beta", "--publish-dir", site, "--sign-key", key, "--update-from", from,
+        "--cache", "--cache-dir", join(site, "cache"));
+    const beta = options.branding.updates;
+    const env = { FOGWORKS_PUBLISH_URL: updates.url + "stable/", FOGWORKS_PUBLISH_TOKEN: "test" };
+    await expect(publicationOptions(beta, { kind: "https" }, before, key, env)).rejects.toThrow(/exact HTTPS/);
+    await expect(publicationOptions(updates, { kind: "https" }, before, key, env)).resolves.toEqual({ token: "test" });
+    await expect(publicationOptions(beta, { kind: "folder", directory: dir }, before, key)).rejects.toThrow(/private/);
+    await expect(publicationOptions(beta, { kind: "folder", directory: before }, before, key)).rejects.toThrow(/separate/);
+
+    await packageGame(project, output, options);
+    expect(JSON.parse(readFileSync(join(output, "app", "package.json"), "utf8")).updateFeed)
+        .toEqual({ ...updates, channel: "beta" });
+    expect(readdirSync(site)).toEqual(["beta"]);
+    const files = readdirSync(join(site, "beta"));
+    expect(files).toHaveLength(3);
+    for (const name of files) expect(readFileSync(join(site, "beta", name))).toEqual(readFileSync(join(output, name)));
+    const announcement = join(output, files.find(name => name.endsWith(".json"))!);
+    const { release } = JSON.parse(readFileSync(announcement, "utf8"));
+    expect(release.channel).toBe("beta");
+    expect(release.patch.bytes).toBeLessThan(release.full.bytes);
+    rmSync(key);
+    const retry = [announcement, "--preset", file, "--publish-dir", site];
+    await expect(publishGame(retry)).rejects.toThrow(/channel|match|release/i);
+    await expect(publishGame([...retry, "--channel", "beta"])).resolves.toMatch(/Already published/);
+    writeFileSync(join(output, release.patch.name), "broken");
+    await expect(publishGame([...retry, "--channel", "beta"])).rejects.toThrow();
+    expect(readdirSync(site)).toEqual(["beta"]);
 }, 60000);

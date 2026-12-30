@@ -107,8 +107,8 @@ export function AssetImportPanel({ asset, count, busy, onApply, onCancel }: {
                 </label>
             </div>
             {mode === "custom" && <MeshLodFields levels={custom} onChange={setCustom} disabled={busy} prefix="Model " />}
-            <small>These choices apply to eligible static meshes in Web, Windows and Linux exports.
-                Original assets and the editor preview keep the source geometry.</small>
+            <small>Web, Windows and Linux exports can generate LODs for static, skinned and morphing meshes.
+                Skins and morph targets retain full near detail. Original assets and editor previews keep the source geometry.</small>
         </>}
         {error && <span role="alert" style={{ color: "#ffb19e" }}>{error}</span>}
         <div className="cl-row">

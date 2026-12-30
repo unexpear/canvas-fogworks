@@ -5,7 +5,7 @@
 import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
-import { parseUpdateFeed, type UpdateFeed } from "../core/export/ExportPresets";
+import { parseUpdateFeed, updateFeedUrl, type UpdateFeed } from "../core/export/ExportPresets";
 import { checkSaveCompatibility, type SaveBuild } from "../electron/SaveCompatibility";
 import { announcementFile, ANNOUNCEMENT_LIMIT, verifyAnnouncement, verifyDownload, type Download } from "../runtime/GameFeed";
 import { UPDATE_LIMIT, type GameUpdate } from "../runtime/GameUpdate";
@@ -80,7 +80,8 @@ export class AutomaticUpdates {
 
     async download(signal: AbortSignal): Promise<Delivery | null> {
         const current = this.current();
-        const url = (name: string) => new URL(name, this.feed.url);
+        const folder = updateFeedUrl(this.feed);
+        const url = (name: string) => new URL(name, folder);
         const announcement = await request(url(announcementFile(current.mode, current.gameId)),
             ANNOUNCEMENT_LIMIT, signal, this.fetcher, true);
         if (!announcement) return null;

@@ -18,7 +18,7 @@
      sentence about a grid inheriting an object layer's opacity lived in the code comment, the
      mutant note and ACTION-SYSTEM.md — not here; `TilePlacement` is not part of this surface. -->
 
-> 🔒 Frozen contract · schema v95 (app v0.0.5) · current through gameplay rules, native mesh playback and production workflow seams. The public surface each layer depends on.
+> 🔒 Frozen contract · schema v96 (app v0.0.5) · current through gameplay rules, native mesh playback and production workflow seams. The public surface each layer depends on.
 
 `ProjectSession` owns acknowledged saves and recovery; `stepGameplay` is shared by the editor and offline 2D player. `readGltfMotion`/`sampleGltfMotion` handle bounded imported TRS/skin playback, and `contact3D` supplies oriented collision contacts. Current scope and limits: [Production workflows](PRODUCTION-WORK.md).
 
@@ -2751,7 +2751,10 @@ save migrations and any companion files. `incremental` defaults to true.
 or select an existing one. It returns the base64 SPKI public key or `null`
 on cancellation. With `branding.updates` set, `exportGameUpdate` prompts
 for the matching private key and signs the announcement in the main process.
-The preset stores only the feed URL and public key for automatic updates.
+An optional `publish` mode prompts for confirmation before writing to the
+chosen site or HTTPS destination. The preset stores the base URL, public
+key and optional channel settings. Publishing credentials stay in the host
+environment.
 
 Omitting options on `exportGame` or `exportGame3D` preserves the original
 path string result.
@@ -2767,7 +2770,7 @@ type CookOptions = {
   lodLevels?: readonly MeshLodLevel[];
   meshRatio?: 100 | 75 | 50 | 25;
 };
-type UpdateFeed = { url: string; publicKey: string };
+type UpdateFeed = { url: string; publicKey: string; channel?: string; channels?: readonly string[] };
 type GameExportOptions = {
   cache: boolean;
   cook?: CookOptions;
@@ -2786,7 +2789,8 @@ interface ElectronAPI {
   gameUpdateKey(action: "create" | "select"): Promise<string | null>;
   exportGameUpdate(folder: string, content: string, project: string | null, options: GameExportOptions,
                    mode: "2d" | "3d", fromId: string,
-                   fonts?: { data: string }[], stream?: boolean, incremental?: boolean): Promise<GameExportResult | null>;
+                   fonts?: { data: string }[], stream?: boolean, incremental?: boolean,
+                   publish?: "https" | "folder"): Promise<GameExportResult | null>;
   checkGameSave(content: string, project: string | null, options: GameExportOptions, mode: "2d" | "3d",
                 fonts?: { data: string }[], stream?: boolean): Promise<SaveCheckResult | null>;
   exportGame(folder: string, content: string, project: string | null,
@@ -2878,6 +2882,14 @@ directory without credentials, query or fragment. The parser normalizes the
 trailing slash. The public key is a base64-encoded Ed25519 SPKI in DER form.
 Changing the directory or key requires a new desktop build.
 
+For [named channels](STANDALONE-PLAYER.md#update-channels), `channel` selects
+a directory under the base URL. The optional `channels` list admits 1–8
+distinct choices including the selection. Names begin with a lowercase
+ASCII letter, allow lowercase letters, digits and single separating hyphens,
+and exclude reserved device names. Maximum length is 32. Omit both fields
+for the original flat layout. The [publisher](../src/electron/GameUpdatePublish.ts)
+requires identical existing bytes and verifies payloads before publishing JSON.
+
 The player requests `<mode>-<fromGameId>.json` using the active game's
 full 64-character lowercase SHA-256 ID. HTTP 404 means no update. A successful
 response must fit in 8 KiB and contain the following fields.
@@ -2887,6 +2899,7 @@ type Download = { name: string; bytes: number; sha256: string };
 type Announcement = {
   format: "canvas-fogworks-game-feed-v1";
   url: string;
+  channel?: string;
   mode: "2d" | "3d";
   title: string;
   version: string;
@@ -2900,7 +2913,7 @@ type SignedAnnouncement = { release: Announcement; signature: string };
 
 The base64 signature covers the UTF-8 bytes of `JSON.stringify(release)`.
 Preserve field order. [GameFeed](../src/runtime/GameFeed.ts) checks the signature,
-directory, mode, title, predecessor ID, distinct target ID, increasing version
+base directory, channel, mode, title, predecessor ID, distinct target ID, increasing version
 and expected filenames. The main process fetches files from the same directory
 without credentials or redirects. It verifies byte counts and SHA-256 digests.
 If a smaller patch fails, the player tries the full download from that same
@@ -3153,7 +3166,8 @@ interface ConvexMesh3D {
 type Collider3D =
     | { kind: "box"; halfExtents: Vec3; center?: Vec3 }
     | { kind: "sphere"; radius: number; center?: Vec3 }
-    | ({ kind: "convex"; center?: Vec3 } & ConvexMesh3D);
+    | ({ kind: "convex"; center?: Vec3 } & ConvexMesh3D)
+    | { kind: "compound"; center?: Vec3; parts: readonly ConvexMesh3D[]; maxParts?: number };
 interface Spatial3D {
     blockout?: BlockoutShape;
     solidTree?: SolidTree3D;
@@ -3184,7 +3198,7 @@ interface Asset3D {
 function spatial3DError(value: unknown): string | null;
 function assets3DError(value: unknown): string | null;
 function fitMeshCollider3D(instances: readonly MeshInstance[], kind: Collider3D["kind"],
-                           padding?: number, importTransform?: readonly number[]): Collider3D;
+                           padding?: number, importTransform?: readonly number[], maxParts?: number): Collider3D;
 function convexMeshError(mesh: Partial<ConvexMesh3D>, limit: number): string | null;
 class SetSpatial3DAction extends Action;
 class SetAssets3DAction extends Action;
@@ -3204,6 +3218,11 @@ triangles from the imported pose before placement or LOD selection. Padding
 defaults to zero and must be finite and nonnegative. Convex vertices are
 offsets from `center` (the node pivot when omitted). Each face lists the
 indices of one outward-wound polygon. The resulting hull is self-contained.
+Compound fits accept up to 65,536 triangles and return one or more hulls
+sharing the same center. `maxParts` defaults to 8 and accepts 1–16.
+The cooker preserves the near indices for skinned or morphing meshes.
+Additional levels use the same joint weights and morph targets. Projected
+size comes from the sampled pose.
 
 ### `renderer/Scene3D` and `renderer/emitWebGL3D` (M19 slice 2)
 

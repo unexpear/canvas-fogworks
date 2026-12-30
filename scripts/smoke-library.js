@@ -45,8 +45,8 @@ function editorBundle() {
                 return { path: "output/Copper", cache: "Build cache", cook: "Linux cook" };
             },
             async gameUpdateKey() { return "MCowBQYDK2VwAyEA" + "A".repeat(43) + "="; },
-            async exportGameUpdate(folder, doc, file, options, mode, fromId, fonts, stream, incremental) {
-                window.updateOptions = { options, mode, fromId, stream, incremental };
+            async exportGameUpdate(folder, doc, file, options, mode, fromId, fonts, stream, incremental, publish) {
+                window.updateOptions = { options, mode, fromId, stream, incremental, ...(publish && { publish }) };
                 return { path: "output/Copper.cfupdate", cache: "Build cache" };
             },
             async exportGame3D(folder, doc, file, fonts, options) {
@@ -138,6 +138,7 @@ async function exercise(page) {
     await act('enter(field("Model LOD 1 error"), "0.015")');
     await act('enter(field("Model LOD 1 pixels"), "192")');
     if (process.env.FOGWORKS_SMOKE_ARTIFACTS) {
+        fs.mkdirSync(process.env.FOGWORKS_SMOKE_ARTIFACTS, { recursive: true });
         await act('field("Model LOD 1 triangles (%)").scrollIntoView({block:"center"})');
         fs.writeFileSync(path.join(process.env.FOGWORKS_SMOKE_ARTIFACTS, "model-lods.png"), (await page.capturePage()).toPNG());
     }
@@ -196,7 +197,6 @@ async function exercise(page) {
     await library();
     await wait('document.querySelector("dialog")?.innerText.includes("style.opacity")');
     if (process.env.FOGWORKS_SMOKE_ARTIFACTS) {
-        fs.mkdirSync(process.env.FOGWORKS_SMOKE_ARTIFACTS, { recursive: true });
         fs.writeFileSync(path.join(process.env.FOGWORKS_SMOKE_ARTIFACTS, "library.png"), (await page.capturePage()).toPNG());
     }
     await click("Apply to all");
@@ -326,6 +326,8 @@ async function exercise(page) {
     }
     await act('field("Automatic game updates").click()');
     await act('enter(field("HTTPS update folder"), "https://games.example.org/copper/")');
+    await act('enter(field("Available channels"), "stable,beta,nightly")');
+    await act('enter(field("Update channel"), "beta")');
     await act('[...document.querySelectorAll("button")].find(b => b.textContent === "Create key…").click()');
     await wait('field("Public verification key").value.length === 60');
     if (process.env.FOGWORKS_SMOKE_ARTIFACTS) {
@@ -348,6 +350,8 @@ async function exercise(page) {
         ] } });
     assert.equal(branding.title, "Copper");
     assert.equal(branding.updates.url, "https://games.example.org/copper/");
+    assert.equal(branding.updates.channel, "beta");
+    assert.deepEqual(branding.updates.channels, ["stable", "beta", "nightly"]);
     assert.equal(branding.updates.publicKey.length, 60);
     assert.match(branding.icon, /^iVBORw0KGgoAAAANSUhEUgAAAQAAAAEA/);
     await act(`document.querySelector('[data-export-desktop="3d"]').click()`);
@@ -363,6 +367,15 @@ async function exercise(page) {
     await wait("window.updateOptions");
     assert.deepEqual(await run("window.updateOptions"), { options: { ...settings, branding }, mode: "3d",
         fromId: "ab".repeat(32), stream: true, incremental: false });
+    await act('window.updateOptions = null; enter(field("Patch publishing"), "folder")');
+    if (process.env.FOGWORKS_SMOKE_ARTIFACTS) {
+        await act('field("Patch publishing").scrollIntoView({block:"center"})');
+        fs.writeFileSync(path.join(process.env.FOGWORKS_SMOKE_ARTIFACTS, "update-channels.png"), (await page.capturePage()).toPNG());
+    }
+    await act('[...document.querySelectorAll("button")].find(b => b.textContent === "Export and publish…").click()');
+    await wait("window.updateOptions");
+    assert.equal(await run("window.updateOptions.publish"), "folder");
+    assert.equal(await run("window.updateOptions.options.branding.updates.channel"), "beta");
     assert.deepEqual(await run("window.desktopOptions"), { options: { ...settings, branding }, mode: "3d", stream: true, installer: true });
     await act('menu("dev.folders")');
     await act('field("Open Logic editor").click()');

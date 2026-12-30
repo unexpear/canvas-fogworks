@@ -72,6 +72,8 @@ export interface GpuSkin {
     weights: Float32Array;
     /** Column-major matrices, `GPU_SKIN_JOINTS` of them. Unused slots are identity. */
     palette: Float32Array;
+    /** Transformed corners for the influencing joints of a sampled LOD primitive. */
+    poseBounds?: Float32Array;
 }
 
 /** The identity, which a reader with no transforms of its own hands back. */

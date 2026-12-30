@@ -6,6 +6,7 @@
 
 import { DeepReadonly, ReadonlyDocument } from "../core/document/Document";
 import { Quaternion, Spatial3D } from "../core/document/Spatial3D";
+import type { ConvexMesh3D } from "../core/geometry/ConvexCollider3D";
 import { Frame3D, invertMat4, MAT4_IDENTITY, multiplyMat4, transformPoint4 } from "./Scene3D";
 
 export type GizmoAxis3D = "x" | "y" | "z";
@@ -48,6 +49,14 @@ export const GIZMO_AXIS_LENGTH_PX = 64;
 export const GIZMO_HIT_RADIUS_PX = 8;
 export const GIZMO_ROTATE_RADII_PX = [38, 49, 60] as const;
 
+function copyHull(mesh: ConvexMesh3D): ConvexMesh3D {
+    return {
+        vertices: mesh.vertices.map(([x,y,z]) => [x,y,z] as const),
+        faces: mesh.faces.map(face => [...face]),
+        ...(mesh.simplified !== undefined && { simplified: mesh.simplified })
+    };
+}
+
 /** Copy the document's deep-readonly component into the mutable value an Action accepts. */
 export function copySpatial3D(s: DeepReadonly<Spatial3D>): Spatial3D {
     return {
@@ -67,10 +76,10 @@ export function copySpatial3D(s: DeepReadonly<Spatial3D>): Spatial3D {
         ...(s.collider ? { collider: {
             ...(s.collider.kind === "box"
                 ? { kind: "box" as const, halfExtents: { ...s.collider.halfExtents } }
-                : s.collider.kind === "convex" ? { kind: "convex" as const,
-                    vertices: s.collider.vertices.map(([x,y,z]) => [x,y,z] as const),
-                    faces: s.collider.faces.map(face => [...face]),
-                    ...(s.collider.simplified !== undefined && { simplified: s.collider.simplified }) }
+                : s.collider.kind === "convex" ? { kind: "convex" as const, ...copyHull(s.collider) }
+                : s.collider.kind === "compound" ? { kind: "compound" as const,
+                    parts: s.collider.parts.map(copyHull),
+                    ...(s.collider.maxParts !== undefined && { maxParts: s.collider.maxParts }) }
                 : { kind: "sphere" as const, radius: s.collider.radius }),
             ...(s.collider.center && { center: { ...s.collider.center } })
         } } : {}),
@@ -124,13 +133,16 @@ export function meshColliderPath3D(doc: ReadonlyDocument, frame: Frame3D, nodeId
         const p = at(start), q = at(end);
         if (p.every(Number.isFinite) && q.every(Number.isFinite)) path += `M${p.join(",")}L${q.join(",")}`;
     }
-    if (collider.kind === "convex") {
+    if (collider.kind === "convex" || collider.kind === "compound") {
         const m = multiplyMat4(vp, world);
-        const vertices = collider.vertices.map(([x,y,z]) => transformPoint4(m, x + center.x, y + center.y, z + center.z));
-        for (const face of collider.faces) for (let i = 0; i < face.length; i++) {
-            const a = face[i], b = face[(i+1) % face.length];
-            // Adjacent faces traverse their shared edge in opposite directions.
-            if (a < b) line(vertices[a], vertices[b]);
+        const parts = collider.kind === "compound" ? collider.parts : [collider];
+        for (const part of parts) {
+            const vertices = part.vertices.map(([x,y,z]) => transformPoint4(m, x + center.x, y + center.y, z + center.z));
+            for (const face of part.faces) for (let i = 0; i < face.length; i++) {
+                const a = face[i], b = face[(i+1) % face.length];
+                // Adjacent faces traverse their shared edge in opposite directions.
+                if (a < b) line(vertices[a], vertices[b]);
+            }
         }
     } else if (collider.kind === "box") {
         const m = multiplyMat4(vp, world), h = collider.halfExtents;

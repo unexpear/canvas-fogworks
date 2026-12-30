@@ -272,8 +272,8 @@ const DEFAULT_CAMERA_WORLD = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 5, 1];
  * import transforms, zoom and resolution. Keep close or clipped meshes intact. */
 function selectMeshLod(instance: MeshInstance, model: Mat4, view: Mat4, camera: Camera3D, verticalPixels: number) {
     const base = instance.primitive;
-    if (!base.lods?.length || base.lods.length > DEFAULT_LOD_LEVELS.length || instance.skin || !(verticalPixels > 0)) return base;
-    const bounds = drawBoundingSphere3D(base.positions, multiplyMat4(view, model));
+    if (!base.lods?.length || base.lods.length > DEFAULT_LOD_LEVELS.length || !(verticalPixels > 0)) return base;
+    const bounds = drawBoundingSphere3D(base.positions, multiplyMat4(view, model), instance.skin);
     if (!bounds || !bounds.radius) return base;
     const depth = -bounds.center[2];
     if (depth - bounds.radius <= camera.near) return base;
@@ -512,7 +512,7 @@ export function directionalShadowFrame3D(draws: readonly Draw3D[], lights: reado
         if (!skin) return { model, positions: source };
         let cached = skins.get(skin);
         if (!cached || cached.source !== source) {
-            cached = { source, bounds: gpuSkinBounds(source, skin.palette) };
+            cached = { source, bounds: skin.poseBounds ?? gpuSkinBounds(source, skin.palette) };
             skins.set(skin, cached);
         }
         return { model, positions: cached.bounds };

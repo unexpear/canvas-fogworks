@@ -11,11 +11,16 @@ import { GpuSkin, MeshInstance, MeshPrimitive, MESH_IDENTITY } from "./MeshData"
 /** WebGL 1 vertex uniforms cannot hold the CPU joint cap. Sixteen leaves room beside the camera matrices. */
 export const GPU_SKIN_JOINTS = 16;
 export const MORPH_TARGETS_MAX = 8;
+export const GLTF_DEFORMED_VERTICES_MAX = 100000;
 
 interface Channel { node: number; path: "translation" | "rotation" | "scale" | "weights"; times: Float64Array; values: Float64Array; interpolation: string; width: number; }
 interface Clip { name: string; duration: number; channels: Channel[]; }
 interface Skin { joints: number[]; inverseBind: number[][]; }
-interface Influence { joints: Float64Array; weights: Float64Array; skin: number; }
+interface Influence {
+    joints: Float64Array; weights: Float64Array; skin: number;
+    gpu?: Pick<GpuSkin, "joints" | "weights">;
+    jointBounds?: Float32Array;
+}
 interface Morph { node: number; targets: { positions: Float32Array; normals: Float32Array | null }[]; base: Float64Array; }
 export interface GltfMotion {
     nodes: GltfNode[]; parents: number[]; clips: Clip[]; skins: Skin[]; influences: Map<MeshInstance, Influence>;
@@ -39,6 +44,11 @@ function weightVector(values: number[] | undefined, count: number, label: string
     if (values.length !== count || values.some(v => !Number.isFinite(v) || Math.abs(v) > 1e6)) throw new Error(`Invalid ${label} morph weights.`);
     out.set(values);
     return out;
+}
+
+export function validSkinJoints(joints: number[] | undefined, nodes: GltfNode[] | undefined): joints is number[] {
+    return Array.isArray(joints) && joints.length > 0 && joints.length <= 128 && new Set(joints).size === joints.length
+        && joints.every(id => Number.isInteger(id) && nodes?.[id]);
 }
 export function readGltfMotion(json: GltfJson, buffer: Uint8Array, instances: readonly MeshInstance[]): GltfMotion | undefined {
     const meshes = json.meshes ?? [];
@@ -91,8 +101,7 @@ export function readGltfMotion(json: GltfJson, buffer: Uint8Array, instances: re
         return { name: clip.name || `Animation ${index + 1}`, duration: Math.max(0, ...channels.map(c => c.times[c.times.length - 1])), channels };
     });
     const skins = (json.skins ?? []).map((skin): Skin => {
-        if (!Array.isArray(skin.joints) || !skin.joints.length || skin.joints.length > 128
-            || new Set(skin.joints).size !== skin.joints.length || skin.joints.some(id => !Number.isInteger(id) || !nodes[id])) throw new Error("Invalid skin joints (maximum 128).");
+        if (!validSkinJoints(skin.joints, nodes)) throw new Error("Invalid skin joints (maximum 128).");
         const data = skin.inverseBindMatrices === undefined ? null : read(skin.inverseBindMatrices, "MAT4");
         if (data && data.length !== skin.joints.length * 16) throw new Error("Inverse-bind count must match the joint count.");
         return { joints: skin.joints, inverseBind: skin.joints.map((_, i) => data ? Array.from(data.subarray(i * 16, i * 16 + 16)) : [...MESH_IDENTITY]) };
@@ -107,7 +116,7 @@ export function readGltfMotion(json: GltfJson, buffer: Uint8Array, instances: re
         const targets = primitive?.targets ?? [];
         if (targets.length) {
             const count = instance.primitive.positions.length / 3; deformed += count;
-            if (deformed > 100000) throw new Error("Morph/skin vertex limit exceeded (100000).");
+            if (deformed > GLTF_DEFORMED_VERTICES_MAX) throw new Error("Morph/skin vertex limit exceeded (100000).");
             const decoded = targets.map(target => {
                 if (target.POSITION === undefined) throw new Error("A morph target needs POSITION deltas.");
                 const positions = read(target.POSITION, "VEC3");
@@ -124,7 +133,7 @@ export function readGltfMotion(json: GltfJson, buffer: Uint8Array, instances: re
         const joints = read(primitive.attributes.JOINTS_0, "VEC4"), weights = read(primitive.attributes.WEIGHTS_0, "VEC4");
         const count = instance.primitive.positions.length / 3;
         if (!targets.length) deformed += count;
-        if (deformed > 100000 || joints.length !== count * 4 || weights.length !== count * 4
+        if (deformed > GLTF_DEFORMED_VERTICES_MAX || joints.length !== count * 4 || weights.length !== count * 4
             || joints.some(id => !Number.isInteger(id) || id < 0 || id >= skin.joints.length)
             || weights.some(w => w < 0)) throw new Error("Invalid joint weights or CPU skinning vertex limit exceeded (100000).");
         for (let v = 0; v < count; v++) {
@@ -132,7 +141,11 @@ export function readGltfMotion(json: GltfJson, buffer: Uint8Array, instances: re
             if (!(sum > 0)) throw new Error("A skinned vertex has no positive weights.");
             for (let c = 0; c < 4; c++) weights[v * 4 + c] /= sum;
         }
-        influences.set(instance, { joints, weights, skin: node.skin });
+        const influence: Influence = { joints, weights, skin: node.skin };
+        if (instance.primitive.lods && !targets.length && skin.joints.length <= GPU_SKIN_JOINTS) {
+            influence.jointBounds = jointBounds(instance.primitive.positions, influence);
+        }
+        influences.set(instance, influence);
     }
     return { nodes, parents, clips, skins, influences, morphs };
 }
@@ -221,25 +234,44 @@ function applyMorph(primitive: MeshPrimitive, morph: Morph, weights: ArrayLike<n
     return { positions, normals: normals ?? primitive.normals };
 }
 
-/** Eight corners of the rest bounds, transformed by every joint. A convex skin stays inside that hull. */
-export function gpuSkinBounds(positions: ArrayLike<number>, palette: ArrayLike<number>): Float32Array {
-    const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
-    for (let i = 0; i < positions.length; i += 3) for (let k = 0; k < 3; k++) {
-        min[k] = Math.min(min[k], positions[i + k]); max[k] = Math.max(max[k], positions[i + k]);
+/** Joint-local bounds cover only vertices with positive weight. Padding the
+ * palette with identities must not anchor a moving mesh to its bind pose. */
+function jointBounds(positions: ArrayLike<number>, influence?: Influence) {
+    const boxes = new Float32Array(6 * (influence ? GPU_SKIN_JOINTS : 1));
+    for (let i = 0; i < boxes.length; i += 6) {
+        boxes.fill(Infinity, i, i + 3);
+        boxes.fill(-Infinity, i + 3, i + 6);
     }
-    const corners: [number, number, number][] = [];
-    for (const x of [min[0], max[0]]) for (const y of [min[1], max[1]]) for (const z of [min[2], max[2]]) corners.push([x, y, z]);
-    const out = new Float32Array(corners.length * GPU_SKIN_JOINTS * 3);
+    for (let i = 0, slot = 0; i < positions.length; i += 3, slot += 4) {
+        for (let j = slot; j < slot + (influence ? 4 : 1); j++) {
+            if (influence && !influence.weights[j]) continue;
+            const offset = influence ? 6 * influence.joints[j] : 0;
+            for (let k = 0; k < 3; k++) {
+                boxes[offset + k] = Math.min(boxes[offset + k], positions[i + k]);
+                boxes[offset + k + 3] = Math.max(boxes[offset + k + 3], positions[i + k]);
+            }
+        }
+    }
+    return boxes;
+}
+
+/** Nonnegative normalized skin weights keep all vertices within the convex
+ * hull of the joint-transformed box corners, including during clip blends. */
+export function gpuSkinBounds(positions: ArrayLike<number>, palette: ArrayLike<number>, boxes = jointBounds(positions)): Float32Array {
+    const out = new Float32Array(8 * GPU_SKIN_JOINTS * 3);
     let at = 0;
     for (let joint = 0; joint < GPU_SKIN_JOINTS; joint++) {
+        const box = boxes.length === 6 ? 0 : joint * 6;
+        if (boxes[box] === Infinity) continue;
         const offset = joint * 16;
-        const matrix = palette.length >= offset + 16 ? Array.from(palette).slice(offset, offset + 16) : [...MESH_IDENTITY];
-        for (const corner of corners) {
-            const point = transformPoint(matrix, corner[0], corner[1], corner[2]);
+        const matrix = palette.length >= offset + 16 ? Array.from({ length: 16 }, (_, i) => palette[offset + i]) : MESH_IDENTITY;
+        for (let i = 0; i < 8; i++) {
+            const point = transformPoint(matrix, boxes[box + (i & 4 ? 3 : 0)],
+                boxes[box + (i & 2 ? 4 : 1)], boxes[box + (i & 1 ? 5 : 2)]);
             out[at++] = point[0]; out[at++] = point[1]; out[at++] = point[2];
         }
     }
-    return out;
+    return out.subarray(0, at);
 }
 
 export function sampleGltfMotion(motion: GltfMotion, instances: readonly MeshInstance[], seconds: number, playback?: MotionPlayback, skinning: SkinningMode = "cpu"): MeshInstance[] {
@@ -292,7 +324,13 @@ export function sampleGltfMotion(motion: GltfMotion, instances: readonly MeshIns
         if (gpu) {
             const palette = new Float32Array(GPU_SKIN_JOINTS * 16);
             for (let i = 0; i < GPU_SKIN_JOINTS; i++) palette.set(i < joints.length ? joints[i] : MESH_IDENTITY, i * 16);
-            const skinPayload: GpuSkin = { joints: Float32Array.from(skinData.joints), weights: Float32Array.from(skinData.weights), palette };
+            // These attributes are immutable across clips and detail levels.
+            const attributes = skinData.gpu ??= { joints: Float32Array.from(skinData.joints), weights: Float32Array.from(skinData.weights) };
+            const skinPayload: GpuSkin = { ...attributes, palette };
+            if (base.lods?.length) {
+                const boxes = skinData.jointBounds ?? jointBounds(base.positions, skinData);
+                skinPayload.poseBounds = gpuSkinBounds(base.positions, palette, boxes);
+            }
             return { ...instance, matrix, primitive: base, skin: skinPayload };
         }
         const positions = new Float32Array(base.positions.length), normals = base.normals ? new Float32Array(base.normals.length) : null;

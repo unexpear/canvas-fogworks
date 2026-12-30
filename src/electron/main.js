@@ -23,10 +23,12 @@ const { validateGameBranding } = require("./GameBranding");
 const { checkSaveFile, gameBuildId } = require("./SaveCompatibility");
 const { publishGameInstaller } = require("./GameInstaller");
 const { publishDesktopGame } = require("./DesktopExport");
-const { parseGameExportOptions } = require("../core/export/ExportPresets");
+const { parseGameExportOptions, updateFeedUrl } = require("../core/export/ExportPresets");
 const { projectSource, projectSourceStamps, selectedProjectScene, readProjectScene, modelSidecar } = require("./projectSources");
 const { linkedLevelPath, readLinkedLevel } = require("./linkedLevel");
 const { prepareGameUpdate } = require("./GameUpdateExport");
+const { publishGameUpdate } = require("./GameUpdatePublish");
+const { publicationOptions } = require("./GamePublishing");
 const { createUpdateKey, readUpdateKey, verificationKey } = require("./updateKeys");
 const { collectGameLevels, publishGameHtml, publishGameFile } = require("./GameHtmlExport");
 const { collectGamePackage, externalizePackageStreams, fontPayloadsFromJson, game3DHtml, buildGameProvenance, GameBuildCache } = require("./GamePackageExport");
@@ -1034,7 +1036,7 @@ ipcMain.handle("game-update-key", async (event, action) => {
 });
 
 async function exportPlayer(event, folder, content, sourceProjectPath, options,
-    { mode, fonts, desktop = false, stream = false, installer = false, review = false, update = false, fromId, incremental = true }) {
+    { mode, fonts, desktop = false, stream = false, installer = false, review = false, update = false, fromId, incremental = true, publish }) {
     if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error("Unapproved game export sender.");
     if (!review && !approvedExportFolders.has(folder)) throw new Error("Choose an export folder first.");
     if (sourceProjectPath && !approvedSavePaths.has(sourceProjectPath)) throw new Error("Unapproved game project path.");
@@ -1051,6 +1053,9 @@ async function exportPlayer(event, folder, content, sourceProjectPath, options,
     if (update) {
         if (typeof incremental !== "boolean") throw new Error("Invalid game patch option.");
         if (!branding) throw new Error("Set a game title and version before exporting an update.");
+        if (publish !== undefined && (!branding.updates || !["https", "folder"].includes(publish))) {
+            throw new Error("Choose a signed update feed and publishing destination.");
+        }
         if (typeof fromId !== "string" || (fromId && !/^[a-f0-9]{64}$/.test(fromId))) throw new Error("Invalid previous game ID.");
         previous = fromId;
     }
@@ -1072,12 +1077,48 @@ async function exportPlayer(event, folder, content, sourceProjectPath, options,
                 throw new Error("Keep your private signing key outside the export folder.");
             }
         }
+        let publication;
+        if (publish) {
+            const target = { kind: publish };
+            if (publish === "folder") {
+                const site = await dialog.showOpenDialog(mainWindow, {
+                    title: "Choose the public site folder", properties: ["openDirectory"]
+                });
+                if (site.canceled || !site.filePaths.length) return null;
+                target.directory = site.filePaths[0];
+            }
+            publication = await publicationOptions(branding.updates, target, folder, signingKey);
+        }
         const prepared = await prepareGameUpdate(build, branding, previous, { signingKey, incremental });
         const files = prepared.files.map(part => resolveInsideFolder(folder, part.filename));
-        if (files.some(file => fs.existsSync(file))) throw new Error("An update file already exists. Choose an empty export folder.");
+        const existing = new Set();
+        for (const [i, file] of files.entries()) {
+            if (!fs.existsSync(file)) continue;
+            const expected = prepared.files[i].bytes;
+            const stat = await fs.promises.lstat(file);
+            if (!publication || !stat.isFile() || stat.size !== expected.length || !(await readBounded(file, expected.length)).equals(expected)) {
+                throw new Error("An update file already exists. Choose an empty export folder.");
+            }
+            existing.add(file);
+        }
+        if (publication) {
+            const destination = publication.directory
+                ? path.join(publication.directory, branding.updates.channel ?? "") : updateFeedUrl(branding.updates);
+            const confirm = await dialog.showMessageBox(mainWindow, {
+                type: "question", title: "Publish game update", message: `Publish ${branding.title} v${branding.version} (${mode})?`,
+                detail: destination + "\n\n" + prepared.summary + "\n\nThe signed announcement will make this update available to players.",
+                buttons: ["Cancel", "Publish"], cancelId: 0, defaultId: 0, noLink: true
+            });
+            if (confirm.response !== 1) return null;
+        }
         // Publish the announcement only after all referenced downloads are in place.
-        for (const [i, file] of files.entries()) await publishGameFile(file, prepared.files[i].bytes);
-        return { ...result(files[0], prepared.gameId), update: prepared.message };
+        for (const [i, file] of files.entries()) if (!existing.has(file)) await publishGameFile(file, prepared.files[i].bytes);
+        let message = prepared.message;
+        if (publication) {
+            try { message = prepared.summary + " " + await publishGameUpdate(prepared, branding.updates, publication); }
+            catch (error) { throw new Error("Signed files saved locally. Publishing failed. " + error.message + " Retry with the same export."); }
+        }
+        return { ...result(files[0], prepared.gameId), update: message };
     };
     let html, chunks, gameId;
     if (mode === "2d") {
@@ -1113,8 +1154,8 @@ ipcMain.handle("export-game-3d", (event, folder, content, project, fonts, option
     exportPlayer(event, folder, content, project, options, { mode: "3d", fonts }));
 ipcMain.handle("export-desktop-game", (event, folder, content, project, options, mode, fonts, stream, installer) =>
     exportPlayer(event, folder, content, project, options, { mode, fonts, desktop: true, stream, installer }));
-ipcMain.handle("export-game-update", (event, folder, content, project, options, mode, fromId, fonts, stream, incremental) =>
-    exportPlayer(event, folder, content, project, options, { mode, fonts, stream, update: true, fromId, incremental }));
+ipcMain.handle("export-game-update", (event, folder, content, project, options, mode, fromId, fonts, stream, incremental, publish) =>
+    exportPlayer(event, folder, content, project, options, { mode, fonts, stream, update: true, fromId, incremental, publish }));
 ipcMain.handle("check-game-save", (event, content, project, options, mode, fonts, stream) =>
     exportPlayer(event, null, content, project, options, { mode, fonts, stream, review: true }));
 

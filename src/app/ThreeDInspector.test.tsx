@@ -147,6 +147,22 @@ describe("SHELL-001 extracted 3D inspector DOM", () => {
         expect(host.querySelector('[role="status"]')!.textContent).toContain("Convex hull · 10 vertices · 7 faces");
         expect(actor().spatial3d!.collider?.kind).toBe("convex");
         const firstHull = serializeDocument(dispatcher.getDocument());
+        await act(async () => {
+            const select = host.querySelector<HTMLSelectElement>('[aria-label="Mesh collider shape"]')!;
+            select.value = "compound";
+            select.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+        const maxHulls = () => host.querySelector<HTMLInputElement>('[aria-label="Maximum hulls"]')!;
+        expect(maxHulls().value).toBe("8");
+        await act(async () => setInputValue(maxHulls(), "17"));
+        expect(button("Replace with compound").disabled).toBe(true);
+        await act(async () => setInputValue(maxHulls(), "4"));
+        await act(async () => button("Replace with compound").click());
+        expect(host.querySelector('[role="status"]')!.textContent).toContain("Convex decomposition · 1 hull");
+        expect(actor().spatial3d!.collider).toMatchObject({ kind: "compound", maxParts: 4 });
+        dispatcher.undo();
+        await act(async () => render());
+        expect(serializeDocument(dispatcher.getDocument())).toEqual(firstHull);
         await act(async () => setInputValue(padding(), "0.1"));
         await act(async () => button("Refit collider").click());
         expect(serializeDocument(dispatcher.getDocument())).not.toEqual(firstHull);
@@ -190,6 +206,15 @@ describe("SHELL-001 extracted 3D inspector DOM", () => {
         expect(cloned.vertices).toEqual(hull.vertices);
         expect(cloned.vertices[0]).not.toBe(hull.vertices[0]);
         expect(cloned.faces[0]).not.toBe(hull.faces[0]);
+        const { vertices, faces } = hull;
+        spatial.collider = { kind: "compound", maxParts: 3, parts: [
+            { vertices, faces }, { vertices: vertices.map(([x,y,z]) => [x-1,y,z]), faces }
+        ] };
+        const compound = copySpatial3D(spatial).collider!;
+        if (compound.kind !== "compound") throw new Error("Missing compound collider");
+        expect(compound).toEqual(spatial.collider);
+        expect(compound.parts[1].faces[0]).not.toBe(faces[0]);
+        expect(outline().match(/M/g)).toHaveLength(18);
         spatial.collider = { kind: "sphere", radius: .3 };
         const sphere = outline();
         expect(sphere.match(/M/g)).toHaveLength(144);

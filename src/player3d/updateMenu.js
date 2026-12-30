@@ -9,6 +9,7 @@ const { createGameWindow, readWindowProgress } = require("./desktopWindow");
 const { DesktopUpdates, readUpdateFile } = require("./DesktopUpdates");
 const { AutomaticUpdates, needsSaveConfirmation } = require("./AutomaticUpdates");
 const { readPatchSource } = require("./PatchSource");
+const { gameChannel } = require("./UpdateChannels");
 
 async function firstFrame(win) {
     win.webContents.setBackgroundThrottling(false);
@@ -36,16 +37,19 @@ async function firstFrame(win) {
 async function launchDesktopGame({ html, title, version, mode, profile, icon, show = true, progressPreload, updateFeed }) {
     const trusted = fs.readFileSync(html, "utf8");
     const { gameId, build } = readBundledGame(trusted, mode);
-    const store = new DesktopUpdates(profile, { title, version, mode, gameId }, updateFeed);
+    const channel = await gameChannel(profile, title, mode, updateFeed);
+    const { feed, progressProfile } = channel;
+    let nextChannel = feed?.channel;
+    const store = new DesktopUpdates(profile, { title, version, mode, gameId }, feed);
     const base = () => readPatchSource(build, html);
-    const online = updateFeed && new AutomaticUpdates(store, updateFeed, base);
+    const online = feed && new AutomaticUpdates(store, feed, base);
     let busy = false, automatic = false, request, queued = false, status = "";
 
     async function open(update) {
         const page = update ? renderGameUpdate(trusted, update) : undefined;
         const chunks = update ? update.build.chunks ?? [] : undefined;
         const win = await createGameWindow(html, { show: false, mode, icon, page, chunks, progressPreload,
-            preferredSaveSource: update?.fromGameId });
+            progressProfile, preferredSaveSource: update?.fromGameId });
         try {
             await firstFrame(win);
             return win;
@@ -98,6 +102,29 @@ async function launchDesktopGame({ html, title, version, mode, profile, icon, sh
         status = "";
     }
 
+    async function changeChannel(win, name) {
+        if (busy || request || win.isDestroyed() || nextChannel === name) return;
+        busy = true;
+        try {
+            const choice = await dialog.showMessageBox(win, {
+                type: "question", title: "Update channel", message: "Use " + name + " on the next launch?",
+                detail: "Each channel keeps its own progress, downloads and rollback history. Save before closing. " +
+                    "Switch back to " + feed.channel + " to return to this version and its saves.",
+                buttons: ["Cancel", "Use " + name], defaultId: 0, cancelId: 0, noLink: true
+            });
+            if (choice.response !== 1 || win.isDestroyed()) return;
+            await channel.select(name);
+            nextChannel = name;
+        } catch (error) {
+            if (!win.isDestroyed()) await dialog.showMessageBox(win, {
+                type: "error", message: "Could not change the update channel.", detail: error.message
+            });
+        } finally {
+            busy = false;
+            if (!win.isDestroyed()) menu(win);
+        }
+    }
+
     async function change(win, action, delivery) {
         if (busy || win.isDestroyed()) return;
         busy = true;
@@ -136,7 +163,7 @@ async function launchDesktopGame({ html, title, version, mode, profile, icon, sh
                 }
                 target = store.inspect(bytes);
                 const migration = target.migrations.find(item => item.fromGameId === store.current.gameId);
-                if (await needsSaveConfirmation(profile, target, () => readWindowProgress(win))) {
+                if (await needsSaveConfirmation(progressProfile, target, () => readWindowProgress(win))) {
                     detail += "\n\nCould not confirm that your saved progress will load in this version. " +
                         "You may need to start over. Roll back to use your previous save.";
                 } else if (migration) {
@@ -194,10 +221,19 @@ async function launchDesktopGame({ html, title, version, mode, profile, icon, sh
             { type: "separator" }
         ];
         if (online) {
-            if (status) items.push({ id: "update-status", label: status, enabled: false });
-            items.push({ id: "automatic", label: "Automatic updates", type: "checkbox", checked: automatic, click: () => change(win, "toggle") });
+            const switching = nextChannel !== feed.channel;
+            if (feed.channel) {
+                const options = feed.channels ?? [feed.channel];
+                items.push({ id: "channel", label: "Update channel · " + feed.channel, enabled: !request && options.length > 1,
+                    submenu: options.map(name => ({ id: "channel-" + name, type: "radio", label: name,
+                        checked: nextChannel === name, click: () => changeChannel(win, name) })) });
+            }
+            if (switching || status) items.push({ id: "update-status",
+                label: switching ? "Restart to use " + nextChannel : status, enabled: false });
+            items.push({ id: "automatic", label: "Automatic updates", type: "checkbox", checked: automatic,
+                enabled: !switching, click: () => change(win, "toggle") });
             items.push({ id: "check", label: queued ? "Install downloaded update…" : "Check for updates…",
-                enabled: !request, click: () => queued ? change(win, "online") : check(win, false) });
+                enabled: !request && !switching, click: () => queued ? change(win, "online") : check(win, false) });
         }
         items.push(
             { id: "install-update", label: "Install update…", click: () => change(win, "install") },
@@ -216,7 +252,7 @@ async function launchDesktopGame({ html, title, version, mode, profile, icon, sh
             if (warnings.length) await online.setEnabled(false);
             automatic = await online.enabled();
             const ready = automatic && await online.queued();
-            if (ready && await needsSaveConfirmation(profile, ready.update, () => readWindowProgress(player))) {
+            if (ready && await needsSaveConfirmation(progressProfile, ready.update, () => readWindowProgress(player))) {
                 queued = true;
                 status = "Review save compatibility before installing";
             } else if (ready) {

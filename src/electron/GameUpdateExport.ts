@@ -3,7 +3,7 @@
  * @description Build complete game updates, optional incremental patches and signed announcements.
  */
 import { sign } from "node:crypto";
-import { desktopIdentity, parseGameBranding, type GameBranding } from "../core/export/ExportPresets";
+import { desktopIdentity, parseGameBranding, updateFeedUrl, type GameBranding } from "../core/export/ExportPresets";
 import { announcementFile, describeDownload, downloadName, type Announcement } from "../runtime/GameFeed";
 import { createGamePatch } from "../runtime/GamePatch";
 import { readPatchSource } from "../player3d/PatchSource";
@@ -49,6 +49,7 @@ export async function prepareGameUpdate(build: SaveBuild, branding: GameBranding
                                         options: { signingKey?: string; incremental?: boolean } = {}) {
     if (!branding) throw new Error("Set a game title and version in Custom game branding to create an update.");
     const { title, version, updates } = parseGameBranding(branding);
+    if (version === "0.0.0") throw new Error("Increase the game version before exporting an update.");
     if (updates && !options.signingKey) throw new Error("Choose this game's private signing key with --sign-key.");
     if (!updates && options.signingKey) throw new Error("Set up automatic updates in the preset before signing.");
     const key = options.signingKey ? await readUpdateKey(options.signingKey) : undefined;
@@ -73,13 +74,15 @@ export async function prepareGameUpdate(build: SaveBuild, branding: GameBranding
                 (100 * (1 - delta.length / bytes.length)).toFixed(1) + "% (" + delta.length + " of " + bytes.length + " bytes).";
         } else message += " Full update only. The patch would not save space.";
     } else if (options.incremental !== false) message += " Full update only. A patch needs the previous HTML or full update.";
+    const summary = message;
     if (updates && key) {
         const release: Announcement = { format: "canvas-fogworks-game-feed-v1", url: updates.url,
+            ...(updates.channel && { channel: updates.channel }),
             ...identity, full: describeDownload(filename, bytes), ...(patch && { patch }) };
         const signature = sign(null, Buffer.from(JSON.stringify(release)), key).toString("base64");
         const manifest = announcementFile(build.mode, fromGameId);
         files.push({ filename: manifest, bytes: Buffer.from(JSON.stringify({ release, signature }, null, 2) + "\n") });
-        message += " Upload the update files to " + updates.url + " and publish " + manifest + " last.";
+        message += " Upload the update files to " + updateFeedUrl(updates) + " and publish " + manifest + " last.";
     }
-    return { bytes, filename, files, message, gameId: identity.gameId };
+    return { bytes, filename, files, message, summary, gameId: identity.gameId };
 }

@@ -20,7 +20,7 @@ import { PlayerSession3D } from "../runtime/PlayerSession3D";
 import { loadAsset3D } from "../runtime/Asset3DLoader";
 import { collectGamePackage } from "./GamePackageExport";
 
-test.each(["sphere", "convex"] as const)("a %s override survives a prefab update and package reload with save progress", async shape => {
+test.each(["sphere", "convex", "compound"] as const)("a %s override survives a prefab update and package reload with save progress", async shape => {
     const bytes = readFileSync(join(__dirname, "../core/tests/fixtures/triangle.gltf"));
     const model = await loadAsset3D({ read3DFile: async () => bytes.toString("base64"), read3DSidecar: async () => "" },
         "models", "triangle.gltf");
@@ -41,7 +41,7 @@ test.each(["sphere", "convex"] as const)("a %s override survives a prefab update
     };
     const id = run({ kind: "capture", name: "Model", rootId: "lever" }).getPrefabId();
     const copy = run({ kind: "place", id, offset: { x: 8, y: 0, z: 0 } }).getCreatedRootId()!;
-    const edit = (target: string, kind: "box" | "sphere" | "convex") => {
+    const edit = (target: string, kind: "box" | "sphere" | "convex" | "compound") => {
         const spatial = copySpatial3D(live().nodes.get(target)!.spatial3d!);
         spatial.collider = fitMeshCollider3D(model.mesh.instances, kind, .25);
         expect(editor.dispatchAction(new SetSpatial3DAction(live(), target, spatial)).success).toBe(true);

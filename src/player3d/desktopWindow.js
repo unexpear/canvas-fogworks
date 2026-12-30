@@ -34,6 +34,7 @@ function desktopGameInfo(header, mode) {
 }
 
 async function createGameWindow(html, { show = true, mode = "3d", icon, page, chunks, preferredSaveSource,
+    progressProfile = app.getPath("userData"),
     progressPreload = path.join(__dirname, "progressPreload.js") } = {}) {
     const { gameId, migrations, catalog } = desktopGameInfo(page ?? fs.readFileSync(html, "utf8"), mode);
     const fromGameIds = migrations.map(item => item.fromGameId);
@@ -57,7 +58,7 @@ async function createGameWindow(html, { show = true, mode = "3d", icon, page, ch
     win.removeMenu();
     installProgressHandlers();
     const windowId = win.webContents.id;
-    const store = createProgressFile(path.join(app.getPath("userData"), "player-progress"), gameId, { fromGameIds, preferredSaveSource });
+    const store = createProgressFile(path.join(progressProfile, "player-progress"), gameId, { fromGameIds, preferredSaveSource });
     progressWindows.set(windowId, { url: allowed, store, streams });
     win.on("closed", () => {
         progressWindows.delete(windowId);

@@ -6,7 +6,7 @@ player as ordinary authored nodes. The exporter omits the template library and i
 travel with the game. The offline player reconstructs their runtime copies from ordered
 progress records without reading scene source files. The package format is unchanged.
 
-<!-- describes: src/runtime/GameFeed.ts, src/runtime/GamePatch.ts, src/player3d/AutomaticUpdates.ts, src/player3d/PatchSource.ts, src/electron/updateKeys.js, scripts/game-update-key.js, src/runtime/GameUpdate.ts, src/runtime/GameProvenance.ts, src/electron/GameUpdateExport.ts, src/player3d/DesktopUpdates.ts, scripts/smoke-desktop-update.js, src/electron/GameInstaller.ts, build/gameInstallerTools.cjs, src/electron/SaveCompatibility.ts, src/core/export/PlayerBranding.ts, src/electron/DesktopExport.ts, src/electron/GameBranding.ts, src/electron/GamePackager.ts, src/player, scripts/smoke-desktop.js, src/core/export/ExportPresets.ts, src/app/ExportPresetPanel.tsx, src/electron/GameAssetCook.ts, src/electron/GamePackageExport.ts, src/player3d, src/runtime/PackageProfile.ts, src/app/ElectronAPI.ts, scripts/package-game.js, scripts/playerExeEvidence.js, scripts/check-player-exe-evidence.js, scripts/packageSignature.js, scripts/check-package-signature.js, scripts/check-world-partition.js, scripts/smoke-player.js, scripts/smoke-player-blockout.js, scripts/smoke-player-acceptance.js, scripts/smoke-player-startup.js, package.json -->
+<!-- describes: src/runtime/GameFeed.ts, src/runtime/GamePatch.ts, src/player3d/AutomaticUpdates.ts, src/player3d/PatchSource.ts, src/electron/updateKeys.js, scripts/game-update-key.js, src/runtime/GameUpdate.ts, src/runtime/GameProvenance.ts, src/electron/GameUpdateExport.ts, src/player3d/DesktopUpdates.ts, scripts/smoke-desktop-update.js, src/electron/GameInstaller.ts, build/gameInstallerTools.cjs, src/electron/SaveCompatibility.ts, src/core/export/PlayerBranding.ts, src/electron/DesktopExport.ts, src/electron/GameBranding.ts, src/electron/GamePackager.ts, src/player, scripts/smoke-desktop.js, src/core/export/ExportPresets.ts, src/app/ExportPresetPanel.tsx, src/electron/GameAssetCook.ts, src/electron/GamePackageExport.ts, src/player3d, src/runtime/PackageProfile.ts, src/app/ElectronAPI.ts, scripts/package-game.js, scripts/playerExeEvidence.js, scripts/check-player-exe-evidence.js, scripts/packageSignature.js, scripts/check-package-signature.js, scripts/check-world-partition.js, scripts/smoke-player.js, scripts/smoke-player-blockout.js, scripts/smoke-player-acceptance.js, scripts/smoke-player-startup.js, package.json, src/player3d/UpdateChannels.ts, src/electron/GamePublishing.ts, src/electron/GameUpdatePublish.ts, scripts/publish-game.js -->
 <!-- Reviewed 2026-12-19. Version tags now package the editor. Standalone game packaging and its Windows acceptance requirements are unchanged. -->
 <!-- re-read 2026-10-20: the 3D player draws schema 91 fog, particle emitters and light strings through the same buildFrame3D and emitWebGL3D path as the editor. Package version 1 and the EXE evidence gate are unchanged. F1 stays open. -->
 <!-- re-read 2026-10-04: the editor can author save migrations on the document. Provenance stamps null publisher, signature and certificate. check:package-signature fail-closes when any of those are missing. --world-partition attaches a caller-supplied cell table after --stream. The packaged player does not page those cells from the camera. Package version 1 and the EXE evidence gate are unchanged. F1 stays open. -->
@@ -202,9 +202,10 @@ npm run package:game -- game.vde build-1.2 --preset Fogworks-Compact.json --upda
    Ed25519 `.cfkey` outside your source tree and distribution folders. The
    preset and player carry the public verification key. Save the preset and
    export the desktop game. Replacing the URL or public key requires a new
-   desktop build. Use a separate feed for preview releases.
+   desktop build. Choose [update channels](#update-channels) before shipping.
 3. For each release, [create an update](#create-an-update) with that same
-   title, URL and key. Put the `.cfupdate` and any `.cfpatch` in the HTTPS
+   title, URL and key. [Publish automatically](#publish-signed-updates) or put
+   the `.cfupdate` and any `.cfpatch` in the selected channel's HTTPS
    directory, keeping their filenames. Publish the signed
    `<mode>-<previous-game-id>.json` **last**. Keep older files available so
    players can advance through successive releases. The server should return
@@ -235,6 +236,73 @@ stays active. Use **Game → Install downloaded update…** to review the warnin
 Otherwise, activation waits for the new game's first frame. **Game → Automatic
 updates** pauses background checks and discards pending downloads. **Game →
 Check for updates…** lets players request an update and confirm a switch.
+
+### Update channels
+
+For a new feed, **Named update channels** starts with `stable`. Enter
+`stable,beta` under **Available channels** to let players try previews.
+**Update channel** sets the starting channel for desktop builds and the
+destination for updates. Use one name to lock a build to a single channel.
+Existing presets with this option off keep their original URL and saves.
+
+For example, a preset with `branding.updates.url` set to
+`https://downloads.example.org/copper/` can also set `channel` to `"stable"`
+and `channels` to `["stable","beta"]` inside `branding.updates`. A release
+for `beta` goes to `https://downloads.example.org/copper/beta/`. Keep the
+channel out of the base URL. Its name is part of the signed announcement.
+
+In the desktop game, save first, choose **Game → Update channel** and
+restart. Each channel keeps separate saves, pending downloads, installed
+updates, rollback history and automatic update preferences. Switching back
+restores that channel's state. A new channel starts at the bundled game.
+Publish an update for that starting game ID so new players can join it.
+
+### Publish signed updates
+
+In **Desktop game update**, keep **Include incremental patch** enabled.
+Leave the previous ID blank and select the previous HTML with its streams
+or a `.cfupdate` when prompted. Under **After signing**, choose **Publish
+over HTTPS** or **Publish to a site folder**. Click **Export and publish…**,
+check the destination and confirm. **Export files only** is the default.
+
+The CLI can build, check a save, sign and publish unattended. Use a new
+output directory and a preset with the new version. For example, to release
+a beta with the same streaming settings as the previous game, run
+
+```sh
+npm run package:game -- game.vde build-1.2 --preset copper.json --stream \
+  --channel beta --update-from build-1.1/app/game.html --check-save player-save.json \
+  --sign-key /private/copper.cfkey --publish
+```
+
+- **HTTPS** requires anonymous GET, HTTP 404 for missing files and conditional
+  PUT with `If-None-Match: *`. Use direct URLs. If your host requires bearer
+  credentials for writes, set `FOGWORKS_PUBLISH_TOKEN` in the job's secret
+  environment and `FOGWORKS_PUBLISH_URL` to the exact final directory,
+  e.g. `https://downloads.example.org/copper/beta/`. Only writes use the
+  token. Avoid putting secrets in the preset or command line.
+- **Site folder** uses `--publish-dir /srv/site/copper` in place of
+  `--publish`. Pick an existing directory with hard-link support separate
+  from the export, cache and private key. The publisher creates the channel
+  subdirectory. For a staging folder, deploy its contents at the configured
+  HTTPS address before checking the player.
+
+The publisher verifies the full download and any smaller patch at the
+destination before publishing the signed JSON. Identical files are reused.
+Different bytes at an existing name stop publication. Keep a single successor
+per predecessor and channel, then publish the next update from that successor.
+An interrupted upload leaves the signed files in the local export. Retry
+with the matching preset, channel and destination without access to the
+private key. For a 3D HTTPS release with a single announcement, run
+
+```sh
+npm run game:publish -- build-1.2/3d-*.json --preset copper.json --channel beta
+```
+
+For a 2D export, supply its `2d-<previous-game-id>.json` instead. Include
+`--publish-dir` on retries to a site folder. Keep the full file and any
+patch beside the announcement. This workflow ships game content. Distribute
+a new desktop build to upgrade the native player or change channel choices.
 
 ### Install or roll back
 

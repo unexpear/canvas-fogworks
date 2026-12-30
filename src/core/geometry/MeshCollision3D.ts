@@ -1,12 +1,13 @@
 /**
  * @module MeshCollision3D
- * @description Bake imported triangles into a placement-local box, sphere or convex hull and locate its center under signed scale.
+ * @description Bake imported triangles into local collision shapes and locate their center under signed scale.
  */
 
 import { Collider3D, SPATIAL_3D_VALUE_MAX, Transform3D, Vec3 } from "../document/Spatial3D";
 import { GLTF_MAX_PRIMITIVES, GLTF_MAX_VERTICES, multiplyMat4, nodeMatrix } from "../import/Gltf";
 import type { MeshInstance } from "../import/MeshData";
 import { fitConvexMesh } from "./ConvexCollider3D";
+import { DEFAULT_CONVEX_PARTS, decomposeMesh, MAX_DECOMPOSITION_TRIANGLES } from "./ConvexDecomposition3D";
 
 /** The center follows the full signed transform, even when the radius uses the largest absolute scale. */
 export function colliderCenter3D(t: Transform3D, collider: Collider3D | null, rotation?: readonly number[]): Vec3 {
@@ -30,8 +31,9 @@ export const MIN_HALF_EXTENT = 0.01;
  * Omit node and parent transforms here. They follow the body at runtime.
  */
 export function fitMeshCollider3D(instances: readonly MeshInstance[], kind: Collider3D["kind"], padding = 0,
-                                  importTransform?: readonly number[]): Collider3D {
-    if (kind !== "box" && kind !== "sphere" && kind !== "convex") throw new Error("Choose a box, sphere or convex hull.");
+                                  importTransform?: readonly number[], maxParts = DEFAULT_CONVEX_PARTS): Collider3D {
+    if (kind !== "box" && kind !== "sphere" && kind !== "convex" && kind !== "compound")
+        throw new Error("Choose a box, sphere, convex hull or convex decomposition.");
     if (!Number.isFinite(padding) || padding < 0) throw new Error("Padding must be a finite, nonnegative distance.");
     if (instances.length > GLTF_MAX_PRIMITIVES) throw new Error("Too many mesh instances to generate collision.");
 
@@ -49,6 +51,9 @@ export function fitMeshCollider3D(instances: readonly MeshInstance[], kind: Coll
         return { m, positions, indices };
     });
     if (!count) throw new Error("No triangles available to fit.");
+    if (kind === "compound" && count > MAX_DECOMPOSITION_TRIANGLES*3) {
+        throw new Error("Convex decomposition supports up to 65,536 triangles. Use a simpler mesh or a single hull.");
+    }
     function visit(point: (x: number, y: number, z: number) => void) {
         for (const { m, positions, indices } of parts) {
             for (let i = 0; i < indices.length; i++) {
@@ -77,11 +82,13 @@ export function fitMeshCollider3D(instances: readonly MeshInstance[], kind: Coll
     }
     const x = checked((minX + maxX) / 2), y = checked((minY + maxY) / 2), z = checked((minZ + maxZ) / 2);
     const offset = x || y || z ? { center: { x, y, z } } : {};
-    if (kind === "convex") {
+    if (kind === "convex" || kind === "compound") {
         const spans = [maxX-minX, maxY-minY, maxZ-minZ], extent = Math.max(...spans);
         checked(extent / 2 + padding);
-        const hull = fitConvexMesh(take => visit((px, py, pz) => take(px-x, py-y, pz-z)),
-            spans.indexOf(extent), extent, padding, MIN_HALF_EXTENT, SPATIAL_3D_VALUE_MAX);
+        const local = (take: (a:number,b:number,c:number) => void) => visit((px, py, pz) => take(px-x, py-y, pz-z));
+        if (kind === "compound") return { kind, ...offset,
+            ...decomposeMesh(local,maxParts,padding,MIN_HALF_EXTENT,SPATIAL_3D_VALUE_MAX) };
+        const hull = fitConvexMesh(local, spans.indexOf(extent), extent, padding, MIN_HALF_EXTENT, SPATIAL_3D_VALUE_MAX);
         return { kind, ...offset, ...hull };
     }
     if (kind === "box") {

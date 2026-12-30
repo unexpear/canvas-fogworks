@@ -585,8 +585,9 @@ function readPrimitive(
 
     const ids = prim.extras?.canvasFogworksLods;
     const thresholds = prim.extras?.canvasFogworksLodPixels;
-    const lods = ids !== undefined && prim.indices !== undefined && !prim.targets
-        && prim.attributes.JOINTS_0 === undefined && prim.attributes.WEIGHTS_0 === undefined
+    // A distance level changes only the index list. Skinning and morphing
+    // keep using the complete, shared vertex and animation accessors.
+    const lods = ids !== undefined && prim.indices !== undefined
         ? readLods(json, ids, thresholds, buffer, positions.length / 3, indices.length) : undefined;
     if ((ids !== undefined || thresholds !== undefined) && !lods) notes.push("a primitive has invalid LODs; using its base triangles");
     return {
@@ -639,7 +640,7 @@ export function parseGltf(json: GltfJson, buffer: Uint8Array): GltfResult {
                 const read = cooked.get(prim) ?? readPrimitive(json, prim, buffer, notes);
                 if (read?.lods) cooked.set(prim, read);
                 if (read) instances.push({ name: node.name ?? mesh.name ?? "mesh", matrix: world, primitive: read,
-                    ...((json.animations?.length || json.skins?.length) ? { nodeIndex: index, primitiveIndex } : {}) });
+                    ...((json.animations?.length || json.skins?.length || prim.targets?.length) ? { nodeIndex: index, primitiveIndex } : {}) });
             }
         }
         for (const child of node.children ?? []) walk(child, world, depth + 1);

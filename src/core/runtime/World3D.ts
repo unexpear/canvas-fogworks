@@ -79,8 +79,11 @@ function minimumExtent(body: Body3D): number {
     if (!body.collider) return Infinity;
     if (body.collider.kind === "sphere") return body.collider.radius
         * Math.max(Math.abs(scale.x), Math.abs(scale.y), Math.abs(scale.z));
-    if (body.collider.kind === "convex") return convexInnerRadius(body.collider)
-        * Math.min(Math.abs(scale.x), Math.abs(scale.y), Math.abs(scale.z));
+    if (body.collider.kind === "convex" || body.collider.kind === "compound") {
+        const radius = body.collider.kind === "convex" ? convexInnerRadius(body.collider)
+            : Math.min(...body.collider.parts.map(convexInnerRadius));
+        return radius * Math.min(Math.abs(scale.x), Math.abs(scale.y), Math.abs(scale.z));
+    }
     const half = body.collider.halfExtents;
     return Math.min(Math.abs(half.x * scale.x), Math.abs(half.y * scale.y), Math.abs(half.z * scale.z));
 }
@@ -99,9 +102,10 @@ function reach(body: Body3D): number {
     }
     if (!body.collider) return 0;
     if (body.collider.kind === "sphere") return 2 * minimumExtent(body);
-    if (body.collider.kind === "convex") {
+    if (body.collider.kind === "convex" || body.collider.kind === "compound") {
         let maximum = 0;
-        for (const [x,y,z] of body.collider.vertices)
+        const parts = body.collider.kind === "compound" ? body.collider.parts : [body.collider];
+        for (const part of parts) for (const [x,y,z] of part.vertices)
             maximum = Math.max(maximum, Math.abs(x * scale.x), Math.abs(y * scale.y), Math.abs(z * scale.z));
         return 2 * maximum;
     }
@@ -110,7 +114,7 @@ function reach(body: Body3D): number {
 }
 
 function alignedOn(body: Body3D, axis: keyof Vec3): boolean {
-    if (body.solidParts || body.collider?.kind === "convex") return false;
+    if (body.solidParts || body.collider?.kind === "convex" || body.collider?.kind === "compound") return false;
     if (body.collider?.kind === "sphere") return true;
     const q = body.transform.rotation;
     // A rotation about the tested axis leaves its projection unchanged.
@@ -225,7 +229,7 @@ export function stepWorld3D(doc: ReadonlyDocument, world: World3DState,
             // A fitted sheet can have arbitrarily little thickness. Let the
             // mover's own extent bound its travel through a convex contact,
             // so even distant sheets cannot consume the entire step budget.
-            if (other.collider?.kind === "convex") continue;
+            if (other.collider?.kind === "convex" || other.collider?.kind === "compound") continue;
             minimum = Math.min(minimum, extent(other, worldSpace));
         }
         return minimum;

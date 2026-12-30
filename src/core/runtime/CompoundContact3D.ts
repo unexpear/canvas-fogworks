@@ -2,6 +2,7 @@
 import type {CollisionShape3D,Contact3D} from "./Collision3D";
 import {ConvexHull3D,ContactSphere3D,convexContact3D,sphereConvexContact3D,transformedHull3D} from "./ConvexContact3D";
 import {generateBlockout} from "../geometry/Blockout3D";
+import {MAX_CONVEX_PARTS} from "../geometry/ConvexDecomposition3D";
 import {colliderCenter3D} from "../geometry/MeshCollision3D";
 import {nodeMatrix} from "../import/Gltf";
 type V=[number,number,number];
@@ -27,9 +28,13 @@ function parts(shape:CollisionShape3D):Part[]{
         return [{sphere:{center,radius},bounds:{min:center.map(v=>v-radius) as V,max:center.map(v=>v+radius) as V}}];
     }
     const half=collider.kind==="box"?collider.halfExtents:{x:1,y:1,z:1};
-    const hull=transformedHull3D(collider.kind==="convex"?collider:centeredBox,
-        nodeMatrix({translation:[p.x,p.y,p.z],rotation:[q.x,q.y,q.z,q.w],scale:[s.x*half.x,s.y*half.y,s.z*half.z]}));
-    return [{hull,bounds:bounds(hull)}];
+    const transform=nodeMatrix({translation:[p.x,p.y,p.z],rotation:[q.x,q.y,q.z,q.w],scale:[s.x*half.x,s.y*half.y,s.z*half.z]});
+    const meshes=collider.kind==="compound"?collider.parts:[collider.kind==="convex"?collider:centeredBox];
+    if(!meshes.length||meshes.length>MAX_CONVEX_PARTS)throw new Error("Invalid convex part count.");
+    return meshes.map(mesh=>{
+        const hull=transformedHull3D(mesh,transform);
+        return {hull,bounds:bounds(hull)};
+    });
 }
 /** Returns the deepest individual part contact, not a claimed global separating vector for
  * a concave union. Movement must re-query after each correction and retain its iteration cap

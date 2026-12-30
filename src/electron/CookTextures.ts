@@ -11,7 +11,7 @@ import { writeBlockMip } from "./CookBc3";
 export interface CookStats {
     pixels: number; resized: number; skipped: number; indices: number;
     trianglesRemoved?: number; compressed?: number; compressionSkipped?: number;
-    lodLevels?: number; lodSkipped?: number;
+    lodLevels?: number; animatedLods?: number; lodSkipped?: number;
 }
 
 const MAX_PIXELS = 16_777_216;

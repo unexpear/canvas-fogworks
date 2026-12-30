@@ -55,7 +55,7 @@ function scene() {
 }
 
 test("schema 91 upgrades without adding templates or modifying the scene", () => {
-    expect(SCHEMA_VERSION).toBe("95");
+    expect(SCHEMA_VERSION).toBe("96");
     const doc = scene();
     delete doc.prefabs;
     const original = JSON.parse(serializeDocument(doc));
@@ -66,11 +66,11 @@ test("schema 91 upgrades without adding templates or modifying the scene", () =>
     expect(JSON.parse(serializeDocument(restored))).toEqual(original);
 });
 
-test("schema 94 upgrades retain prefab bindings and the original data", () => {
+test.each(["94", "95"])("schema %s upgrades retain prefab bindings and the original data", version => {
     const original = JSON.parse(serializeDocument(scene()));
-    const previous = { ...original, version: "94" };
+    const previous = { ...original, version };
     expect(migrateIfNeeded(previous)).toEqual(original);
-    expect(previous.version).toBe("94");
+    expect(previous.version).toBe(version);
     expect(JSON.parse(serializeDocument(deserializeDocument(JSON.stringify(previous))))).toEqual(original);
 });
 

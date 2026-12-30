@@ -31,7 +31,14 @@ export type CookOptions = {
     meshRatio?: typeof MESH_RATIOS[number];
 };
 
-export type UpdateFeed = { url: string; publicKey: string };
+export type UpdateFeed = {
+    url: string;
+    publicKey: string;
+    /** Selected channel for exports, initial channel in the installed player. Omit for a flat v1 feed. */
+    channel?: string;
+    /** Only these names can be selected. Omit to lock the game to one channel. */
+    channels?: readonly string[];
+};
 
 export interface GameBranding {
     title: string;
@@ -141,7 +148,7 @@ export function parseCookOptions(value: unknown): CookOptions {
 
 const reserved = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]|conin\$|conout\$) *(?:\.|$)/i;
 export function parseUpdateFeed(value: unknown): UpdateFeed {
-    const { url, publicKey } = fields(value, ["url", "publicKey"], "automatic updates");
+    const { url, publicKey, channel, channels } = fields(value, ["url", "publicKey", "channel", "channels"], "automatic updates");
     const bad = () => new Error("Use a public HTTPS folder URL without credentials, query or fragment.");
     if (typeof url !== "string" || url.length > 1024 || !/^https:\/\//i.test(url) ||
         /[?#@\\\s\u0000-\u001f]/.test(url)) throw bad();
@@ -153,7 +160,35 @@ export function parseUpdateFeed(value: unknown): UpdateFeed {
     if (typeof publicKey !== "string" || !/^MCowBQYDK2VwAyEA[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$/.test(publicKey)) {
         throw new Error("Choose the public key for this game's automatic updates.");
     }
-    return { url: base.href, publicKey };
+    const feed: UpdateFeed = { url: base.href, publicKey };
+    if (channel === undefined && channels === undefined) return feed;
+    function name(raw: unknown) {
+        if (typeof raw !== "string" || raw.length > 32 || reserved.test(raw) || !/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(raw)) {
+            throw new Error("Use a channel name of up to 32 lowercase letters, digits and hyphens, starting with a letter.");
+        }
+        return raw;
+    }
+    feed.channel = name(channel);
+    if (channels !== undefined) {
+        if (!Array.isArray(channels) || !channels.length || channels.length > 8) throw new Error("Choose one to eight update channels.");
+        const allowed = Array.from(channels, name);
+        if (new Set(allowed).size !== allowed.length) throw new Error("Choose distinct update channel names.");
+        if (!allowed.includes(feed.channel)) throw new Error("Select one of the available update channels.");
+        feed.channels = allowed;
+    }
+    return feed;
+}
+
+export function selectUpdateChannel(value: UpdateFeed, channel: string): UpdateFeed {
+    const feed = parseUpdateFeed(value);
+    if (channel === feed.channel) return feed;
+    if (!feed.channels?.includes(channel)) throw new Error("This update channel is not enabled in the preset.");
+    return { ...feed, channel };
+}
+
+export function updateFeedUrl(value: UpdateFeed): string {
+    const feed = parseUpdateFeed(value);
+    return feed.channel ? new URL(feed.channel + "/", feed.url).href : feed.url;
 }
 
 export function parseGameBranding(value: unknown): GameBranding {

@@ -23,7 +23,7 @@ export class GameAssetCook {
     private readonly buffers = new Map<PackageFile, PackageFile | null>();
     private readonly owners = new Map<PackageFile, PackageFile | null>();
     private readonly linear = new Set<PackageFile>();
-    private readonly stats = { before: 0, after: 0, changed: 0, resized: 0, skipped: 0, indices: 0, pixels: 0, compressed: 0, compressionSkipped: 0, trianglesRemoved: 0, lodLevels: 0, lodSkipped: 0 };
+    private readonly stats = { before: 0, after: 0, changed: 0, resized: 0, skipped: 0, indices: 0, pixels: 0, compressed: 0, compressionSkipped: 0, trianglesRemoved: 0, lodLevels: 0, animatedLods: 0, lodSkipped: 0 };
     constructor(options: CookOptions, private readonly cache?: GameBuildCache) {
         this.options = parseCookOptions(options);
     }
@@ -191,6 +191,7 @@ export class GameAssetCook {
         this.stats.compressed += result.compressed ?? 0;
         this.stats.trianglesRemoved += result.trianglesRemoved ?? 0;
         this.stats.lodLevels += result.lodLevels ?? 0;
+        this.stats.animatedLods += result.animatedLods ?? 0;
         this.stats.lodSkipped += result.lodSkipped ?? 0;
         this.stats.skipped += result.skipped;
         return output;
@@ -204,7 +205,8 @@ export class GameAssetCook {
         return [name + " cook", changed + " changed", resized + " resized",
             ...(format && format !== "none" ? [compressed + " " + format.toUpperCase() + (compressed === 1 ? " texture" : " textures")] : []),
             ...(this.overrides.size ? [counted(this.overrides.size, "model override")] : []),
-            ...(this.generatingLods ? [counted(this.stats.lodLevels, "mesh LOD")] : []),
+            ...(this.generatingLods ? [counted(this.stats.lodLevels, "mesh LOD") +
+                (this.stats.animatedLods ? " (" + this.stats.animatedLods + " animated)" : "")] : []),
             ...(this.stats.lodSkipped ? [counted(this.stats.lodSkipped, "LOD") + " skipped for size"] : []),
             ...(trianglesRemoved || (this.options.meshRatio ?? 100) < 100 ? [trianglesRemoved + " triangles removed"] : []),
             ...(this.stats.compressionSkipped ? [this.stats.compressionSkipped + " kept as PNG"] : []),

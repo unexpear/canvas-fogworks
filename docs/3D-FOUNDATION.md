@@ -8,7 +8,7 @@ Use the [project library](PRODUCTION-WORK.md#project-library) to find models and
 environments, reload or relink their sources, and place linked 3D hierarchies. A plain
 parent of 3D nodes receives an identity transform on capture so its offset moves the group.
 
-<!-- describes: src/core/document, src/core/runtime, src/core/import, src/runtime, src/renderer, src/core/geometry/MeshCollision3D.ts, src/core/geometry/ConvexCollider3D.ts, src/app/Asset3DImportWorkflow.ts, src/app/ThreeDInspector.tsx, src/app/AssetImportPanel.tsx, src/app/MeshLodFields.tsx, src/electron/GameAssetCook.ts, src/electron/GamePackageExport.ts, src/electron/MeshCollisionExport.test.ts -->
+<!-- describes: src/core/document, src/core/runtime, src/core/import, src/runtime, src/renderer, src/core/geometry/MeshCollision3D.ts, src/core/geometry/ConvexCollider3D.ts, src/core/geometry/ConvexDecomposition3D.ts, src/core/geometry/ConvexDecomposition3D.test.ts, src/app/Asset3DImportWorkflow.ts, src/app/ThreeDInspector.tsx, src/app/AssetImportPanel.tsx, src/app/MeshLodFields.tsx, src/electron/GameAssetCook.ts, src/electron/GamePackageExport.ts, src/electron/MeshCollisionExport.test.ts -->
 <!-- Reviewed 2026-12-19. Project switches clear pending camera and gizmo drags. The bitmap cache applies to the 2D renderer. The 3D material and streaming paths are unchanged. -->
 <!-- Reviewed 2026-12-19. Game provenance accepts prerelease app versions. Package format and 3D behavior are unchanged. -->
 <!-- re-read 2026-10-20: schema 91 adds optional Spatial3D fog, particles and lightString. The renderer adds per-pixel clustered point lights, distance and height fog, CPU-evaluated billboard particles and generated light-string geometry with bulb lights. In-fog glow is fake additive sprites. Meshes, collision and import are unchanged. -->
@@ -33,26 +33,26 @@ samples before environment lighting.
 ## Generate collision for imported 3D models
 
 Use a box for a crate or floor, a sphere for a ball and a convex hull for
-a ramp, rock or other angular object. Each placement can have its own
-shape. Fitting leaves the mesh, pivot, child transforms, animation and
-other placements intact.
+a ramp or rock. Try **Automatic convex decomposition** for an archway,
+stairs or a model made of separate pieces. Each placement can have its own
+shape. Fitting leaves the mesh, pivot, child transforms, animation and other
+placements intact.
 
 ### Fit a collider
 
 1. Save the project. Under **Folders → Import**, choose **Find glTF/GLB models…**
    and pick a folder.
-2. Set **Generate collision** to **Fit box**, **Fit sphere** or **Fit convex hull**,
-   then select a model. One undo removes the whole import. Leave it **Off** (the
-   default) if the model only needs to be visible.
+2. Set **Generate collision** to **Fit box**, **Fit sphere**, **Fit convex hull**
+   or **Automatic convex decomposition**, then select a model. One undo removes
+   the whole import. Leave it **Off** (the default) for a purely visual model.
 3. To fit an existing placement, select it in the **3D workspace**. Under
    **Mesh collision**, choose **Shape**, set **Padding** in local units and click
    **Generate collider**. A dashed mint outline in the viewport shows the
    selected collider while editing. The inspector shows its local center and
-   size, radius or hull vertex and face counts.
+   size, radius, hull details or number of parts.
 4. Use **Refit collider** after changing the model, import scale or up axis.
-   Enter the desired padding each time. Switching shape offers **Replace with
-   box**, **Replace with sphere** or **Replace with hull**. **Remove** clears
-   the shape. These edits support undo and redo.
+   Enter the desired padding each time. Switching shape offers a replacement.
+   **Remove** clears the shape. These edits support undo and redo.
 
 The project stores the resulting shape, including any padding. Reloading the
 source preserves that shape until you refit. If a reload fails, fix the source
@@ -98,12 +98,27 @@ The fit measures all referenced vertices against a bounded set of supporting
 planes. This can leave extra space around curved surfaces. Check the outline
 and try tight passages in Play.
 
-One shape covers the entire model, including gaps between pieces. For
-doorways or other concave objects, fit separate placements or use blockout
-solids around the opening. The shape stays fixed across animation poses,
+A single hull covers the entire model, including gaps between pieces.
+The shape stays fixed across animation poses,
 [mesh LOD switches](#asset-cooking-for-games) and export optimizations. Fitting
 accepts up to 8,192 instances and 4 million triangle indices in total,
 counting each placement of a repeated primitive.
+
+### Keep openings clear with several hulls
+
+Choose **Convex decomposition** in the inspector to fit up to 8 hulls by
+default. Set **Maximum hulls** from 1 to 16 and refit to change the budget.
+The fitter separates disconnected surfaces, groups nearby pieces if they
+outnumber the budget and cuts connected surfaces at recesses. The same
+vertex and face limits apply to each hull. The decomposition input limit
+is 65,536 triangles, including repeats.
+
+Check the dashed outlines and walk through each opening in Play. Padding
+expands each hull and can narrow a passage. Try less padding or raise the
+budget if the inspector shows **At hull limit**. More hulls cost more to
+simulate. The fit is approximate and can fill narrow recesses or enclosed
+cavities. Use separate placements or blockout solids when an opening needs
+a precise shape.
 
 ### Prefabs and compatibility
 
@@ -112,9 +127,11 @@ instance creates a local override. Apply the edit to the prefab to share it,
 or keep the override for just that instance. Rebuild the game and check save
 compatibility when changing collision in a released level.
 
-Schema 95 stores convex hulls as local vertices and outward-facing polygons.
-The center, vertices and face loops stay together when merging prefab changes.
-Use a matching editor and player for levels with hulls.
+Schema 96 adds compound colliders. Each stores the fitted hulls around one
+local center and the chosen hull budget. Schema 95 introduced single convex
+hulls as local vertices and outward-facing polygons. The center and all hull
+data stay together when merging prefab changes. Use a matching editor and
+player for levels with hulls.
 
 Schema 94 introduced an optional local `spatial3d.collider.center`. Shapes without
 it retain the original pivot-centered behavior. Older builds may ignore the
@@ -151,15 +168,16 @@ and failed compressed uploads fall back to the regular PNG.
 
 **Triangle reduction** runs meshoptimizer during export. It locks open borders,
 weights available normals, tangents, UVs and colors and applies a normalized error
-limit of 0.01. Only indices change. Deforming primitives, shared index accessors
-and unsupported layouts are skipped. The per-primitive budget is 131,072 vertices
+limit of 0.01. Only indices change. Shared index accessors and unsupported
+layouts are skipped. The per-primitive budget is 131,072 vertices
 and 262,144 triangles, with four times those budgets per model. A target is a
 percentage to keep. Boundaries and the error limit can prevent reaching it.
 
 **Automatic mesh LODs** are optional. Enable `autoLod` in the cooking settings
 to generate up to two smaller triangle sets for each eligible primitive. A
 `meshRatio` of 100 keeps the original near geometry. Other ratios reduce the
-near mesh first. Each additional level shares the near mesh's vertex attributes,
+near mesh first for static geometry. Skins and morph targets always keep full
+detail up close. Each additional level shares the near mesh's vertex attributes,
 locks its borders and targets a percentage of its triangle count. Presets that
 enable automatic LODs without custom settings use these defaults.
 
@@ -210,6 +228,27 @@ The extra indices count against file and package limits, including external
 `.bin` files. The export summary reports generated levels and those dropped for
 size. The original project and collision shapes stay unchanged.
 
+### Animated mesh LODs
+
+Enable **Automatic mesh LODs** or set **Mesh LODs → Custom** on a model to
+include indexed glTF and GLB skins, morph targets or a combination of both.
+The export summary counts animated levels within the mesh LOD total. Every
+level shares the source joint influences, morph deltas and animation clips.
+The engine samples the pose once before choosing a level. GPU skinning uses
+bounds for each joint's influenced vertices, so unused joints cannot hold a
+distant character at full detail. CPU skinning and morphs use the posed vertices.
+Lower levels reduce drawn triangles and keep the original animation workload.
+
+The cooker accounts for normalized weights by joint and for shape deltas,
+including shapes that start at zero weight. It locks edges between disjoint
+joint groups. When the simplifier's 32 scalar attribute channels fill up, it
+protects vertices with extra shape deltas and locks weight transitions that
+cannot fit. Highly deformable meshes can therefore yield fewer levels.
+The animation limits still apply, including four influences per vertex,
+128 joints per skin, eight morph targets and 100,000 deformed vertices per
+model. The tolerance estimates deformation error. Check extreme poses in
+the exported game and lower **Error** or **Pixels** if a switch is visible.
+
 ### Per-mesh LOD overrides
 
 Open **Library → Assets**, expand a glTF or GLB model and choose **Import
@@ -219,7 +258,7 @@ undoable edit. The asset list shows the active overrides.
 
 | Setting | Effect when cooking |
 | --- | --- |
-| **Near mesh** | Inherit the preset, keep full detail or aim for 75%, 50% or 25% of the original triangles. |
+| **Near mesh** | Inherit the preset, keep full detail or aim for 75%, 50% or 25% of the original triangles. Skins and morph targets always keep full near detail. |
 | **Mesh LODs → Use export preset** | Follow the preset's automatic generation setting and thresholds. |
 | **Mesh LODs → Do not generate** | Skip additional LODs for this model. Existing levels in the source remain intact. |
 | **Mesh LODs → Custom** | Request one or two levels with their own triangle, error and pixel targets, even if the preset has automatic generation off. |

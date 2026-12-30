@@ -17,8 +17,10 @@ globalThis.fetch = async (url, options) => {
     assert.equal(options.redirect, "error");
     assert.equal(url.origin, "https://updates.example.org");
     const name = path.basename(url.pathname);
-    assert.equal(url.pathname, "/copper/" + name);
+    const channel = mode === "2d" ? "" : step === "beta" ? "beta/" : "stable/";
+    assert.equal(url.pathname, "/copper/" + channel + name);
     fetched.push(name);
+    if (step === "beta") return new Response(null, { status: 404 });
     const target = path.join(path.dirname(file), name);
     return fs.existsSync(target) ? new Response(fs.readFileSync(target)) : new Response(null, { status: 404 });
 };
@@ -60,9 +62,31 @@ async function change(id, version) {
     assert.equal(await js('document.querySelector("header small").textContent'), version);
     assert.equal(await js("typeof require === 'undefined' && !window.electronAPI && !!window.playerProgress"), true);
 }
+async function switchChannel(name) {
+    const command = current.menu.getMenuItemById("channel-" + name);
+    confirmed = false;
+    command.click(null, current.win);
+    await wait(() => current.menu.getMenuItemById("update-status")?.label === "Restart to use " + name);
+    assert.equal(confirmed, true);
+    assert.equal(current.menu.getMenuItemById("check").enabled, false);
+}
 async function run() {
     await wait(() => current);
     assert.equal(current.menu.getMenuItemById("rollback").enabled, step === "activate");
+    if (mode === "3d") {
+        assert.equal(current.menu.getMenuItemById(step === "beta" ? "channel-beta" : "channel-stable").checked, true);
+    } else assert.ok(!current.menu.getMenuItemById("channel"));
+    if (step === "beta" || step === "back") {
+        await wait(() => current.menu.getMenuItemById("check").enabled);
+        assert.equal(current.menu.getMenuItemById("automatic").checked, step === "beta");
+        assert.deepEqual(fetched, step === "beta" ? ["3d-" + fromGameId + ".json"] : []);
+        assert.equal(await js('document.querySelector("header small").textContent'), "v2.1.3");
+        if (step === "beta") {
+            assert.equal(current.menu.getMenuItemById("update-status").label, "Up to date");
+            await switchChannel("stable");
+        }
+        return;
+    }
     const slot = id => path.join(slots, id + ".json");
     const progress = async button => {
         await js(`document.getElementById("progress-note").textContent = ""; document.getElementById("${button}-progress").click()`);
@@ -102,6 +126,7 @@ async function run() {
         assert.ok(fs.existsSync(slot(toGameId)));
     } else assert.equal(await js('document.getElementById("game-data").dataset.sha256'), fromGameId);
     assert.equal(current.menu.getMenuItemById("automatic").checked, false);
+    if (mode === "3d" && step === "paused") await switchChannel("beta");
 }
 require(path.join(gameDir, "main.cjs"));
 run().then(() => { console.log("UPDATE_ROLLBACK_READY " + mode + " " + step); app.exit(0); }, e => { console.error(e); app.exit(1); });

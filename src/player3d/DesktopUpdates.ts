@@ -46,8 +46,9 @@ export class DesktopUpdates {
         // never inherit each other's installed, queued or rollback releases.
         const identity = [title, mode, gameId, version];
         if (channel) {
-            const { url, publicKey } = parseUpdateFeed(channel);
+            const { url, publicKey, channel: selected } = parseUpdateFeed(channel);
             identity.push(url, publicKey);
+            if (selected) identity.push(selected);
         }
         const id = createHash("sha256").update(JSON.stringify(identity)).digest("hex");
         this.parent = join(profile, "game-updates-v1");
