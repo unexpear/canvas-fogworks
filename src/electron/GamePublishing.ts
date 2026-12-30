@@ -69,7 +69,7 @@ async function signedExport(file: string, value: GameBranding) {
 export async function monitorRegistration(file: string, value: GameBranding) {
     const { feed, entry } = await signedExport(file, value);
     const id = monitorId(entry);
-    return { id, url: monitorUrl(feed, id).href, title: entry.title, version: entry.version,
+    return { id, url: monitorUrl(feed, id).href, publicKey: feed.publicKey, title: entry.title, version: entry.version,
         channel: feed.channel ?? "", mode: entry.mode, rollout: entry.rollout! };
 }
 

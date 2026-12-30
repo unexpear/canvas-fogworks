@@ -10,14 +10,17 @@ import { compareGameVersions, readGameUpdate, UPDATE_LIMIT, type GameUpdate } fr
 import { applyGamePatch, isGamePatch } from "../runtime/GamePatch";
 import type { SaveBuild } from "../electron/SaveCompatibility";
 import { stageTrial, trialState, TRIAL } from "./UpdateTrial";
+import { ANNOUNCEMENT_LIMIT, verifyAnnouncement, verifyDownload, type Announcement } from "../runtime/GameFeed";
 const { readBounded } = require("../electron/readBounded") as { readBounded(file: string, max: number, message: string): Promise<Buffer> };
 
 export type Release = { gameId: string; version: string };
 type Original = Release & { mode: "2d" | "3d"; title: string };
 type Open<T> = (update: GameUpdate | null) => Promise<T>;
-type Candidate = { bytes: Buffer; update: GameUpdate | null };
+type Candidate = { bytes: Buffer; update: GameUpdate | null; announcement?: Buffer; monitored?: Announcement };
+type Withdrawn = (release: Announcement) => Promise<boolean>;
 const ORIGINAL = Buffer.from("canvas-fogworks-bundled-game-v1\n");
 const NAME = "content.cfupdate";
+const RECEIPT = "signed-release.json";
 const FALLBACK = "previous-release";
 const slot = (id: number) => "release-" + String(id).padStart(9, "0");
 
@@ -40,6 +43,8 @@ export class DesktopUpdates {
     private head = 0;
     private selected = 0;
     private active: Release;
+    private monitored?: Announcement;
+    private readonly feed?: UpdateFeed;
     private busy = false;
     private recovering = false;
     private confirmation?: () => void;
@@ -50,7 +55,8 @@ export class DesktopUpdates {
         // never inherit each other's installed, queued or rollback releases.
         const identity = [title, mode, gameId, version];
         if (channel) {
-            const { url, publicKey, channel: selected } = parseUpdateFeed(channel);
+            this.feed = parseUpdateFeed(channel);
+            const { url, publicKey, channel: selected } = this.feed;
             identity.push(url, publicKey);
             if (selected) identity.push(selected);
         }
@@ -61,6 +67,7 @@ export class DesktopUpdates {
     }
 
     get current(): Release { return this.active; }
+    get currentRollout() { return this.monitored; }
     get confirmStartup() { return this.confirmation; }
 
     private async slots(create = false) {
@@ -97,16 +104,39 @@ export class DesktopUpdates {
         return update;
     }
 
+    // Only a verified delivery can enroll this slot in fleet rollback. Bind the
+    // original signed full file even when the transfer used an incremental patch.
+    private signedCandidate(bytes: Buffer, update: GameUpdate, announcement: Buffer): Candidate {
+        if (!this.feed) throw new Error("The installed game has no signed feed.");
+        const monitored = verifyAnnouncement(announcement, this.feed, { ...this.original, gameId: update.fromGameId });
+        if (!monitored.rollout?.monitor || monitored.gameId !== update.gameId || monitored.version !== update.version)
+            throw new Error("The monitored release does not match this update.");
+        verifyDownload(bytes, monitored.full);
+        return { bytes, update, announcement: Buffer.from(announcement), monitored };
+    }
+
     private async load(id: number): Promise<Candidate> {
         if (!id) return { bytes: ORIGINAL, update: null };
         const dir = join(this.directory, slot(id));
         await realDirectory(dir);
         const bytes = await readUpdateFile(join(dir, NAME));
-        return { bytes, update: bytes.equals(ORIGINAL) ? null : this.read(bytes) };
+        const update = bytes.equals(ORIGINAL) ? null : this.read(bytes);
+        if (this.feed && update) {
+            const receipt = join(dir, RECEIPT);
+            const stat = await fs.lstat(receipt).catch(error => {
+                if (error.code !== "ENOENT") throw error;
+            });
+            if (stat) {
+                if (!stat.isFile()) throw new Error("Invalid installed announcement.");
+                return this.signedCandidate(bytes, update, await readBounded(receipt, ANNOUNCEMENT_LIMIT, "Invalid installed announcement."));
+            }
+        }
+        return { bytes, update };
     }
 
-    private select(id: number, update: GameUpdate | null) {
+    private select(id: number, update: GameUpdate | null, monitored?: Announcement) {
         this.selected = id;
+        this.monitored = monitored;
         const { version, gameId } = update ?? this.original;
         this.active = { version, gameId };
     }
@@ -127,7 +157,7 @@ export class DesktopUpdates {
 
     /** Try the latest commit, the retained working version, then the immutable
      * bundled game. A private stage from an interrupted update is never opened. */
-    async start<T>(open: Open<T>, pauseUpdates?: () => Promise<void>) {
+    async start<T>(open: Open<T>, pauseUpdates?: () => Promise<void>, withdrawn?: Withdrawn) {
         const warnings: string[] = [];
         const slots = await this.slots().catch(error => {
             warnings.push(error.message);
@@ -141,56 +171,75 @@ export class DesktopUpdates {
         const state = await trialState(join(this.directory, slot(this.head))).catch(() => "interrupted");
         if (state === "live") throw new Error("Another window is checking this game update. Try again shortly.");
         if (state === "confirmed") {
-            try {
-                const { update } = await this.load(this.head);
-                const player = await open(update);
-                this.select(this.head, update);
-                return { player, warnings };
-            } catch (error) {
-                warnings.push(error instanceof Error ? error.message : String(error));
+            const candidate = await this.load(this.head).catch(error => { warnings.push(error.message); });
+            if (candidate) {
+                const { update, monitored } = candidate;
+                if (monitored && withdrawn) {
+                    const recalled = await withdrawn(monitored);
+                    // Never present a withdrawn build, or supersede a concurrently
+                    // installed update while the monitor request was outstanding.
+                    await this.snapshot();
+                    if (recalled) return this.restore(slots, open, warnings, pauseUpdates, true, monitored, withdrawn);
+                }
+                try {
+                    const player = await open(update);
+                    this.select(this.head, update, monitored);
+                    return { player, warnings };
+                } catch (error) {
+                    warnings.push(error instanceof Error ? error.message : String(error));
+                }
             }
         } else warnings.push("The previous launch ended before the updated game finished its startup checks.");
-        return this.restore(slots, open, warnings, pauseUpdates, state === "interrupted");
+        return this.restore(slots, open, warnings, pauseUpdates, state === "interrupted", undefined, withdrawn);
     }
 
     /** The same fallback path handles renderer failures and interrupted desktop
      * processes. Pause delivery before committing a rollback so a crash cannot
      * create an install-fail-download loop. Never open the failed candidate. */
-    async recover<T>(open: Open<T>, reason: string, pauseUpdates?: () => Promise<void>) {
+    async recover<T>(open: Open<T>, reason: string, pauseUpdates?: () => Promise<void>, withdrawn?: Withdrawn) {
         if (!this.confirmation || this.busy) throw new Error("The update being checked has changed.");
         this.confirmation = undefined;
         this.recovering = true;
         try {
-            return await this.restore(await this.snapshot(), open, [reason], pauseUpdates, true);
+            return await this.restore(await this.snapshot(), open, [reason], pauseUpdates, true, undefined, withdrawn);
         } finally { this.recovering = false; }
     }
 
     private async restore<T>(slots: number[], open: Open<T>, warnings: string[],
-                             pauseUpdates?: () => Promise<void>, persist = false) {
+                             pauseUpdates?: () => Promise<void>, persist = false,
+                             recalled?: Announcement, withdrawn?: Withdrawn) {
         const previous = await this.fallback(this.head, slots);
         for (const id of previous ? [previous, 0] : [0]) {
             let candidate: Candidate;
             let player: T;
             try {
                 candidate = await this.load(id);
+                if (id && recalled && candidate.update?.gameId !== recalled.fromGameId)
+                    throw new Error("The retained game is not the expected predecessor.");
+                if (candidate.monitored && await withdrawn?.(candidate.monitored))
+                    throw new Error("The previous release was also withdrawn. Using the bundled game.");
                 player = await open(candidate.update);
             } catch (error) {
                 if (!id) throw error;
                 warnings.push(error instanceof Error ? error.message : String(error));
                 continue;
             }
-            this.select(id, candidate.update);
+            this.select(id, candidate.update, candidate.monitored);
             if (persist || pauseUpdates) {
                 try {
-                    await pauseUpdates?.();
+                    // For a signed withdrawal the cached proof prevents a retry.
+                    // Leave checking enabled until the fallback has committed,
+                    // so a process interruption cannot strand the withdrawn build.
+                    if (!recalled) await pauseUpdates?.();
                     // The fallback already reached its first frame. Keep that
                     // window alive even if storage no longer accepts writes.
                     await this.activate(candidate, async () => null, true);
+                    if (recalled) await pauseUpdates?.();
                 } catch (error) {
                     warnings.push("Could not save rollback. " + (error instanceof Error ? error.message : String(error)));
                 }
             }
-            return { player, warnings, rolledBack: true };
+            return { player, warnings, rolledBack: true, recalled: recalled?.version };
         }
         throw new Error("Cannot start the bundled game.");
     }
@@ -217,17 +266,20 @@ export class DesktopUpdates {
         return applyGamePatch(update ? update.build : await bundled(), input);
     }
 
-    async install<T extends { destroy(): void }>(bytes: Buffer, open: Open<T>, options: { checkStartup?: boolean } = {}) {
+    async install<T extends { destroy(): void }>(bytes: Buffer, open: Open<T>, options: { checkStartup?: boolean; monitored?: Buffer } = {}) {
         if (this.recovering) throw new Error("Automatic rollback is already in progress.");
         if (this.confirmation) throw new Error("Wait for the current game update to finish its startup checks.");
-        return this.activate({ bytes, update: this.inspect(bytes) }, open, false, options.checkStartup);
+        const update = this.inspect(bytes);
+        const candidate = options.monitored ? this.signedCandidate(bytes, update, options.monitored) : { bytes, update };
+        return this.activate(candidate, open, false, options.checkStartup);
     }
 
-    async previous(): Promise<Release> {
+    async previous(withdrawn?: Withdrawn): Promise<Release> {
         if (this.active.version === this.original.version) throw new Error("The bundled version is already active.");
         const id = await this.fallback(this.selected, await this.snapshot());
         if (id) {
-            const { update } = await this.load(id).catch(() => ({ update: null }));
+            const { update, monitored } = await this.load(id).catch(() => ({ update: null, monitored: undefined }));
+            if (monitored && await withdrawn?.(monitored)) return this.original;
             if (update && compareGameVersions(update.version, this.active.version) < 0) {
                 return { gameId: update.gameId, version: update.version };
             }
@@ -258,6 +310,8 @@ export class DesktopUpdates {
             stage = await fs.mkdtemp(join(this.directory, ".pending-"));
             const retained = rollback ? 0 : this.selected;
             if (retained) await fs.writeFile(join(stage, FALLBACK), slot(retained), { flag: "wx", mode: 0o600, flush: true });
+            if (candidate.announcement) await fs.writeFile(join(stage, RECEIPT), candidate.announcement,
+                { flag: "wx", mode: 0o600, flush: true });
             const file = join(stage, NAME);
             const handle = await fs.open(file, "wx", 0o600);
             try { await handle.writeFile(candidate.bytes); await handle.sync(); }
@@ -270,7 +324,7 @@ export class DesktopUpdates {
             await fs.rename(stage, destination);
             stage = undefined;
             this.head = next;
-            this.select(next, candidate.update);
+            this.select(next, candidate.update, candidate.monitored);
             this.confirmation = healthy && (() => {
                 if (this.head !== next || !this.confirmation) return;
                 healthy();
@@ -286,6 +340,7 @@ export class DesktopUpdates {
                     await fs.unlink(join(dir, NAME));
                     await fs.unlink(join(dir, FALLBACK)).catch(() => {});
                     await fs.unlink(join(dir, TRIAL)).catch(() => {});
+                    await fs.unlink(join(dir, RECEIPT)).catch(() => {});
                     await fs.rmdir(dir);
                 } catch { /* A later update can retry cleanup. */ }
             }
@@ -297,6 +352,7 @@ export class DesktopUpdates {
             if (stage) {
                 await fs.unlink(join(stage, FALLBACK)).catch(() => {});
                 await fs.unlink(join(stage, TRIAL)).catch(() => {});
+                await fs.unlink(join(stage, RECEIPT)).catch(() => {});
                 await fs.unlink(join(stage, NAME)).catch(() => {});
                 await fs.rmdir(stage).catch(() => {});
             }

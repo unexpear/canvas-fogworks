@@ -142,7 +142,8 @@ export function applyRules3D(doc: ReadonlyDocument, initial: World3DState,
     return advanceBehaviors3D(doc, world, graphEvents, undefined, lifecycle);
 }
 
-export function stepRules3D(doc: ReadonlyDocument, previous: World3DState, world: World3DState): World3DState {
+export function stepRules3D(doc: ReadonlyDocument, previous: World3DState, world: World3DState,
+                            impacts?: ReadonlySet<string>): World3DState {
     const contacts: [string, string][] = [], events: RuleEvent3D[] = [];
     const old = new Set((previous.gameplayContacts ?? []).map(pair => JSON.stringify(pair)));
     const live = materializeGameplay3D(doc, world);
@@ -152,7 +153,9 @@ export function stepRules3D(doc: ReadonlyDocument, previous: World3DState, world
         if (!entity?.rules?.length && !behaviorEvents(resolveBehavior(live,entity)).length) continue;
         for (const [other, b] of world.bodies) {
             if (contacts.length >= 4096) break;
-            if (self === other || (!b.dynamic && !b.ragdoll?.links) || !bodiesOverlap3D(world.bodies, a, b)) continue;
+            if (self === other || (!b.dynamic && !b.ragdoll?.links)) continue;
+            // The solver has already separated the bodies by the time rules run.
+            if (!impacts?.has(JSON.stringify([self,other])) && !bodiesOverlap3D(world.bodies,a,b)) continue;
             contacts.push([self, other]);
             if (!old.has(JSON.stringify([self, other]))) {
                 events.push({ self, other, event: "contact" }, { self, other, event: "enter" });

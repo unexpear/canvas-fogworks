@@ -473,3 +473,161 @@ test("reports require consent, exclude saves and device IDs, retry the same rece
     expect(trials()).toHaveLength(0);
     expect(sent).toHaveLength(3);
 });
+
+const recoveryPolicy = {
+    initial: 0, stages: [{ at: "2020-01-01T00:00Z", percent: 100 }],
+    monitor: { sampleSize: 20, failurePercent: 10, resume: { minutes: 60, maxAttempts: 1 } }
+};
+
+async function monitoredFiles(game = updated, version = "1.1.0", source = html) {
+    const output = await prepareGameUpdate(game, branding(version), source, { signingKey, rollout: recoveryPolicy });
+    const bytes = output.files.find(f => f.filename === output.filename)!.bytes;
+    const announcement = output.files.find(f => f.filename.endsWith(".json"))!.bytes;
+    const { release } = JSON.parse(announcement.toString());
+    const id = createHash("sha256").update(JSON.stringify(release)).digest("hex");
+    const signature = require("../runtime/rollbackOrder").signRollback(await readUpdateKey(signingKey), id);
+    return { bytes, announcement, release, id, signature, update: readGameUpdate(bytes), patched: false };
+}
+
+function fleet(responses: Map<string, object>, root = profile) {
+    const slots = new DesktopUpdates(root, original, feed);
+    const network = jest.fn(async (input: Parameters<typeof fetch>[0]) => {
+        const url = new URL(String(input));
+        const id = url.pathname.split("/").pop()!;
+        const data = responses.get(id);
+        if (!data) throw new Error("offline");
+        return Response.json({ id, epoch: 1, resumes: 0, healthy: 0, failed: 0, recent: 0,
+            recentFailed: 0, triggerFailures: 0, check: url.searchParams.get("check"), ...data });
+    });
+    const updates = new AutomaticUpdates(slots, feed, bundled, network);
+    const seen: string[] = [];
+    const start = () => slots.start(async update => {
+        seen.push(update?.gameId ?? original.gameId);
+        return open();
+    }, () => updates.setEnabled(false), release => updates.withdrawn(release));
+    return { slots, updates, network, seen, start };
+}
+
+test("automatic resume requires a signed policy and a fresh valid window", async () => {
+    for (const resume of [{ minutes: 0, maxAttempts: 1 }, { minutes: 1, maxAttempts: 1.1 },
+        { minutes: 10, maxAttempts: 2, arbitrary: true }, { minutes: 60 }, null]) {
+        expect(() => parseRollout({ ...recoveryPolicy, monitor: { ...recoveryPolicy.monitor, resume } })).toThrow();
+    }
+    const item = await monitoredFiles();
+    const changes = new Map<string, object>();
+    const { updates } = fleet(changes);
+    const resumeAt = Date.now() + 15 * 60000;
+    const paused = { state: "automatic", recent: 20, recentFailed: 2, triggerFailures: 2, healthy: 18, failed: 2, resumeAt };
+    changes.set(item.id, paused);
+    expect(await updates.admission(item.announcement)).toBe(false);
+    expect(updates.rolloutStatus).toContain("Retry after");
+    for (const invalid of [{ ...paused, resumeAt: undefined }, { ...paused, resumeAt: -1 },
+        { state: "active", resumes: 1 }, { state: "active", resumes: 2, epoch: 4 },
+        { state: "active", resumeAt }, { state: "manual", resumeAt }, { state: "active", resumes: undefined }]) {
+        changes.set(item.id, invalid);
+        expect(await updates.admission(item.announcement)).toBe(false);
+        expect(updates.rolloutStatus).toContain("Waiting");
+    }
+    changes.set(item.id, { state: "active", resumes: 1, epoch: 2 });
+    expect(await updates.admission(item.announcement)).toMatchObject({ state: "active", epoch: 2, resumes: 1 });
+    const changed = JSON.parse(item.announcement.toString());
+    changed.release.rollout.monitor.resume.minutes = 1;
+    await expect(updates.admission(Buffer.from(JSON.stringify(changed)))).rejects.toThrow(/signature/);
+});
+
+test("fleet rollback restores only the signed predecessor before presenting a frame, keeps saves and blocks redelivery", async () => {
+    const first = await monitoredFiles();
+    const path = join(profile, "first.cfupdate");
+    writeFileSync(path, first.bytes);
+    const last = await monitoredFiles(build("third", nextId), "1.2.0", path);
+    const responses = new Map<string, object>([[first.id, { state: "active" }]]);
+    const initial = fleet(responses);
+    await initial.slots.install(first.bytes, open, { monitored: first.announcement });
+    await initial.slots.install(last.bytes, open, { monitored: last.announcement });
+    const saves = join(profile, "player-progress");
+    const ids = [nextId, last.update.gameId];
+    const progress = ids.map(id => serializeProgress(captureProgress2D(worldFrom(gameReference()), id, "level0", "player")));
+    for (const [i,id] of ids.entries()) await createProgressFile(saves, id).write(progress[i]);
+    // Neither a pause nor an unauthenticated, replayed, offline or stale response is a rollback.
+    for (const data of [undefined, { state: "manual" }, { state: "rollback" },
+        { state: "rollback", rollbackSignature: first.signature },
+        { state: "rollback", rollbackSignature: last.signature, check: "old" }]) {
+        if (data) responses.set(last.id, data);
+        const client = fleet(responses);
+        await client.start();
+        expect(client.seen).toEqual([last.update.gameId]);
+    }
+    responses.set(last.id, { state: "rollback", rollbackSignature: last.signature });
+    const device = fleet(responses);
+    expect(await device.start()).toMatchObject({ rolledBack: true, recalled: "1.2.0" });
+    expect(device.seen).toEqual([nextId]);
+    expect(device.slots.currentRollout).toEqual(first.release);
+    expect(await device.updates.enabled()).toBe(false);
+    for (const [i,id] of ids.entries()) expect(await createProgressFile(saves, id).read()).toEqual(progress[i]);
+    responses.clear();
+    const restart = fleet(responses);
+    await restart.start();
+    expect(restart.seen).toEqual([nextId]);
+    expect(restart.network).not.toHaveBeenCalled();
+    await restart.updates.setEnabled(true);
+    expect(await restart.updates.admission(last.announcement)).toBe(false);
+    expect(restart.updates.rolloutStatus).toMatch(/Withdrawn/);
+    expect(restart.network).not.toHaveBeenCalled();
+});
+
+test("a rollback order discards a queued update and both withdrawn generations fall back to the bundle", async () => {
+    const first = await monitoredFiles();
+    const path = join(profile, "first.cfupdate");
+    writeFileSync(path, first.bytes);
+    const last = await monitoredFiles(build("third", nextId), "1.2.0", path);
+    const responses = new Map<string, object>();
+    const client = fleet(responses);
+    await expect(client.slots.install(first.bytes, open, { monitored: last.announcement })).rejects.toThrow();
+    await client.slots.install(first.bytes, open, { monitored: first.announcement });
+    await client.updates.stage(last, control.signal);
+    responses.set(last.id, { state: "rollback", rollbackSignature: last.signature });
+    expect(await client.updates.queued()).toBeNull();
+    expect(existsSync(join(client.slots.directory, "next-launch"))).toBe(false);
+    // Simulate another installation that already accepted both releases.
+    const other = join(profile, "other");
+    require("node:fs").mkdirSync(other);
+    const installed = fleet(responses, other);
+    await installed.slots.install(first.bytes, open, { monitored: first.announcement });
+    await installed.slots.install(last.bytes, open, { monitored: last.announcement });
+    responses.set(first.id, { state: "rollback", rollbackSignature: first.signature });
+    const restart = fleet(responses, other);
+    await restart.start();
+    expect(restart.seen).toEqual([original.gameId]);
+});
+
+test("a manual install stays local and disabling automatic checks suppresses fleet requests", async () => {
+    const item = await monitoredFiles();
+    const responses = new Map([[item.id, { state: "rollback", rollbackSignature: item.signature }]]);
+    const client = fleet(responses);
+    await client.slots.install(item.bytes, open);
+    const manual = fleet(responses);
+    await manual.start();
+    expect(manual.network).not.toHaveBeenCalled();
+    await manual.slots.rollback(original, open);
+    await manual.slots.install(item.bytes, open, { monitored: item.announcement });
+    await manual.updates.setEnabled(false);
+    const disabled = fleet(responses);
+    await disabled.start();
+    expect(disabled.seen).toEqual([nextId]);
+    expect(disabled.network).not.toHaveBeenCalled();
+    expect(await disabled.updates.withdrawn(disabled.slots.currentRollout!, true)).toBe(true);
+    expect(disabled.network).toHaveBeenCalledTimes(1);
+});
+
+test("a delayed withdrawal cannot overwrite an install committed in another window", async () => {
+    const item = await monitoredFiles();
+    await store.install(item.bytes, open, { monitored: item.announcement });
+    const other = new DesktopUpdates(profile, original, feed);
+    await expect(other.start(open, undefined, async () => {
+        await store.rollback(original, open);
+        return true;
+    })).rejects.toThrow(/Another game window/);
+    const fresh = fleet(new Map());
+    await fresh.start();
+    expect(fresh.seen).toEqual([original.gameId]);
+});

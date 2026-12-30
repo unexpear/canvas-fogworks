@@ -142,10 +142,9 @@ test("campaign v7 keeps both an activated spawn and an armed delay and checks th
     expect(() => serializeProgress({ ...progress, ragdolls: [...progress.ragdolls!, ...progress.ragdolls!] })).toThrow(/duplicate/);
 });
 
-test("a streamed game resumes a fall with its pose, contacts, velocity and original checkpoint intact", async () => {
+async function streamLevel({ doc, buffer, json }: ReturnType<typeof level>) {
     const dir = mkdtempSync(join(tmpdir(), "fogworks-ragdoll-"));
     try {
-        const { doc, buffer, json } = level();
         json.buffers![0].uri = "actor.bin";
         const content = serializeDocument(doc), file = join(dir, "arena.vde");
         writeFileSync(file, content);
@@ -157,7 +156,43 @@ test("a streamed game resumes a fall with its pose, contacts, velocity and origi
         const reader = createPackageReader(serialized, { async read(id) {
             return new Uint8Array(chunks.find(c => c.id === id)!.bytes);
         } });
-        const player = new PlayerSession3D(reader, reader.entryKey, id);
+        return { player: new PlayerSession3D(reader, reader.entryKey, id), build };
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+}
+
+test("a streamed player can push an opted-in ragdoll and resume its motion after loading a save", async () => {
+    const scene = level("lever");
+    const { collider } = scene;
+    collider.ragdoll = { ...DEFAULT_RAGDOLL, gravity: 0, damping: 0, dynamicContacts: true, selfCollision: true };
+    collider.bones[1].disabled = true;
+    collider.bones[0].center = { x: 0, y: 0, z: 0 };
+    collider.bones[0].halfExtents = { x: .25, y: .25, z: .25 };
+    const { player } = await streamLevel(scene);
+    try {
+        expect(await player.start()).toBe(true);
+        const actor = () => player.world!.bodies.get("lever")!;
+        expect(actor().collider).toMatchObject({ ragdoll: collider.ragdoll });
+        const initial = actor().transform.position.x;
+        for (let i = 0; i <= 10; i++) player.advance(i * 17, { x: 1, y: 0, z: 0 });
+        const pushed = actor();
+        expect(pushed.transform.position.x).toBeGreaterThan(initial);
+        expect(pushed.velocity.x).toBeGreaterThan(0);
+        const progress = player.saveProgress();
+        expect(await player.restoreProgress(progress)).toBe(true);
+        expect(actor().ragdoll).toEqual(pushed.ragdoll);
+        player.resume();
+        player.advance(0); player.advance(17);
+        expect(actor().transform.position.x).toBeGreaterThan(pushed.transform.position.x);
+    } finally {
+        player.stop();
+    }
+});
+
+test("a streamed game resumes a fall with its pose, contacts, velocity and original checkpoint intact", async () => {
+    const { player, build } = await streamLevel(level());
+    try {
         await player.start();
         player.checkpoint();
         const initial = player.world!.checkpoint;
@@ -193,8 +228,7 @@ test("a streamed game resumes a fall with its pose, contacts, velocity and origi
         expect(player.world!.bodies.get("player")!.transform.position.y).toBeLessThan(actor.transform.position.y);
         player.respawn();
         expect(player.world!.bodies.get("player")!.transform.position).toEqual(initial!.position);
-        player.stop();
     } finally {
-        rmSync(dir, { recursive: true, force: true });
+        player.stop();
     }
 });

@@ -23,7 +23,10 @@ Skinned models can use [reduced joint counts and animated collision boxes](DOCUM
 Both game modes can [publish signed patches to separate channels](STANDALONE-PLAYER.md#publish-signed-updates).
 Authors can [protect or collapse a joint](3D-FOUNDATION.md#override-individual-bones) at each detail level
 and [switch from animation to physics](3D-FOUNDATION.md#ragdoll-physics).
-Publishers can [monitor opt-in startup reports and pause delivery](STANDALONE-PLAYER.md#monitor-and-pause-a-rollout).
+Ragdolls can collide with their own limbs and exchange impulses with dynamic actors.
+Publishers can [monitor opt-in startup reports and pause delivery](STANDALONE-PLAYER.md#monitor-and-pause-a-rollout),
+[resume automatically](STANDALONE-PLAYER.md#resume-a-rollout-automatically) or
+[withdraw a release](STANDALONE-PLAYER.md#roll-back-a-release-across-the-fleet).
 Desktop players support [timed rollout stages](STANDALONE-PLAYER.md#staged-rollouts)
 and [automatic rollback](STANDALONE-PLAYER.md#automatic-rollback) during startup.
 The export drawer checks saves and creates per-user installers for both game modes.

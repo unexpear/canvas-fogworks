@@ -12,7 +12,7 @@ import { convexInnerRadius, type ConvexMesh3D } from "../geometry/ConvexCollider
 import type { BoneMeshes3D } from "../geometry/BoneCollision3D";
 import { contactMeshes3D } from "./CompoundContact3D";
 import { RAGDOLL_POSE, ragdollPose3D, type RagdollState3D } from "./Ragdoll3D";
-import { ragdollSolids3D, solveRagdoll3D } from "./RagdollSolver3D";
+import { solveRagdolls3D, type RagdollActor3D } from "./RagdollSolver3D";
 import { animateWorld3D } from "./AnimationWorld";
 import { bodyContact3D,bodyGeometry3D,localDisplacement3D,worldDisplacement3D,parentMinimumScale3D,poseBoneBodies3D } from "./BodyContact3D";
 import { hasAreaEvents3D, materializeGameplay3D, stepRules3D, respawnCheckpoint3D, MAX_RULE_SOUNDS } from "./Gameplay3D";
@@ -209,7 +209,7 @@ function canStepWorld3D(world: World3DState): boolean {
     return !world.behaviorState?.debug.paused && world.outcome === "running" && !world.transitionTo;
 }
 
-/** One fixed simulation step. Static colliders reject dynamic movement axis-by-axis. */
+/** One fixed simulation step. Resolve coupled rigs and movers together, then other dynamic bodies. */
 export function stepWorld3D(doc: ReadonlyDocument, world: World3DState,
                             inputs: ReadonlyMap<string, Input3D> = new Map()): World3DState {
     if (!canStepWorld3D(world)) return takeWorldSounds(world).world;
@@ -221,9 +221,21 @@ export function stepWorld3D(doc: ReadonlyDocument, world: World3DState,
     const clock = { time: world.time + FIXED_STEP_3D, collisionMeshes: world.collisionMeshes, motionFades: world.motionFades };
     poseBoneBodies3D(doc, bodies, clock, undefined, diagnostics, FIXED_STEP_3D);
     const statics: Body3D[] = [], triggers: Body3D[] = [];
+    let active = false, coupled = false;
     for (const body of bodies.values()) {
-        if (!body.collider && !body.solidParts?.length) continue;
         const entity = doc.nodes.get(body.nodeId)?.entity;
+        if (body.ragdoll?.links) {
+            active = true;
+            if (body.collider?.kind === "bones" && body.collider.ragdoll?.dynamicContacts) coupled = true;
+        } else if (body.dynamic) {
+            // All movers need their current velocity before the swept contact search.
+            const input = inputs.get(body.nodeId), speed = input?.speed ?? 4;
+            const rigid = entity?.gravity3d !== undefined || entity?.restitution3d !== undefined;
+            if (input) body.velocity = { x: input.x * speed,
+                y: rigid && input.y === 0 ? body.velocity.y : input.y * speed, z: input.z * speed };
+            if (rigid) body.velocity.y -= (entity?.gravity3d ?? 0) * FIXED_STEP_3D;
+        }
+        if (!body.collider && !body.solidParts?.length) continue;
         if (entity?.goal || entity?.deadly) triggers.push(body);
         // Area events need penetration to fire. Keep explicit static bodies solid.
         else if (!body.dynamic && !body.ragdoll?.links && (entity?.body || !hasAreaEvents3D(doc, entity))) statics.push(body);
@@ -246,7 +258,7 @@ export function stepWorld3D(doc: ReadonlyDocument, world: World3DState,
         }
         return minimum;
     }
-    let walls: ReturnType<typeof ragdollSolids3D> | undefined;
+
     function followCamera(body: Body3D) {
         const camera = world.cameraNodeId ? bodies.get(world.cameraNodeId) : undefined;
         const before = world.bodies.get(body.nodeId)?.transform.position;
@@ -256,28 +268,27 @@ export function stepWorld3D(doc: ReadonlyDocument, world: World3DState,
             camera.transform.position.z += body.transform.position.z - before.z;
         }
     }
-    for (let body of bodies.values()) {
-        if (!body.dynamic && !body.ragdoll?.links) continue;
-        const input = inputs.get(body.nodeId), speed = input?.speed ?? 4;
-        if (body.ragdoll?.links) {
-            const spatial = doc.nodes.get(body.nodeId)?.spatial3d;
-            const mesh = spatial?.renderable && world.collisionMeshes?.get(spatial.renderable.meshAssetId);
-            try {
-                walls ??= ragdollSolids3D(bodies,statics);
-                body = solveRagdoll3D(bodies,body,walls,mesh?.motion?.importTransform,FIXED_STEP_3D,diagnostics);
-                bodies.set(body.nodeId,body);
-                followCamera(body);
-            } catch (error) {
-                diagnostics.push(body.nodeId + ": retained last ragdoll pose. " + (error instanceof Error ? error.message : ""));
-            }
-            continue;
+    let simulation: ReturnType<typeof solveRagdolls3D> | undefined;
+    if (active) {
+        const actors: RagdollActor3D[] = [];
+        for (const body of bodies.values()) {
+            if (!body.ragdoll?.links && !(coupled && body.dynamic && (body.collider || body.solidParts?.length))) continue;
+            const node = doc.nodes.get(body.nodeId), entity = node?.entity;
+            const renderable = node?.spatial3d?.renderable;
+            const mesh = renderable && world.collisionMeshes?.get(renderable.meshAssetId);
+            actors.push({ body, restitution:entity?.restitution3d ?? 0, imported:mesh?.motion?.importTransform,
+                extent:body.ragdoll?.links ? undefined : extent(body,true),
+                trigger:!!(entity?.goal || entity?.deadly || (!entity?.body && hasAreaEvents3D(doc,entity))) });
         }
+        simulation = solveRagdolls3D(bodies,actors,statics,FIXED_STEP_3D,
+            (body,restitution) => resolveContacts(bodies,body,statics,restitution),diagnostics);
+    }
+    for (const body of bodies.values()) {
+        if (simulation?.moved.has(body.nodeId)) { followCamera(body); continue; }
+        if (!body.dynamic) continue;
         const entity = doc.nodes.get(body.nodeId)?.entity;
         const rigid = entity?.gravity3d !== undefined || entity?.restitution3d !== undefined;
-        body.velocity = input ? { x: input.x * speed,
-            y: rigid && input.y === 0 ? body.velocity.y : input.y * speed, z: input.z * speed } : body.velocity;
         const worldContact = !!(body.solidParts || body.parentBodyId || worldStatics);
-        if (rigid) body.velocity.y -= (entity?.gravity3d ?? 0) * FIXED_STEP_3D;
         // The axis solver can only shorten each component of its initial move.
         // Rigid contact responses can redirect movement, so recheck after each push.
         const candidates = rigid ? statics : statics.filter(other => mayContact(body, other, true));
@@ -328,7 +339,7 @@ export function stepWorld3D(doc: ReadonlyDocument, world: World3DState,
     for (const body of bodies.values()) {
         if ((!body.dynamic && !body.ragdoll?.links) || (!body.collider&&!body.solidParts?.length)) continue;
         for (const other of triggers) {
-            if (body === other || !contact(bodies, body, other)) continue;
+            if (body.nodeId === other.nodeId || !contact(bodies, body, bodies.get(other.nodeId)!)) continue;
             const entity = doc.nodes.get(other.nodeId)?.entity;
             if (entity?.deadly) outcome = "lost";
             if (entity?.goal) {
@@ -339,7 +350,7 @@ export function stepWorld3D(doc: ReadonlyDocument, world: World3DState,
     }
     const carried: World3DState = { ...world, bodies, time: world.time + FIXED_STEP_3D, outcome, transitionTo, diagnostics };
     delete carried.sounds;
-    const next = stepRules3D(authored, world, carried);
+    const next = stepRules3D(authored, world, carried, simulation?.contacts);
     return animateWorld3D(materializeGameplay3D(authored, next), next);
 }
 

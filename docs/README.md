@@ -7,7 +7,7 @@
      The frozen contracts summarised here are unchanged.
      api surface pins exact history retention. Schema and milestone claims are unchanged. -->
 
-> **Frozen contracts · schema v98 (app v0.0.5) · current through project recovery, gameplay rules, offline 2D export and native mesh playback.**
+> **Frozen contracts · schema v99 (app v0.0.5) · current through project recovery, gameplay rules, offline 2D export and native mesh playback.**
 
 Open **Library** beside **Logic** for [asset management and linked prefabs](PRODUCTION-WORK.md#project-library).
 The [scene transfer guide](PRODUCTION-WORK.md#move-a-scene-between-projects) explains how to share a single-root `.vde` between projects.
@@ -21,9 +21,11 @@ select BC1, BC3 or ETC1, [check player saves](GAMEPLAY-FOUNDATIONS.md#checking-s
 [create a game installer](STANDALONE-PLAYER.md#build-a-game-installer)
 and [publish signed patches to update channels](STANDALONE-PLAYER.md#publish-signed-updates).
 [Override individual bones](3D-FOUNDATION.md#override-individual-bones) or
-[set up ragdoll physics](3D-FOUNDATION.md#ragdoll-physics).
+[set up ragdoll physics and contact responses](3D-FOUNDATION.md#ragdoll-physics).
 Learn about [rollout monitoring](STANDALONE-PLAYER.md#monitor-and-pause-a-rollout), [staged rollouts](STANDALONE-PLAYER.md#staged-rollouts) and
 [automatic rollback](STANDALONE-PLAYER.md#automatic-rollback).
+Publishers can [schedule retries](STANDALONE-PLAYER.md#resume-a-rollout-automatically)
+or [withdraw a bad build](STANDALONE-PLAYER.md#roll-back-a-release-across-the-fleet).
 The [rendering tests](TESTING.md#engine-regressions) cover detail selection and texture fallback.
 
 Current workflow scope, limits, commands and measured budgets: [Production workflows](PRODUCTION-WORK.md).

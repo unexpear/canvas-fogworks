@@ -69,11 +69,17 @@ async function launchDesktopGame({ html, title, version, mode, profile, icon, sh
         win.once("closed", cancel);
         status = "Checking for updates…";
         menu(win);
-        let found;
+        let found, recalled;
         try {
-            found = await online.download(controller.signal);
+            recalled = !background && store.currentRollout &&
+                await online.withdrawn(store.currentRollout, true, controller.signal);
+            if (!recalled) found = await online.download(controller.signal);
             if (controller.signal.aborted) return;
-            if (!found) status = online.rolloutStatus || "Up to date";
+            if (recalled) {
+                status = "Release withdrawn · Roll back or restart";
+                queued = false;
+                await online.discard();
+            } else if (!found) status = online.rolloutStatus || "Up to date";
             else if (background) {
                 await online.stage(found, controller.signal);
                 queued = true;
@@ -95,7 +101,8 @@ async function launchDesktopGame({ html, title, version, mode, profile, icon, sh
             }
         }
         if (!background && !win.isDestroyed()) {
-            if (found) await change(win, "online", found);
+            if (recalled) await change(win, "recall");
+            else if (found) await change(win, "online", found);
             else await dialog.showMessageBox(win, { type: "info",
                 message: online.rolloutStatus || "No newer game update is available." });
         }
@@ -133,7 +140,7 @@ async function launchDesktopGame({ html, title, version, mode, profile, icon, sh
                 outcome = typeof admission === "object" ? reports.begin(admission) : undefined;
                 try { return await open(candidate); }
                 catch (error) { outcome?.("failed"); outcome = undefined; throw error; }
-            }, { checkStartup: true });
+            }, { checkStartup: true, monitored: typeof admission === "object" ? delivery.announcement : undefined });
         }
         catch (error) {
             outcome?.("cancel");
@@ -169,11 +176,12 @@ async function launchDesktopGame({ html, title, version, mode, profile, icon, sh
         });
     }
 
-    function notifyRollback(win, warnings) {
+    function notifyRollback(win, warnings, recalled) {
         const note = online ? " Automatic updates are paused." : "";
         return dialog.showMessageBox(win, {
-            type: "warning", title: "Automatic rollback",
-            message: `Restored ${title} v${store.current.version} after an update failed.`,
+            type: "warning", title: recalled ? "Fleet rollback" : "Automatic rollback",
+            message: recalled ? `The publisher withdrew v${recalled}. Restored ${title} v${store.current.version}.`
+                : `Restored ${title} v${store.current.version} after an update failed.`,
             detail: warnings.join("\n") + "\n\nSaves from both versions are kept." + note
         });
     }
@@ -187,7 +195,7 @@ async function launchDesktopGame({ html, title, version, mode, profile, icon, sh
         busy = true;
         cancelCheck();
         try {
-            const result = await store.recover(open, reason, pauseDelivery);
+            const result = await store.recover(open, reason, pauseDelivery, checkWithdrawal);
             present(result.player);
             await notifyRollback(player, result.warnings);
         } catch (error) {
@@ -247,6 +255,11 @@ async function launchDesktopGame({ html, title, version, mode, profile, icon, sh
                 return;
             }
             let install, button, target, detail;
+            if (action === "online" && !delivery && store.currentRollout && await online.withdrawn(store.currentRollout, true)) {
+                action = "recall";
+                queued = false;
+                await online.discard();
+            }
             if (action === "install" || action === "online") {
                 let bytes;
                 if (action === "install") {
@@ -289,8 +302,10 @@ async function launchDesktopGame({ html, title, version, mode, profile, icon, sh
                 button = "Install update";
                 install = () => installChecked(bytes, delivery);
             } else {
-                target = action === "original" ? store.original : await store.previous();
-                detail = "The earlier version will use its own save slot. Your current saves will be kept.";
+                target = action === "original" ? store.original :
+                    await store.previous(online && (release => online.withdrawn(release, action === "recall")));
+                detail = (action === "recall" ? "The publisher has withdrawn this version. " : "") +
+                    "The earlier version will use its own save slot. Your current saves will be kept.";
                 if (online) detail += " Automatic updates will be paused until you turn them back on.";
                 button = "Roll back";
                 install = async () => {
@@ -361,7 +376,8 @@ async function launchDesktopGame({ html, title, version, mode, profile, icon, sh
         win.setMenuBarVisibility(true);
     }
 
-    const initial = await store.start(open, pauseDelivery);
+    const checkWithdrawal = online && (release => online.withdrawn(release));
+    const initial = await store.start(open, pauseDelivery, checkWithdrawal);
     player = initial.player;
     const { warnings } = initial;
     if (online) {
@@ -389,7 +405,7 @@ async function launchDesktopGame({ html, title, version, mode, profile, icon, sh
         }
     }
     present(player);
-    if (initial.rolledBack) await notifyRollback(player, warnings);
+    if (initial.rolledBack) await notifyRollback(player, warnings, initial.recalled);
     else if (warnings.length) await dialog.showMessageBox(player, {
         type: "warning", message: "An update could not start. Running version " + store.current.version + ".",
         detail: warnings.join("\n")

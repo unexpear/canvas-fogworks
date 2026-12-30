@@ -8,7 +8,7 @@ const path = require("node:path");
 const { setTimeout: pause } = require("node:timers/promises");
 const { app, dialog } = require("electron");
 
-const [gameDir, file, fromGameId, toGameId, data, step] = process.argv.slice(2);
+const [gameDir, file, fromGameId, toGameId, data, step, rollbackSignature] = process.argv.slice(2);
 const mode = JSON.parse(fs.readFileSync(path.join(gameDir, "package.json"), "utf8")).gameMode;
 app.setPath("appData", data);
 const fetched = [];
@@ -33,6 +33,7 @@ globalThis.fetch = async (url, options) => {
         }
         const held = step === "held";
         return Response.json({ id: name, check: url.searchParams.get("check"), state: held ? "automatic" : "active",
+            ...(step === "withdrawn" && { state: "rollback", rollbackSignature }),
             epoch: 1, healthy: held ? 18 : 0, failed: held ? 2 : 0, triggerFailures: held ? 2 : 0,
             recent: held ? 20 : 0, recentFailed: held ? 2 : 0 });
     }
@@ -55,6 +56,10 @@ app.on("browser-window-created", (_, win) => {
 });
 dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [mode === "3d" ? file.replace(/\.cfupdate$/, ".cfpatch") : file] });
 dialog.showMessageBox = async (_, options) => {
+    if (options.title === "Fleet rollback" && step === "withdrawn") {
+        restored = options;
+        return { response: 0 };
+    }
     if (options.title === "Automatic rollback" && options.type === "warning" && step === "activate" && mode === "2d") {
         restored = options;
         return { response: 0 };
@@ -95,7 +100,7 @@ async function switchChannel(name) {
 }
 async function run() {
     await wait(() => current);
-    assert.equal(current.menu.getMenuItemById("rollback").enabled, step === "activate");
+    assert.equal(current.menu.getMenuItemById("rollback").enabled, step === "activate" || step === "accepted");
     if (mode === "3d") {
         assert.equal(current.menu.getMenuItemById(step === "beta" ? "channel-beta" : "channel-stable").checked, true);
     } else assert.ok(!current.menu.getMenuItemById("channel"));
@@ -153,6 +158,18 @@ async function run() {
         assert.equal(await js('document.querySelector("header small").textContent'), "v2.1.3");
         return;
     }
+    if (step === "withdrawn" || step === "restored") {
+        if (step === "withdrawn") {
+            await wait(() => restored);
+            assert.match(restored.message, /withdrew v2\.2\.0.*v2\.1\.3/);
+        }
+        assert.equal(current.menu.getMenuItemById("automatic").checked, false);
+        assert.equal(await js('document.querySelector("header small").textContent'), "v2.1.3");
+        assert.deepEqual(fetched, []);
+        await progress("load");
+        assert.ok(fs.existsSync(slot(toGameId)));
+        return;
+    }
     if (step === "paused") {
         assert.equal(current.menu.getMenuItemById("automatic").checked, false);
         assert.deepEqual(fetched, []);
@@ -166,6 +183,13 @@ async function run() {
     } else {
         assert.equal(await js('document.getElementById("game-data").dataset.sha256'), toGameId);
         assert.equal(await js('document.getElementById("scene").dataset.presented'), "true");
+    }
+    if (step === "accepted") {
+        assert.ok(current.menu.getMenuItemById("startup-check"));
+        console.log("UPDATE_ROLLBACK_READY", mode, step);
+        current.win.close();
+        await wait(() => current.win.isDestroyed());
+        return;
     }
     if (mode === "2d" && step === "activate") {
         assert.equal(current.menu.getMenuItemById("startup-reports").checked, true);

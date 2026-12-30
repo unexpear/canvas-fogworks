@@ -1,12 +1,14 @@
 /**
  * @module RolloutMonitor
- * @description Read aggregate update health from the signed release's own channel. This endpoint can hold, never expand, eligibility.
+ * @description Read health from the release's own channel. Only the publisher can sign a permanent withdrawal.
  */
 import { createHash, randomBytes } from "node:crypto";
 import { updateFeedUrl, type UpdateFeed } from "../core/export/ExportPresets";
 import { request, type Announcement } from "./GameFeed";
 
-export type MonitorState = "active" | "automatic" | "manual";
+const { verifyRollback } = require("./rollbackOrder");
+
+export type MonitorState = "active" | "automatic" | "manual" | "rollback";
 export interface MonitorSnapshot {
     id: string;
     epoch: number;
@@ -16,6 +18,9 @@ export interface MonitorSnapshot {
     recent: number;
     recentFailed: number;
     triggerFailures: number;
+    resumes?: number;
+    resumeAt?: number;
+    rollbackSignature?: string;
 }
 
 export function monitorId(release: Announcement) {
@@ -42,13 +47,19 @@ export async function readMonitor(feed: UpdateFeed, release: Announcement, signa
     if (!bytes) throw new Error("Rollout monitor unavailable.");
     const data = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
     const { state, epoch, healthy, failed, recent, recentFailed, triggerFailures } = data;
-    const { sampleSize, failurePercent } = release.rollout!.monitor!;
-    if (data.id !== id || data.check !== check || !["active", "automatic", "manual"].includes(state) ||
+    const { sampleSize, failurePercent, resume } = release.rollout!.monitor!;
+    const { resumes = 0, resumeAt, rollbackSignature } = data;
+    if (data.id !== id || data.check !== check || !["active", "automatic", "manual", "rollback"].includes(state) ||
+        !Number.isSafeInteger(resumes) || resumes < 0 || resumes > (resume?.maxAttempts ?? 0) || resumes >= epoch ||
+        (resume && data.resumes === undefined) ||
+        (resumeAt !== undefined && (!Number.isSafeInteger(resumeAt) || resumeAt <= 0 || resumeAt > 8640000000000000)) ||
+        ((state === "automatic" && resumes < (resume?.maxAttempts ?? 0)) !== (resumeAt !== undefined)) ||
+        (state === "rollback" ? !verifyRollback(feed.publicKey, id, rollbackSignature) : rollbackSignature !== undefined) ||
         ![epoch, healthy, failed, recent, recentFailed, triggerFailures].every(v => Number.isSafeInteger(v) && v >= 0) ||
         epoch < 1 || recent > sampleSize || recentFailed > recent || recentFailed > failed ||
         recent - recentFailed > healthy || triggerFailures > sampleSize ||
         (state === "active" && (triggerFailures || (recent === sampleSize && recentFailed * 100 >= failurePercent * sampleSize)))) {
         throw new Error("Invalid or stale rollout monitor response.");
     }
-    return { id, state, epoch, healthy, failed, recent, recentFailed, triggerFailures };
+    return { id, state, epoch, healthy, failed, recent, recentFailed, triggerFailures, resumes, resumeAt, rollbackSignature };
 }

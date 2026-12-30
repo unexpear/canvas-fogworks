@@ -418,6 +418,7 @@ export function migrateIfNeeded(raw: any, currentSchema: string = SCHEMA_VERSION
     if (version === "96") { raw = { ...raw, version: "97" }; version = "97"; }
     // 97 -> 98: old skeletons retain automatic reduction and animation-driven collision.
     if (version === "97") { raw = { ...raw, version: "98" }; version = "98"; }
+    if (version === "98") { raw = { ...raw, version: "99" }; version = "99"; }
 
     // 4. Fully migrated?
     if (version === currentSchema) {

@@ -321,8 +321,9 @@ are implemented; see [Behavior graphs](BEHAVIOR-GRAPHS.md). Full runtime program
   platforms, collision layers, triggers, ray/sweep queries and hierarchical transforms.
 - **Expansion:** dynamic-pair impulses, friction, angular motion, sleeping, joints, continuous
   detection, convex/static-mesh colliders, scalable broad phase and physics debugging.
-  Further physics work includes ragdoll self-contact and impulse exchange,
-  vehicles, cloth, fracture and fluids.
+  [Ragdoll self-collision and dynamic contacts](3D-FOUNDATION.md#ragdoll-physics)
+  are available. Ordinary bodies still lack rotation and general dynamic-pair
+  simulation. Vehicles, cloth, fracture and fluids remain future work.
 - **Depends:** ENG-03 lifecycle, ENG-02 collider products, ENG-16 measurements; ENG-14 before
   claiming networked physics. No specific physics dependency is selected in this document.
 - **Acceptance:** fixed test courses cover slope limits, low ceilings, corners, stairs,

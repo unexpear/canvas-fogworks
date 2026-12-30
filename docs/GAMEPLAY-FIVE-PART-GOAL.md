@@ -32,7 +32,8 @@ let the gamepad return to neutral before pressing again.
 The 3D runtime checks fast motion near obstacles in bounded steps.
 Schema 98 adds [per-bone LOD overrides](3D-FOUNDATION.md#override-individual-bones).
 [Active ragdolls](3D-FOUNDATION.md#ragdoll-physics) retain the full skeleton
-at every distance so rendering and collision share a pose. See
+at every distance so rendering and collision share a pose. Schema 99
+allows non-adjacent limbs to collide and exchange momentum with movers. See
 [gameplay foundations](GAMEPLAY-FOUNDATIONS.md) for the limits.
 
 The [desktop exporter](PRODUCTION-WORK.md#brand-and-export-a-desktop-game)

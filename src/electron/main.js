@@ -28,7 +28,8 @@ const { projectSource, projectSourceStamps, selectedProjectScene, readProjectSce
 const { linkedLevelPath, readLinkedLevel } = require("./linkedLevel");
 const { prepareGameUpdate } = require("./GameUpdateExport");
 const { publishGameUpdate } = require("./GameUpdatePublish");
-const { publicationOptions, inspectRollout } = require("./GamePublishing");
+const { publicationOptions, inspectRollout, monitorRegistration } = require("./GamePublishing");
+const { writeRollbackOrder } = require("../runtime/rollbackOrder");
 const { createUpdateKey, readUpdateKey, verificationKey } = require("./updateKeys");
 const { collectGameLevels, publishGameHtml, publishGameFile } = require("./GameHtmlExport");
 const { collectGamePackage, externalizePackageStreams, fontPayloadsFromJson, game3DHtml, buildGameProvenance, GameBuildCache } = require("./GamePackageExport");
@@ -1029,6 +1030,37 @@ ipcMain.handle("check-rollout", async (event, branding) => {
     });
     if (choice.canceled || !choice.filePaths.length) return null;
     return inspectRollout(choice.filePaths[0], branding);
+});
+
+ipcMain.handle("sign-rollout-rollback", async (event, branding, id) => {
+    if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error("Unapproved sender.");
+    // Verify the local announcement again instead of signing a renderer-supplied ID.
+    const choice = await dialog.showOpenDialog(mainWindow, {
+        title: "Select the signed announcement to withdraw", properties: ["openFile"],
+        filters: [{ name: "Signed game announcement", extensions: ["json"] }]
+    });
+    if (choice.canceled || !choice.filePaths.length) return false;
+    const release = await monitorRegistration(choice.filePaths[0], branding);
+    if (release.id !== id) throw new Error("Select the exact release you just checked.");
+    const confirm = await dialog.showMessageBox(mainWindow, {
+        type: "warning", message: `Sign a fleet rollback for ${release.title} v${release.version}?`,
+        detail: `${release.mode.toUpperCase()} · ${release.channel || "Default channel"}\n${release.url}\n\n` +
+            "Anyone with this file and local monitor access can permanently withdraw this release. " +
+            "Applying it stops delivery and restores the previous build on supported players. Signing alone leaves the rollout unchanged.",
+        buttons: ["Cancel", "Sign rollback order"], cancelId: 0, defaultId: 0, noLink: true
+    });
+    if (confirm.response !== 1) return false;
+    const keyFile = await pickSigningKey("Choose the private key for this game");
+    if (!keyFile) return false;
+    const key = await readUpdateKey(keyFile);
+    if (verificationKey(key) !== release.publicKey) throw new Error("Choose the key that signed this release.");
+    const output = await dialog.showSaveDialog(mainWindow, {
+        title: "Save rollback order outside the public site", defaultPath: `rollback-${release.id.slice(0, 12)}.json`,
+        filters: [{ name: "Signed rollback order", extensions: ["json"] }]
+    });
+    if (output.canceled || !output.filePath) return false;
+    await writeRollbackOrder(output.filePath, key, release.id);
+    return true;
 });
 
 ipcMain.handle("game-update-key", async (event, action) => {

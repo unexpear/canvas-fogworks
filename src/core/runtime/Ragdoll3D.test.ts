@@ -9,6 +9,7 @@ import { DEFAULT_RAGDOLL, type BoneBox3D, type BoneCollider3D } from "../geometr
 import { nodeMatrix } from "../import/Gltf";
 import { gameplayFixture } from "../tests/fixtures/GameplayFixture";
 import { bodyWorldMatrix3D } from "./BodyContact3D";
+import { convexContact3D, transformedHull3D } from "./ConvexContact3D";
 import { applyRules3D, interact3D } from "./Gameplay3D";
 import { ragdollMatchesRig, readRagdoll3D, simulatedJoints } from "./Ragdoll3D";
 import { advanceWorld3D, applyWorld3D, digestWorld3D, FIXED_STEP_3D, queryCollisions3D,
@@ -187,4 +188,157 @@ test("sphere and blockout surfaces support the same simulated box, while a goal 
     floor.entity = { goal:true };
     delete actor.entity;
     expect(run(60).outcome).toBe("won");
+});
+
+test("self collision separates overlapping siblings without adding launch energy, excluding connected pairs", () => {
+    const { bones, asset, collider, run } = level(3);
+    const settings = { ...DEFAULT_RAGDOLL, gravity:0, damping:0 };
+    bones[0].center = { x:0,y:.25,z:0 };
+    for (const i of [1,2]) {
+        const side = i===1?-1:1;
+        asset.motion.nodes[i+1].translation = [.35*side,0,0];
+        asset.motion.parents[i+1] = 1;
+        bones[i].center = { x:-.15*side,y:-.5,z:0 };
+    }
+    function overlap(ticks: number) {
+        const body = run(ticks).bodies.get("lever")!;
+        const [,left,right] = body.boneParts!;
+        for (const link of body.ragdoll!.links!) {
+            expect(Math.hypot(...link.velocity,...link.spin)).toBeLessThan(1e-6);
+        }
+        return convexContact3D(transformedHull3D(left,nodeMatrix({})),transformedHull3D(right,nodeMatrix({})))?.depth ?? 0;
+    }
+    collider.ragdoll = settings;
+    expect(overlap(10)).toBeCloseTo(.1);
+    collider.ragdoll = { ...settings,selfCollision:true };
+    expect(overlap(10)).toBeLessThan(.001);
+    const adjacent = level(3);
+    adjacent.bones[1].disabled = true;
+    adjacent.bones[2].center = {x:-.65,y:.75,z:0};
+    adjacent.collider.ragdoll = settings;
+    const free = digestWorld3D(adjacent.run(5));
+    adjacent.collider.ragdoll = { ...settings,selfCollision:true };
+    expect(digestWorld3D(adjacent.run(5))).toBe(free);
+});
+
+function collisionScene() {
+    const scene = level(1);
+    scene.collider.ragdoll = { ...DEFAULT_RAGDOLL,gravity:0,damping:0,dynamicContacts:true };
+    const mover = scene.floor;
+    mover.entity = { body:"dynamic" };
+    mover.spatial3d!.collider = { kind:"box",halfExtents:{x:.25,y:.25,z:.25} };
+    mover.spatial3d!.transform.position = { x:-.30,y:1.75,z:0 };
+    const launch = (x:number, speed=6) => stepWorld3D(scene.doc,scene.start(),new Map([[mover.id,{x,y:0,z:0,speed}]]));
+    return { ...scene,mover,launch };
+}
+
+test("a dynamic box transfers momentum to a ragdoll, follows the camera and delivers a single impact event", () => {
+    const { actor, collider, launch, run } = collisionScene();
+    actor.entity = { body:"dynamic",rules:[{event:"enter",target:"self",other:"any",action:{kind:"score",key:"impacts"}}] };
+    const impact = launch(1);
+    expect(impact.bodies.get("lever")!.velocity.x).toBeCloseTo(3);
+    expect(impact.bodies.get("player")!.velocity.x).toBeCloseTo(3);
+    expect(impact.bodies.get("camera")!.transform.position.x).toBeCloseTo(.075);
+    expect(impact.tallies?.get("impacts")).toBe(1);
+    expect(queryCollisions3D(impact,"lever")).toEqual([]);
+    expect(run(10,impact).bodies.get("lever")!.transform.position.x).toBeCloseTo(.525);
+    expect(run(10,impact).tallies?.get("impacts")).toBe(1);
+    collider.ragdoll = { ...collider.ragdoll!,dynamicContacts:false };
+    const pass = launch(1);
+    expect(pass.bodies.get("lever")!.velocity.x).toBe(0);
+    expect(pass.bodies.get("player")!.velocity.x).toBe(6);
+});
+
+test("ragdolls strike dynamic spheres, exchange restitution and keep trigger areas passable", () => {
+    const { mover, doc, start, run } = collisionScene();
+    mover.entity = { body:"dynamic",restitution3d:1 };
+    mover.spatial3d!.collider = { kind:"sphere",radius:.25 };
+    function impact() {
+        return run(1,applyRules3D(doc,start(),[{ self:"lever",other:null,event:"start",
+            rules:[{ event:"start",other:"any",target:"self",action:{kind:"velocity",x:-6,y:0} }] }]));
+    }
+    const bounce = impact();
+    expect(bounce.bodies.get("lever")!.velocity.x).toBeCloseTo(0);
+    expect(bounce.bodies.get("player")!.velocity.x).toBeCloseTo(-6);
+    mover.spatial3d!.transform.position.y += .16;
+    const spin = impact().bodies.get("lever")!.ragdoll!.links![0].spin;
+    expect(Math.abs(spin[2])).toBeGreaterThan(1);
+    mover.entity = { body:"dynamic",goal:true };
+    const trigger = impact();
+    expect(trigger.outcome).toBe("won");
+    expect(trigger.bodies.get("player")!.velocity.x).toBe(0);
+});
+
+test("two participating rigs share one deterministic solve even when body iteration order is reversed", () => {
+    const { doc, start, mover, spatial, collider, run } = collisionScene();
+    const other = mover.spatial3d!;
+    other.renderable = spatial.renderable;
+    other.transform.position = {x:-.55,y:2,z:0};
+    other.collider = { ...collider };
+    function impact(reverse = false) {
+        let world = applyRules3D(doc,start(),[{ self:"player",other:null,event:"start",
+            rules:[{ event:"start",other:"any",target:"self",action:{kind:"velocity",x:6,y:0} }] }]);
+        if (reverse) world = {...world,bodies:new Map([...world.bodies].reverse())};
+        return run(5,world);
+    }
+    const result = impact();
+    expect(digestWorld3D(impact(true))).toBe(digestWorld3D(result));
+    expect(result.bodies.get("lever")!.velocity.x).toBeCloseTo(3);
+    expect(result.bodies.get("player")!.velocity.x).toBeCloseTo(3);
+    other.collider.ragdoll = { ...collider.ragdoll!,dynamicContacts:false };
+    expect(impact().bodies.get("lever")!.velocity.x).toBeCloseTo(0);
+});
+
+test("bounded substeps catch a fast dynamic projectile without slowing a remote rig", () => {
+    const { doc, launch, mover, spatial } = collisionScene();
+    mover.spatial3d!.transform.position.x = -1;
+    const remote = doc.nodes.get("template")!;
+    delete remote.hidden;
+    remote.spatial3d!.renderable = spatial.renderable;
+    remote.spatial3d!.collider = { ...spatial.collider as BoneCollider3D, ragdoll:{ ...DEFAULT_RAGDOLL,dynamicContacts:true,gravity:18,damping:0 } };
+    const hit = launch(1,1000);
+    expect(hit.diagnostics?.join()).toMatch(/limited to eight/);
+    expect(hit.bodies.get("lever")!.velocity.x).toBeCloseTo(500);
+    expect(hit.bodies.get("player")!.transform.position.x).toBeLessThan(hit.bodies.get("lever")!.transform.position.x);
+    expect(hit.bodies.get("template")!.velocity.y).toBeCloseTo(-.3);
+});
+
+
+test("a crate pinned against a wall stays out of the wall under a sustained push", () => {
+    const { doc, launch, run } = collisionScene();
+    const wall = doc.nodes.get("template")!;
+    delete wall.hidden;
+    wall.entity = {body:"static"};
+    wall.spatial3d!.transform.position = {x:.6,y:2,z:0};
+    wall.spatial3d!.collider = {kind:"box",halfExtents:{x:.1,y:3,z:1}};
+    let state = launch(1);
+    for (let tick=0;tick<12;tick++) {
+        expect(state.bodies.get("lever")!.transform.position.x).toBeCloseTo(0,5);
+        expect(state.bodies.get("player")!.transform.position.x).toBeLessThan(-.249);
+        state = stepWorld3D(doc,state,new Map([["player",{x:1,y:0,z:0,speed:6}]]));
+    }
+    const settled = run(30,state);
+    expect(Math.abs(settled.bodies.get("player")!.velocity.x)).toBeLessThan(.01);
+    expect(Math.abs(settled.bodies.get("lever")!.velocity.x)).toBeLessThan(.01);
+    expect(settled.diagnostics).toEqual([]);
+});
+
+test("momentum transfer to a dynamic body respects its rotated and mirrored parent", () => {
+    const { doc,mover,start,run } = collisionScene();
+    const parent = doc.nodes.get("camera")!, t = parent.spatial3d!.transform;
+    mover.parent = parent.id;
+    parent.children = [mover.id];
+    doc.rootNodeUuids = doc.rootNodeUuids.filter(id => id !== mover.id);
+    t.position = {x:-.30,y:1.75,z:0};
+    t.scale = {x:-2,y:2,z:2};
+    t.rotation = {x:0,y:0,z:Math.SQRT1_2,w:Math.SQRT1_2};
+    mover.spatial3d!.transform.position = {x:0,y:0,z:0};
+    mover.spatial3d!.collider = {kind:"sphere",radius:.125};
+    const world = run(1,applyRules3D(doc,start(),[{ self:"lever",other:null,event:"start",
+        rules:[{ event:"start",other:"any",target:"self",action:{kind:"velocity",x:-6,y:0} }] }]));
+    const projected = world.bodies.get("player")!;
+    expect(projected.velocity.x).toBeCloseTo(0);
+    expect(projected.velocity.y).toBeCloseTo(1.5);
+    expect(world.bodies.get("lever")!.velocity.x).toBeCloseTo(-3);
+    expect(bodyWorldMatrix3D(world.bodies,projected)[12]).toBeCloseTo(-.325);
 });

@@ -83,7 +83,7 @@ not a hardware budget. Workloads, limits and measured budgets are in [PRODUCTION
 <!-- re-read 2026-09-03 for the Canvas Fogworks rename: test behavior, compatibility identifiers,
      suite count and verification contract remain unchanged. -->
 
-> 🔒 Frozen contract · schema v98 (app v0.0.5) · current through file savepoints/recovery, dependency relocation, multi-animation imports, authored gameplay, offline 2D export, native mesh motion and oriented 3D collision tests. Jest reports the exact current count.
+> 🔒 Frozen contract · schema v99 (app v0.0.5) · current through file savepoints/recovery, dependency relocation, multi-animation imports, authored gameplay, offline 2D export, native mesh motion and oriented 3D collision tests. Jest reports the exact current count.
 
 `npm run smoke:authoring` checks exported PNG pixels and offline-game victory in real Electron Chromium. `npm run benchmark:authoring` reports owned 250/1000-node CPU/load measurements, exact history retention, a longer mixed soak, noisy 2048 raster work and larger textured scenes. `benchmark:gpu` adds those textured scenes when a display is available and labels the renderer hardware, software, unavailable, or unknown. `node scripts/record-benchmark-sample.js` stores that JSON beside the frozen budgets. `node scripts/preview-hardware-admission.js` prints a physical-GPU admission for a stored sample and leaves the frozen budgets unchanged. Software GL stays ineligible. These are informational, not hardware-dependent CI thresholds. See [Production workflows](PRODUCTION-WORK.md).
 
@@ -117,7 +117,7 @@ The GPU smoke switches between two cells of an owned atlas and checks actual red
   a PNG game icon, edits custom LODs and checks the update controls. With
   artifacts enabled it captures `export.png`, `lods.png`, `model-lods.png`,
   `skeletal-lods.png`, `automatic-updates.png`, `game-update.png`,
-  `update-channels.png`, `rollout.png` and `monitor.png`.
+  `update-channels.png`, `rollout.png`, `monitor.png` and `resume.png`.
 - `npm run smoke:desktop` uses the built editor, isolated profiles and a temporary
   output under `release/`. On Windows or Linux it opens both reference games, exports
   branded players through the preload and launches each standalone executable.
@@ -136,7 +136,10 @@ The GPU smoke switches between two cells of an owned atlas and checks actual red
   The same test holds an already queued update and checks the opted-in failure report.
 - `npm run test:monitor` starts a loopback service, tests the rolling threshold,
   duplicate reports, persistence, channel isolation and operator controls.
-  It runs in `npm run ci`.
+  It also exercises retry timing across restarts, operator overrides,
+  database upgrades and signed withdrawals. It runs in `npm run ci`.
+  The desktop smoke rolls back a confirmed release in a second isolated
+  profile and checks both saves and the next offline launch.
 - `UpdateTrial.test.ts` checks renderer responsiveness, normal close and
   startup monitoring. `DesktopUpdates.test.ts` covers recovery after an
   interrupted install. Signed rollout coverage includes malformed stages,
@@ -145,7 +148,8 @@ The GPU smoke switches between two cells of an owned atlas and checks actual red
   joint movement for collision even when the rendered skeleton is reduced.
   `BoneCollision3D.test.ts` checks generation and simulation of joint boxes.
   `Ragdoll3D.test.ts` and `RagdollPlayer.test.ts` cover delayed activation,
-  contacts, constraints, packaged simulation and progress recovery.
+  self-collision, impulses between actors, static constraints, packaged
+  simulation and progress recovery.
 - `GameUpdatePublish.test.ts` exercises file verification, interrupted
   publication, conflicts and retries. `ExportPresetCli.test.ts` packages a
   streamed release and republishes without the signing key.

@@ -6,7 +6,7 @@ player as ordinary authored nodes. The exporter omits the template library and i
 travel with the game. The offline player reconstructs their runtime copies from ordered
 progress records without reading scene source files. The package format is unchanged.
 
-<!-- describes: src/runtime/RolloutMonitor.ts, src/player3d/StartupReports.ts, scripts/game-monitor.js, scripts/game-monitor.test.js, src/runtime/GameFeed.ts, src/runtime/GamePatch.ts, src/player3d/AutomaticUpdates.ts, src/player3d/PatchSource.ts, src/electron/updateKeys.js, scripts/game-update-key.js, src/runtime/GameUpdate.ts, src/runtime/GameProvenance.ts, src/electron/GameUpdateExport.ts, src/player3d/DesktopUpdates.ts, scripts/smoke-desktop-update.js, src/electron/GameInstaller.ts, build/gameInstallerTools.cjs, src/electron/SaveCompatibility.ts, src/core/export/PlayerBranding.ts, src/electron/DesktopExport.ts, src/electron/GameBranding.ts, src/electron/GamePackager.ts, src/player, scripts/smoke-desktop.js, src/core/export/ExportPresets.ts, src/app/ExportPresetPanel.tsx, src/electron/GameAssetCook.ts, src/electron/GamePackageExport.ts, src/player3d, src/runtime/PackageProfile.ts, src/app/ElectronAPI.ts, scripts/package-game.js, scripts/playerExeEvidence.js, scripts/check-player-exe-evidence.js, scripts/packageSignature.js, scripts/check-package-signature.js, scripts/check-world-partition.js, scripts/smoke-player.js, scripts/smoke-player-blockout.js, scripts/smoke-player-acceptance.js, scripts/smoke-player-startup.js, package.json, src/player3d/UpdateChannels.ts, src/electron/GamePublishing.ts, src/electron/GameUpdatePublish.ts, scripts/publish-game.js, src/core/export/GameRollout.ts, src/player3d/UpdateTrial.ts, src/player3d/updateMenu.js, src/app/GameUpdatePanel.tsx -->
+<!-- describes: src/runtime/rollbackOrder.js, src/runtime/RolloutMonitor.ts, src/player3d/StartupReports.ts, scripts/game-monitor.js, scripts/game-monitor.test.js, src/runtime/GameFeed.ts, src/runtime/GamePatch.ts, src/player3d/AutomaticUpdates.ts, src/player3d/PatchSource.ts, src/electron/updateKeys.js, scripts/game-update-key.js, src/runtime/GameUpdate.ts, src/runtime/GameProvenance.ts, src/electron/GameUpdateExport.ts, src/player3d/DesktopUpdates.ts, scripts/smoke-desktop-update.js, src/electron/GameInstaller.ts, build/gameInstallerTools.cjs, src/electron/SaveCompatibility.ts, src/core/export/PlayerBranding.ts, src/electron/DesktopExport.ts, src/electron/GameBranding.ts, src/electron/GamePackager.ts, src/player, scripts/smoke-desktop.js, src/core/export/ExportPresets.ts, src/app/ExportPresetPanel.tsx, src/electron/GameAssetCook.ts, src/electron/GamePackageExport.ts, src/player3d, src/runtime/PackageProfile.ts, src/app/ElectronAPI.ts, scripts/package-game.js, scripts/playerExeEvidence.js, scripts/check-player-exe-evidence.js, scripts/packageSignature.js, scripts/check-package-signature.js, scripts/check-world-partition.js, scripts/smoke-player.js, scripts/smoke-player-blockout.js, scripts/smoke-player-acceptance.js, scripts/smoke-player-startup.js, package.json, src/player3d/UpdateChannels.ts, src/electron/GamePublishing.ts, src/electron/GameUpdatePublish.ts, scripts/publish-game.js, src/core/export/GameRollout.ts, src/player3d/UpdateTrial.ts, src/player3d/updateMenu.js, src/app/GameUpdatePanel.tsx -->
 <!-- Reviewed 2026-12-19. Version tags now package the editor. Standalone game packaging and its Windows acceptance requirements are unchanged. -->
 <!-- re-read 2026-10-20: the 3D player draws schema 91 fog, particle emitters and light strings through the same buildFrame3D and emitWebGL3D path as the editor. Package version 1 and the EXE evidence gate are unchanged. F1 stays open. -->
 <!-- re-read 2026-10-04: the editor can author save migrations on the document. Provenance stamps null publisher, signature and certificate. check:package-signature fail-closes when any of those are missing. --world-partition attaches a caller-supplied cell table after --stream. The packaged player does not page those cells from the camera. Package version 1 and the EXE evidence gate are unchanged. F1 stays open. -->
@@ -335,7 +335,7 @@ sample and a first stage large enough to hear from players before expanding.
    npm run game:monitor -- resume --id "$ROLLOUT_ID" --db /private/rollouts.sqlite
    ```
 
-A pause stays in effect until an operator resumes. Resume retains lifetime
+By default, only the operator can resume delivery. Each resume keeps lifetime
 counts, starts a fresh sample and rejects late reports from the previous
 window. **The original dates still apply.** If the final date has passed,
 resuming opens the release to everyone. Check the signed schedule first.
@@ -356,6 +356,83 @@ The [service](../scripts/game-monitor.js) stores receipts for deduplication.
 Your proxy may also log network addresses. Set appropriate retention and
 access controls. Anonymous reports can be spoofed and participation varies.
 Use the numbers as a warning signal and investigate before resuming.
+
+### Resume a rollout automatically
+
+For a temporary spike in failed startups, enable **Resume automatically**
+under **Monitor and pause automatically**. Set **Quiet period (minutes)**
+to 1–10,080 and **Maximum automatic resumes** to 1–10. For a single retry
+after an hour, add `--auto-resume 60,1` alongside `--monitor 20,10` and
+`--rollout` when signing the update. Use a current desktop player and
+monitor service. Older players reject schedules with the new policy.
+
+The quiet period starts at the automatic pause. Each new failure in that
+window restarts the timer. Retrying the same receipt has no effect. The
+service saves the deadline and advances the rollout on the first status
+check or report at or after that deadline, including after a restart.
+**Check rollout health…** shows the retry time and how many automatic
+resumes have been used. A new pause after the last retry requires review.
+
+Silence counts as a quiet period. A retry can expose a broken build to a
+larger group if its scheduled share has increased. Use a manual `pause`
+during investigation. It cancels any scheduled retry. Manual `resume`
+keeps the remaining retry allowance unchanged. Neither command can undo
+a signed withdrawal.
+
+### Roll back a release across the fleet
+
+Use this for a confirmed bad monitored update. A pause blocks new installs.
+A fleet rollback also restores a previous build on installations that
+already accepted that exact update. The order applies to one signed
+announcement, including its channel, player mode and predecessor. Repeat
+for any other affected announcements. **Withdrawal is permanent.**
+
+Upgrade all monitor processes sharing the database first. Existing counts
+and holds survive the upgrade. Re-register announcements created with the
+older service once to attach the public verification key.
+
+1. In **Desktop game update**, select the matching preset and use
+   **Check rollout health…**. Confirm the version, channel and rollout ID.
+   Choose **Sign fleet rollback…**, select the same signed announcement,
+   confirm the scope and choose the private key. Save the order outside the
+   public site. Signing alone leaves the rollout unchanged.
+2. As an alternative to the editor, sign on the key holder's machine. The
+   signing command works offline and needs no database.
+
+   ```sh
+   npm run game:monitor -- sign-rollback build-1.2/3d-*.json \
+     --preset copper.json --channel stable --sign-key /private/copper.cfkey \
+     --out /private/withdraw-1.2.json
+   ```
+
+3. Transfer only the order to the monitor operator. Use the complete ID
+   from `status` for `ROLLOUT_ID`. On the service host, run
+
+   ```sh
+   npm run game:monitor -- rollback --id "$ROLLOUT_ID" \
+     --authorization /private/withdraw-1.2.json --db /private/rollouts.sqlite
+   npm run game:monitor -- status --db /private/rollouts.sqlite
+   ```
+
+4. Check for `rollback` in the CLI or **Withdrawn · fleet rollback** in the
+   editor. Test a previously updated installation online. Verify the version
+   and load its earlier save. Leave the monitor and the order available to
+   installations that are still offline.
+
+The monitor and the player independently verify the publisher's signature.
+A player with automatic updates enabled checks at launch before displaying
+the installed update. It uses its retained predecessor, falling back to
+the bundled game if necessary. Both save slots are kept. Automatic delivery
+pauses on that installation. A queued withdrawn update is discarded.
+A running session stays open. **Game → Check for updates…** can offer a
+rollback with confirmation, including when automatic checks are off.
+
+An unreachable service or an invalid order cannot force a downgrade.
+Players that previously received a valid withdrawal remember it locally.
+Only updated desktop players that recorded the signed announcement at
+installation can follow these orders. Bundled games, manually loaded files,
+old installation slots without a receipt and unrelated channels are outside
+this mechanism. Startup reporting remains optional.
 
 ### Publish signed updates
 

@@ -1,6 +1,6 @@
 # PLANNED-FIXES.md — Reconciled (fix-all pass complete)
 
-<!-- Reviewed 2026-12-30. Schemas 95 and 96 add optional model detail settings and single or compound hulls. Schema 98 extends rig settings with joint overrides and ragdolls. Schema 97 adds optional skeletal detail and bone boxes. Existing shapes survive migration. The fix counts below describe the original pass. -->
+<!-- Reviewed 2026-12-30. Schemas 95 and 96 add optional model detail settings and single or compound hulls. Schema 98 extends rig settings with joint overrides and ragdolls. Schema 97 adds optional skeletal detail and bone boxes. Schema 99 adds optional ragdoll contacts. Existing shapes survive migration. The fix counts below describe the original pass. -->
 <!-- Reviewed 2026-12-26. Schemas 93 and 94 add optional prefab metadata and asset import settings. Conflict choices are transient and export presets are separate files. Optional collider centers preserve the original pivot default. The historical fixes below are unchanged. -->
 
 > **A HISTORICAL RECORD of the fix-all pass completed 2026-07-23**, kept for what it

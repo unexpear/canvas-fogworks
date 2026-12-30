@@ -21,7 +21,7 @@
 <!-- re-read 2026-08-10 for schema 64: `Node.className` and `Node.userData` are documented
      below. The earlier note stands — the rectangle gesture added no field. -->
 
-> 🔒 Frozen contract · schema v98 (app v0.0.5). Types are in `src/core/document/`.
+> 🔒 Frozen contract · schema v99 (app v0.0.5). Types are in `src/core/document/`.
 
 Schema 86 adds optional `Node.spatial3d.blockout`: editable box/wall/ramp dimensions, stair
 count, or room thickness/ceiling. Geometry buffers are derived, not persisted. Dimensions are
@@ -129,6 +129,15 @@ from the established 2D transform and deformation mesh contracts.
 Asset `source` values are bounded, normalized project-relative paths. They are provenance for
 reimport, not identity; scene references use `Asset3D.id`. References are allowed to be unresolved
 so an asset removal leaves an inert component rather than a document that cannot be opened.
+
+### Ragdoll contacts (schema 99)
+
+The optional booleans `selfCollision` and `dynamicContacts` live inside
+`collider.ragdoll` on a `bones` collider. Absent values mean off. Migration
+from schema 98 preserves the original contact behavior. Linked neighbors
+remain exempt from self-collision. Two active ragdolls exchange impulses
+only when both enable dynamic contacts. See [ragdoll physics](3D-FOUNDATION.md#ragdoll-physics).
+Progress v7 continues to store joint poses and velocities.
 
 ### Bone overrides and ragdolls (schema 98)
 

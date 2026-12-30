@@ -61,10 +61,16 @@ const ragdollInputs = [
     ["limitDegrees", "Joint limit (°)", 180]
 ] as const;
 
+const ragdollContacts = [
+    ["selfCollision", "Self-collision", "Directly connected boxes can overlap. Other boxes push apart."],
+    ["dynamicContacts", "Dynamic body contacts", "Exchange impulses with dynamic bodies. To collide two ragdolls, enable this on both."]
+] as const;
+
 function RagdollFields({ settings, apply }: { settings: RagdollSettings; apply(next: RagdollSettings): void }) {
     const [draft, setDraft] = React.useState(settings);
     const error = ragdollSettingsError(draft);
-    const dirty = ragdollInputs.some(([key]) => settings[key] !== draft[key]) || !!settings.onVelocity !== !!draft.onVelocity;
+    const dirty = ragdollInputs.some(([key]) => settings[key] !== draft[key]) || !!settings.onVelocity !== !!draft.onVelocity ||
+        ragdollContacts.some(([key]) => !!settings[key] !== !!draft[key]);
     return <>
         <label style={labelStyle}>
             <input type="checkbox" aria-label="Wait for velocity command" checked={!!draft.onVelocity}
@@ -80,6 +86,17 @@ function RagdollFields({ settings, apply }: { settings: RagdollSettings; apply(n
                     style={{ ...selectStyle, boxSizing: "border-box" }} />
             </label>)}
         </div>
+        {ragdollContacts.map(([key, label, hint]) => <div key={key}>
+            <label style={labelStyle}>
+                <input type="checkbox" aria-label={label} checked={!!draft[key]} onChange={e => {
+                    const next = { ...draft };
+                    if (e.target.checked) next[key] = true;
+                    else delete next[key];
+                    setDraft(next);
+                }} /> {label}
+            </label>
+            {draft[key] && <small>{hint}</small>}
+        </div>)}
         {error && <small role="alert" style={{ color: "#ffc298" }}>{error}</small>}
         <button type="button" style={selectStyle} disabled={!dirty || !!error} onClick={() => apply(draft)}>Apply ragdoll settings</button>
         <small>Play simulates enabled boxes with the full skeleton at all distances.</small>

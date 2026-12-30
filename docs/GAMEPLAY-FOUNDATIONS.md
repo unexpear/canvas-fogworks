@@ -78,9 +78,15 @@ By default the boxes share one response. Disable a box to exclude it from
 contacts and triggers. Ordinary movement allows up to 64 substeps per tick.
 
 For a fall on impact, enable [Ragdoll physics](3D-FOUNDATION.md#ragdoll-physics)
-and **Wait for velocity command** in the schema 98 inspector. Set the actor's
+and **Wait for velocity command** in the 3D inspector. Set the actor's
 velocity in the hit event. The command starts the delay before the enabled
 boxes move as linked bodies. Ragdolls take up to eight substeps per tick.
+**Self-collision** separates limbs that have no direct joint between them.
+Enable **Dynamic body contacts** to push a crate or receive an impulse.
+Two ragdolls need this setting on both actors. A hit can fire contact
+events even when the solver has already separated the pair.
+Saving preserves ragdoll poses and velocities. Ordinary actors retain their
+checkpoint rules. A crate can return to its authored position on load.
 Trigger events still depend on overlap at the sampled position. A thin trigger can be
 crossed between samples.
 

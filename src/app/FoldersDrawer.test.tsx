@@ -352,6 +352,7 @@ describe("SHELL-001 extracted folders drawer", () => {
 
     it("edits the rollout for this release and refuses non-increasing or incomplete stages", async () => {
         const api = { pickFolder: jest.fn().mockResolvedValue("out"), exportGameUpdate: jest.fn().mockResolvedValue(null),
+            signRolloutRollback: jest.fn().mockResolvedValue(true),
             checkRollout: jest.fn().mockResolvedValue({ state: "automatic", epoch: 1, id: "a".repeat(64), mode: "3d",
                 healthy: 18, failed: 2, recent: 20, recentFailed: 2, triggerFailures: 2, version: "1.2.0", channel: "beta",
                 rollout: { initial: 10, stages: [{ at: "2030-09-02T13:00Z", percent: 100 }], monitor: { sampleSize: 20, failurePercent: 10 } } }) };
@@ -390,13 +391,35 @@ describe("SHELL-001 extracted folders drawer", () => {
         await enter("Pause at failure rate (%)", "15");
         await click(submit);
         expect(api.exportGameUpdate.mock.calls[1][10].monitor).toEqual({ sampleSize: 40, failurePercent: 15 });
+        await click(control("Resume automatically"));
+        await enter("Quiet period (minutes)", "0");
+        expect(submit.disabled).toBe(true);
+        await enter("Quiet period (minutes)", "120");
+        await enter("Maximum automatic resumes", "11");
+        expect(submit.disabled).toBe(true);
+        await enter("Maximum automatic resumes", "2");
+        await click(submit);
+        expect(api.exportGameUpdate.mock.calls[2][10].monitor.resume).toEqual({ minutes: 120, maxAttempts: 2 });
         await click(buttonNamed(host, "Check rollout health…"));
         expect(host.textContent).toContain("Paused automatically");
         expect(host.textContent).toContain("2 of 20 (10.0%)");
         expect(host.textContent).toContain("v1.2.0 · 3D · beta");
+        await click(buttonNamed(host, "Sign fleet rollback…"));
+        expect(api.signRolloutRollback).toHaveBeenCalledWith(expect.objectContaining({ title: "Copper" }), "a".repeat(64));
+        expect(host.textContent).toContain("Order saved");
+        const data = await api.checkRollout();
+        api.checkRollout.mockResolvedValueOnce({ ...data, resumes: 1, resumeAt: Date.now() + 60000,
+            rollout: { ...data.rollout, monitor: { ...data.rollout.monitor, resume: { minutes: 120, maxAttempts: 2 } } } });
+        await click(buttonNamed(host, "Check rollout health…"));
+        expect(host.textContent).toContain("Automatic resumes · 1 of 2");
+        expect(host.textContent).toContain("Next retry");
+        api.checkRollout.mockResolvedValueOnce({ ...data, state: "rollback" });
+        await click(buttonNamed(host, "Check rollout health…"));
+        expect(host.textContent).toContain("Withdrawn · fleet rollback");
+        expect(host.textContent).not.toContain("Sign fleet rollback");
         await click(control("Staged rollout"));
         await click(submit);
-        expect(api.exportGameUpdate.mock.calls[2][10]).toBeUndefined();
+        expect(api.exportGameUpdate.mock.calls[3][10]).toBeUndefined();
     });
 
     it("exports updates only with valid branding and confines the previous build to the native picker or a game ID", async () => {

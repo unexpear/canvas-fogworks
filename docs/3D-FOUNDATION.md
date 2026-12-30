@@ -108,18 +108,33 @@ after changing the rig, especially when reordering unnamed joints.
    inherits the actor's velocity when the countdown ends.
 3. Adjust **Gravity** (0–200 units/s² downward, default 9.81), **Damping**
    (0–20 per second, default 1) and **Joint limit** (0–180°, default 90°).
-   Click **Apply ragdoll settings** and test in Play. A smaller angle
-   keeps each joint closer to its orientation at activation.
+   A smaller angle keeps each joint closer to its orientation at activation.
+4. Turn on **Self-collision** to stop limbs passing through the torso
+   or each other. Directly linked boxes can still overlap at joints.
+   Check the pose at activation. Shrink or offset overlapping boxes if
+   they push the character apart as soon as the simulation starts.
+5. Turn on **Dynamic body contacts** to let a falling character push a
+   crate or be knocked aside by a moving player. Give the other actor
+   a collider and set **Runtime entity → Body** to **dynamic**. To let
+   two active ragdolls collide, enable this option on **both** placements.
+6. Click **Apply ragdoll settings** and test in Play. Both contact
+   options start off and work independently.
 
 Each enabled box links to its nearest enabled ancestor. Disable a box to
 skip that joint. The actor follows the first root. Active ragdolls use
 the full skeleton at every distance so rendering and contacts share the
-same joint transforms. Triangle LODs still apply. The solver handles
-contacts against static solids and reports trigger overlaps. Self-collision
-and impacts against other dynamic bodies or ragdolls are unsupported.
+same joint transforms. Triangle LODs still apply. The solver checks static
+solids and reports overlaps with goal and deadly triggers.
+Each link and each ordinary dynamic body has unit mass. An impact can
+turn a link. Ordinary bodies translate without rotating. For collisions
+between actors, the higher restitution controls the bounce.
+
 The solver takes up to eight substeps per tick and reports when it
-limits speed. Test thin walls and fast throws. Respawn the player at a
-checkpoint or restart Play to reset the simulation.
+limits speed. It considers up to 8,192 potential ragdoll contact pairs
+per tick. If that limit appears in diagnostics, reduce the number of
+active boxes or spread out crowded actors. Test thin walls and fast
+throws. Respawn the player at a checkpoint or restart Play to reset
+the simulation.
 
 Saving with a waiting, delayed or active ragdoll in the current level
 or a visited level uses progress format 7. It preserves the countdown,
@@ -180,7 +195,9 @@ instance creates a local override. Apply the edit to the prefab to share it,
 or keep the override for just that instance. Rebuild the game and check save
 compatibility when changing collision in a released level.
 
-Schema 98 adds optional ragdoll settings to `bones` colliders.
+Schema 99 adds optional `selfCollision` and `dynamicContacts` booleans.
+Earlier projects retain their original static contact behavior.
+Schema 98 introduced optional ragdoll settings on `bones` colliders.
 Schema 97 introduced `bones` colliders. Each box stores its glTF node index,
 optional name, center, half-extents, rest transform and optional disabled
 flag. Loading a checkpoint rebuilds the boxes at the resumed level's first
@@ -448,8 +465,9 @@ parts still use their full world transforms. With `gravity3d` or `restitution3d`
 resolves penetration and stops after a pass with no corrections. Without either field,
 axis-by-axis movement also takes smaller steps near static colliders to reduce tunneling.
 When a move would need more than 64 substeps, the runtime limits movement and reports it.
-Dynamic-body impulses, joints, angular dynamics and a production character controller
-remain open. See [Production workflows](PRODUCTION-WORK.md).
+[Ragdolls](#ragdoll-physics) support joints, rotation and two-way impacts.
+Impulse exchange between two ordinary dynamic bodies, general-purpose joints
+and a production character controller remain open. See [Production workflows](PRODUCTION-WORK.md).
 
 1. Keep `Transform2D` and `Transform3D` distinct. A 2D field must not acquire
    a new meaning merely because a 3D viewport exists.
@@ -552,7 +570,7 @@ digests have unit coverage and are wired into 3D play mode. Rotated-box SAT and 
 bounded CPU skinning and opt-in gravity/restitution are delivered. Destination level meshes,
 material textures and HDR environments now stage before runtime publication; failed or late loads
 cannot replace the current runtime. Authoring asset libraries remain independent. A pluggable
-physics backend, dynamic-body impulses and production character control remain later fidelity work.
+physics backend, general rigid-body dynamics and production character control remain later fidelity work.
 
 In editor Play and the [standalone player](STANDALONE-PLAYER.md#controls-and-lifecycle),
 the left stick and on-screen stick drive movement on X/Z. Both produce digital directions.

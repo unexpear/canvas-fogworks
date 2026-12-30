@@ -12,7 +12,8 @@ import { request, announcementFile, ANNOUNCEMENT_LIMIT, verifyAnnouncement, veri
 import { UPDATE_LIMIT, type GameUpdate } from "../runtime/GameUpdate";
 import { isGamePatch } from "../runtime/GamePatch";
 import type { DesktopUpdates } from "./DesktopUpdates";
-import { readMonitor, type MonitorSnapshot } from "../runtime/RolloutMonitor";
+import { monitorId, readMonitor, type MonitorSnapshot } from "../runtime/RolloutMonitor";
+const { verifyRollback } = require("../runtime/rollbackOrder");
 
 const { readBounded } = require("../electron/readBounded") as {
     readBounded(file: string, max: number, reason?: string): Promise<Buffer>
@@ -61,6 +62,36 @@ export class AutomaticUpdates {
 
     private current() { return { ...this.store.original, ...this.store.current }; }
 
+    /** A signed withdrawal is terminal for one release only. Retain the proof
+     * through a crash or offline restart. Local filenames alone confer no authority. */
+    private async status(release: Announcement, signal: AbortSignal) {
+        const id = monitorId(release);
+        const dir = await this.store.checkedDirectory();
+        const name = join(dir, "withdrawn-" + id);
+        const proof = await readLocal(name, 88).catch(() => null);
+        if (proof && verifyRollback(this.feed.publicKey, id, proof.toString())) return { state: "rollback" as const };
+        const result = await readMonitor(this.feed, release, signal, this.fetcher);
+        signal.throwIfAborted();
+        if (result.state === "rollback") {
+            await this.store.checkedDirectory();
+            await fs.writeFile(name, result.rollbackSignature!, { flag: "wx", mode: 0o600, flush: true }).catch(() => {});
+        }
+        return result;
+    }
+
+    /** Failure to reach the service must never downgrade an installed game.
+     * An explicit in-session check can reach the feed even with automatic updates off. */
+    async withdrawn(release: Announcement, manual = false, signal = new AbortController().signal) {
+        try {
+            if (!manual && !await this.enabled()) return false;
+            const result = await this.status(release, signal);
+            return result.state === "rollback";
+        } catch {
+            signal.throwIfAborted();
+            return false;
+        }
+    }
+
     /** Repeat after a native confirmation dialog and on every queued launch.
      * A missing monitor can only defer a signed update, never disable it locally. */
     async admission(announcement: Buffer, signal = new AbortController().signal): Promise<boolean | MonitorSnapshot> {
@@ -80,11 +111,17 @@ export class AutomaticUpdates {
         }
         if (!plan.monitor) return true;
         try {
-            const monitor = await readMonitor(this.feed, release, signal, this.fetcher);
+            const monitor = await this.status(release, signal);
             signal.throwIfAborted();
             if (monitor.state === "active") return monitor;
-            this.rolloutStatus = label + "Rollout paused " +
-                (monitor.state === "automatic" ? "after startup failures" : "by the publisher");
+            if (monitor.state === "rollback") {
+                this.rolloutStatus = label + "Withdrawn by the publisher";
+                await this.discard().catch(() => {});
+            } else {
+                this.rolloutStatus = label + "Rollout paused " +
+                    (monitor.state === "automatic" ? "after startup failures" : "by the publisher") +
+                    (monitor.resumeAt ? " · Retry after " + new Date(monitor.resumeAt).toLocaleString() : "");
+            }
         } catch {
             signal.throwIfAborted();
             this.rolloutStatus = label + "Waiting for rollout status";

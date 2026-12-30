@@ -4,7 +4,8 @@
  */
 
 export type RolloutStage = { percent: number; at: string };
-export type MonitorPolicy = { sampleSize: number; failurePercent: number };
+export type ResumePolicy = { minutes: number; maxAttempts: number };
+export type MonitorPolicy = { sampleSize: number; failurePercent: number; resume?: ResumePolicy };
 export type GameRollout = { initial: number; stages: readonly RolloutStage[]; monitor?: MonitorPolicy };
 export const MAX_ROLLOUT_STAGES = 7;
 
@@ -17,15 +18,30 @@ function fields(value: unknown, a: string, b: string, optional?: string): Record
     return value as Record<string, unknown>;
 }
 
+function parseResumePolicy(input: unknown): ResumePolicy {
+    const { minutes, maxAttempts } = fields(input, "minutes", "maxAttempts");
+    if (typeof minutes !== "number" || !Number.isInteger(minutes) || minutes < 1 || minutes > 10080)
+        throw new Error("Choose a quiet period of 1 to 10,080 whole minutes.");
+    if (typeof maxAttempts !== "number" || !Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 10)
+        throw new Error("Choose 1 to 10 automatic resumes per release.");
+    return { minutes, maxAttempts };
+}
+
+export function parseResumeFlag(input: string): ResumePolicy {
+    const match = /^(\d{1,5}),(\d{1,2})$/.exec(input);
+    if (!match) throw new Error("Use --auto-resume 60,1 for one retry after 60 minutes without a failure report.");
+    return parseResumePolicy({ minutes: Number(match[1]), maxAttempts: Number(match[2]) });
+}
+
 export function parseMonitorPolicy(input: unknown): MonitorPolicy {
-    const { sampleSize, failurePercent } = fields(input, "sampleSize", "failurePercent");
+    const { sampleSize, failurePercent, resume } = fields(input, "sampleSize", "failurePercent", "resume");
     if (typeof sampleSize !== "number" || !Number.isInteger(sampleSize) || sampleSize < 2 || sampleSize > 10000) {
         throw new Error("Choose a sample of 2 to 10,000 startup reports.");
     }
     if (typeof failurePercent !== "number" || !Number.isInteger(failurePercent) || failurePercent < 1 || failurePercent > 100) {
         throw new Error("Choose a whole failure percentage from 1 to 100.");
     }
-    return { sampleSize, failurePercent };
+    return { sampleSize, failurePercent, ...(resume !== undefined && { resume: parseResumePolicy(resume) }) };
 }
 
 export function parseMonitorFlag(input: string): MonitorPolicy {
@@ -89,5 +105,6 @@ export function rolloutSummary(plan: GameRollout, now = Date.now()): string {
         .map(s => `${s.percent}% on ${s.at.replace("T", " ").replace("Z", " UTC")}`);
     const policy = plan.monitor;
     return "Staged rollout · " + [current + "% now", ...future].join(" → ") +
-        (policy ? ` · Pause at ${policy.failurePercent}% failures in the last ${policy.sampleSize} reports` : "");
+        (policy ? ` · Pause at ${policy.failurePercent}% failures in the last ${policy.sampleSize} reports` : "") +
+        (policy?.resume ? ` · Resume after ${policy.resume.minutes} min without new failures (limit ${policy.resume.maxAttempts})` : "");
 }

@@ -10,7 +10,7 @@ import { nodeMatrix } from "../import/Gltf";
 import { interact3D } from "../runtime/Gameplay3D";
 import { queryCollisions3D, stepWorld3D, world3DFrom } from "../runtime/World3D";
 import { gameplayFixture } from "../tests/fixtures/GameplayFixture";
-import { BoneCollider3D, boneSampler3D } from "./BoneCollision3D";
+import { BoneCollider3D, boneSampler3D, DEFAULT_RAGDOLL } from "./BoneCollision3D";
 import { convexInnerRadius, convexMeshError } from "./ConvexCollider3D";
 import { fitMeshCollider3D } from "./MeshCollision3D";
 import { buildFrame3D } from "../../renderer/Scene3D";
@@ -172,6 +172,27 @@ test("invalid bone bindings cannot enter saved documents or be fitted on static 
         const saved = JSON.parse(serializeDocument(doc));
         saved.document.nodes.lever.spatial3d = bad;
         expect(() => deserializeDocument(JSON.stringify(saved))).toThrow(/bone/i);
+    }
+});
+
+test("ragdoll contacts opt in separately and reject non-boolean settings on load", () => {
+    const { doc, spatial } = level();
+    const collider = spatial.collider as BoneCollider3D;
+    collider.ragdoll = { ...DEFAULT_RAGDOLL };
+    const legacy = JSON.parse(serializeDocument(doc));
+    legacy.version = "98";
+    expect(deserializeDocument(JSON.stringify(legacy)).nodes.get("lever")!.spatial3d!.collider).toEqual(collider);
+    for (const settings of [{ selfCollision:true }, { dynamicContacts:true }, { selfCollision:false, dynamicContacts:false }]) {
+        collider.ragdoll = { ...DEFAULT_RAGDOLL, ...settings };
+        const saved = deserializeDocument(serializeDocument(doc));
+        expect(saved.nodes.get("lever")!.spatial3d!.collider).toEqual(collider);
+    }
+    for (const field of ["selfCollision","dynamicContacts"]) {
+        for (const bad of [0, null, "false", {}]) {
+            const saved = JSON.parse(serializeDocument(doc));
+            saved.document.nodes.lever.spatial3d.collider.ragdoll[field] = bad;
+            expect(() => deserializeDocument(JSON.stringify(saved))).toThrow(/ragdoll/i);
+        }
     }
 });
 

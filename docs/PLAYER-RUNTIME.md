@@ -20,7 +20,11 @@ checks a signed schedule before fetching content and on queued activation.
 [Automatic rollback](STANDALONE-PLAYER.md#automatic-rollback) monitors the
 first 30 seconds after installation and can restore the previous build after
 an interrupted launch. The game renderer has no access to the rollout seed.
-Publishers can [monitor startup outcomes and pause a rollout](STANDALONE-PLAYER.md#monitor-and-pause-a-rollout).
+Publishers can [pause or automatically resume delivery](STANDALONE-PLAYER.md#resume-a-rollout-automatically).
+For a [fleet rollback](STANDALONE-PLAYER.md#roll-back-a-release-across-the-fleet),
+the native host checks the installed announcement and the publisher's signed
+order before opening the game. It restores the retained predecessor or
+the bundled build. Both save slots survive.
 
 In 3D, the host supplies decoded mesh motion to the simulation when creating
 or restoring the world. The player derives reduced palettes from model import

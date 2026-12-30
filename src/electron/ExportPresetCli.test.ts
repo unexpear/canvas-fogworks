@@ -205,6 +205,13 @@ test("publish a channel build to a static site and retry without a signing key",
     }
     expect(args("--monitor", "25,8", "--rollout", schedule, "--sign-key", key, "--update-from", from)
         .rollout.monitor).toEqual({ sampleSize: 25, failurePercent: 8 });
+    expect(() => args("--auto-resume", "60,1")).toThrow(/--monitor/);
+    for (const value of ["0,1", "10081,1", "1,0", "1,11", "3", "-1,3", "2.5,1", "1,2,3"]) {
+        expect(() => args("--auto-resume", value)).toThrow(/minutes|resume/);
+    }
+    expect(() => args("--auto-resume", "1,1", "--auto-resume", "2,1")).toThrow(/only one/);
+    expect(args("--auto-resume", "60,2", "--rollout", schedule, "--monitor", "25,8", "--update-from", from, "--sign-key", key)
+        .rollout.monitor.resume).toEqual({ minutes: 60, maxAttempts: 2 });
     expect(() => args("--rollout")).toThrow(/Missing rollout/);
     expect(() => args("--rollout", schedule)).toThrow(/--sign-key/);
     expect(() => args("--rollout", schedule, "--rollout", schedule)).toThrow(/only one/);

@@ -60,6 +60,24 @@ function RolloutFields({ plan, change, error, disabled }: {
             </label>)}
             <small>Requires a monitored player and the game:monitor service at the feed. Updates wait while it is offline.
                 Players choose whether to report. The threshold applies after a full sample.</small>
+            <label style={{ display: "block", marginTop: 8 }}>
+                <input type="checkbox" aria-label="Resume automatically" checked={!!plan.monitor.resume}
+                    onChange={e => change({ ...plan, monitor: { ...plan.monitor!,
+                        resume: e.target.checked ? { minutes: 60, maxAttempts: 1 } : undefined } })} />
+                Resume automatically
+            </label>
+            {plan.monitor.resume && <>
+                {(["minutes", "maxAttempts"] as const).map(field => <label key={field}>
+                    {field === "minutes" ? "Quiet period (minutes)" : "Maximum automatic resumes"}
+                    <input style={control} type="number" min={1} max={field === "minutes" ? 10080 : 10}
+                        aria-label={field === "minutes" ? "Quiet period (minutes)" : "Maximum automatic resumes"}
+                        value={Number.isFinite(plan.monitor!.resume![field]) ? plan.monitor!.resume![field] : ""}
+                        onChange={e => change({ ...plan, monitor: { ...plan.monitor!, resume: {
+                            ...plan.monitor!.resume!, [field]: e.target.valueAsNumber } } })} />
+                </label>)}
+                <small>Each new failure restarts the timer. Even silence allows a retry at the current scheduled percentage.
+                    Manual pauses stay in place.</small>
+            </>}
         </>}
         <div style={{ marginTop: 6 }}>
             {error ? <small role="alert" style={{ color: "#ffbfab" }}>{error}</small> : <small>{rolloutSummary(plan)}</small>}
@@ -68,30 +86,41 @@ function RolloutFields({ plan, change, error, disabled }: {
     </fieldset>;
 }
 
-function RolloutHealth({ branding, disabled, check }: {
+function RolloutHealth({ branding, disabled, check, signRollback }: {
     branding: GameBranding; disabled: boolean; check: ElectronAPI["checkRollout"];
+    signRollback?: ElectronAPI["signRolloutRollback"];
 }) {
     const [result, setResult] = useState<Awaited<ReturnType<typeof check>>>();
     const [busy, setBusy] = useState(false);
     const [failure, setFailure] = useState("");
     const [time, setTime] = useState("");
+    const [signed, setSigned] = useState(false);
     async function inspect() {
         setBusy(true);
         setFailure("");
         try {
             const data = await check(branding);
-            if (data) { setResult(data); setTime(new Date().toLocaleString()); }
+            if (data) { setResult(data); setTime(new Date().toLocaleString()); setSigned(false); }
         } catch (error) { setResult(null); setFailure((error as Error).message); }
+        finally { setBusy(false); }
+    }
+    async function sign() {
+        if (!result || !signRollback || result.state === "rollback") return;
+        setBusy(true);
+        setFailure("");
+        try { setSigned(await signRollback(branding, result.id)); }
+        catch (error) { setFailure((error as Error).message); }
         finally { setBusy(false); }
     }
     const policy = result?.rollout.monitor;
     return <>
         <button type="button" style={control} disabled={busy || disabled} onClick={inspect}>
-            {busy ? "Checking…" : "Check rollout health…"}</button>
+            Check rollout health…</button>
         {failure && <small role="alert">{failure}</small>}
         {result && policy && <section role="status" style={{ padding: 8, background: "#19192a", borderRadius: 5 }}>
             <strong style={{ color: result.state === "active" ? "#9de8ca" : "#ffbfab" }}>
-                {result.state === "active" ? "Active" : result.state === "automatic" ? "Paused automatically" : "Paused by operator"}
+                {{ active: "Active", automatic: "Paused automatically", manual: "Paused by operator",
+                    rollback: "Withdrawn · fleet rollback" }[result.state]}
             </strong>
             <div>v{result.version} · {result.mode.toUpperCase()} · {result.channel ?? "Default channel"}</div>
             <div>{result.healthy} healthy · {result.failed} failed</div>
@@ -99,18 +128,28 @@ function RolloutHealth({ branding, disabled, check }: {
                 {result.recent > 0 && ` (${(100 * result.recentFailed / result.recent).toFixed(1)}%)`}</div>
             <progress aria-label="Startup reports collected" style={{ width: "100%" }} max={policy.sampleSize} value={result.recent} />
             {result.state === "automatic" && <div>Paused after {result.triggerFailures} failures in {policy.sampleSize} reports.</div>}
+            {policy.resume && <div>Automatic resumes · {result.resumes ?? 0} of {policy.resume.maxAttempts}</div>}
+            {result.resumeAt && <div>Next retry · {new Date(result.resumeAt).toLocaleString()}</div>}
+            {result.state === "automatic" && !result.resumeAt && <div>Requires operator review</div>}
             <small>{rolloutSummary(result.rollout)}</small>
             <div><small>Checked {time} · Window {result.epoch}</small></div>
             <details><summary>Rollout ID</summary><code style={{ userSelect: "all" }}>{result.id}</code></details>
+            {result.state === "rollback" ? <small>Delivery stopped permanently. Supported players restore a prior version on their next online launch with automatic updates enabled.</small>
+                : signRollback && <>
+                    <button type="button" style={control} disabled={busy || disabled} onClick={sign}>Sign fleet rollback…</button>
+                    <small>{signed ? "Order saved. Apply it on your monitor host with game:monitor rollback."
+                        : "Create an offline order for this release. Apply it separately on the monitor host."}</small>
+                </>}
         </section>}
     </>;
 }
 
-export function GameUpdatePanel({ branding, stream, disabled, onExport, checkRollout }: {
+export function GameUpdatePanel({ branding, stream, disabled, onExport, checkRollout, signRollback }: {
     branding?: GameBranding;
     stream: boolean;
     disabled: boolean;
     checkRollout?: ElectronAPI["checkRollout"];
+    signRollback?: ElectronAPI["signRolloutRollback"];
     onExport: (mode: "2d" | "3d", fromId: string, incremental: boolean, publish?: PublishTarget, rollout?: GameRollout) => void;
 }) {
     const [from, setFrom] = useState("");
@@ -168,7 +207,7 @@ export function GameUpdatePanel({ branding, stream, disabled, onExport, checkRol
                     </label>
                     <small>Feed · {address}</small>
                     {checkRollout && <RolloutHealth key={JSON.stringify([address, branding.title, branding.version, branding.updates?.publicKey])}
-                        branding={branding} check={checkRollout} disabled={disabled} />}
+                        branding={branding} check={checkRollout} signRollback={signRollback} disabled={disabled} />}
                     <small>{publish === "https" ? "Confirm the destination to upload and verify files. Requires a server supporting conditional PUT."
                         : publish === "folder" ? "Choose the site root separately. Named channels use a subfolder."
                         : "Sign with the matching .cfkey. Upload the game files first and the signed JSON last."}</small>

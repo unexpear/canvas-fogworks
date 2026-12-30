@@ -20,7 +20,7 @@ the game packaging and linked-level budgets.
 
 **Project format 95** adds per-mesh detail settings and convex colliders. Opening an older project does not
 rewrite it. The first in-place desktop upgrade offers a copy or **Back Up and Upgrade**.
-Upgrading `level.vde` saves the exact old file as `level.vde.pre-v98.bak` beside it,
+Upgrading `level.vde` saves the exact old file as `level.vde.pre-v99.bak` beside it,
 adding a number if needed. To reopen that version with an older editor, copy the backup
 to a fresh `.vde` name in the same folder. Keep its assets with it. A backup of the
 project file does not include external dependencies.
@@ -296,7 +296,9 @@ can use. Archive each channel's game HTML and streams for the next patch.
 Enable [Staged rollout](STANDALONE-PLAYER.md#staged-rollouts) to increase
 availability on a UTC schedule. [Monitor startup outcomes](STANDALONE-PLAYER.md#monitor-and-pause-a-rollout)
 to pause delivery at a chosen failure rate. Test [automatic rollback](STANDALONE-PLAYER.md#automatic-rollback)
-on a preview channel first. Use **Desktop game update → After signing** to [publish from the editor](STANDALONE-PLAYER.md#publish-signed-updates).
+on a preview channel first. [Automatic resuming](STANDALONE-PLAYER.md#resume-a-rollout-automatically)
+is optional. For a confirmed bad release, [sign a fleet rollback](STANDALONE-PLAYER.md#roll-back-a-release-across-the-fleet).
+Use **Desktop game update → After signing** to [publish from the editor](STANDALONE-PLAYER.md#publish-signed-updates).
 
 ### Brand and export a desktop game
 

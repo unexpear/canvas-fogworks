@@ -18,7 +18,7 @@
      sentence about a grid inheriting an object layer's opacity lived in the code comment, the
      mutant note and ACTION-SYSTEM.md — not here; `TilePlacement` is not part of this surface. -->
 
-> 🔒 Frozen contract · schema v98 (app v0.0.5) · current through gameplay rules, native mesh playback and production workflow seams. The public surface each layer depends on.
+> 🔒 Frozen contract · schema v99 (app v0.0.5) · current through gameplay rules, native mesh playback and production workflow seams. The public surface each layer depends on.
 
 `ProjectSession` owns acknowledged saves and recovery; `stepGameplay` is shared by the editor and offline 2D player. `readGltfMotion`/`sampleGltfMotion` handle bounded imported TRS/skin playback, and `contact3D` supplies oriented collision contacts. Current scope and limits: [Production workflows](PRODUCTION-WORK.md).
 
@@ -2787,6 +2787,7 @@ interface ElectronAPI {
                     mode: "2d" | "3d", fonts?: { data: string }[], stream?: boolean,
                     installer?: boolean): Promise<GameExportResult>;
   gameUpdateKey(action: "create" | "select"): Promise<string | null>;
+  signRolloutRollback(branding: GameBranding, id: string): Promise<boolean>;
   checkRollout(branding: GameBranding): Promise<Awaited<ReturnType<typeof inspectRollout>> | null>;
   exportGameUpdate(folder: string, content: string, project: string | null, options: GameExportOptions,
                    mode: "2d" | "3d", fromId: string,
@@ -2900,7 +2901,7 @@ type Download = { name: string; bytes: number; sha256: string };
 type GameRollout = {
   initial: number;
   stages: readonly { percent: number; at: string }[];
-  monitor?: { sampleSize: number; failurePercent: number };
+  monitor?: { sampleSize: number; failurePercent: number; resume?: { minutes: number; maxAttempts: number } };
 };
 type Announcement = {
   format: "canvas-fogworks-game-feed-v1" | "canvas-fogworks-game-feed-v2" | "canvas-fogworks-game-feed-v3";
@@ -2928,6 +2929,15 @@ a payload and on queued activation. Version 3 also requires a fresh active
 response from `rollouts/<sha256-of-release>?check=<random-hex>` at the feed.
 `checkRollout` verifies the chosen signed file against the preset and reads
 the same aggregate counters. Cancellation returns `null`.
+The optional signed [resume policy](STANDALONE-PLAYER.md#resume-a-rollout-automatically)
+allows 1–10 retries after 1–10,080 minutes of quiet. The service returns
+`resumes` and, while an automatic retry is scheduled, `resumeAt` in Unix
+milliseconds. The terminal `rollback` state requires a valid Ed25519
+`rollbackSignature` over the [withdrawal message](../src/runtime/rollbackOrder.js)
+for this exact release. `signRolloutRollback` rechecks the selected announcement,
+asks for confirmation and saves an order locally. It returns false on cancellation.
+The [operator](STANDALONE-PLAYER.md#roll-back-a-release-across-the-fleet) applies
+the order on the monitor host.
 
 The base64 signature covers the UTF-8 bytes of `JSON.stringify(release)`.
 Preserve field order. [GameFeed](../src/runtime/GameFeed.ts) checks the signature,
@@ -3187,7 +3197,8 @@ type Collider3D =
     | ({ kind: "convex"; center?: Vec3 } & ConvexMesh3D)
     | { kind: "compound"; center?: Vec3; parts: readonly ConvexMesh3D[]; maxParts?: number }
     | { kind: "bones"; bones: readonly BoneBox3D[];
-        ragdoll?: { delay: number; gravity: number; damping: number; limitDegrees: number; onVelocity?: boolean } };
+        ragdoll?: { delay: number; gravity: number; damping: number; limitDegrees: number; onVelocity?: boolean;
+            selfCollision?: boolean; dynamicContacts?: boolean } };
 interface BoneBox3D {
     joint: number; name?: string; center: Vec3; halfExtents: Vec3;
     rest: readonly number[]; disabled?: boolean;
@@ -3253,6 +3264,8 @@ unreduced skeleton for collision. Skeletal LODs control only visual skinning,
 independently of cooked triangle LODs. [Schema 98](DOCUMENT-SCHEMA.md#bone-overrides-and-ragdolls-schema-98)
 adds per-level joint overrides and optional ragdoll simulation. An active
 ragdoll retains the full skeleton at every distance.
+[Schema 99](DOCUMENT-SCHEMA.md#ragdoll-contacts-schema-99) adds independent
+contact controls for the same actor's limbs and nearby dynamic bodies.
 The cooker preserves the near indices for skinned or morphing meshes.
 Additional levels use the same joint weights and morph targets. Projected
 size comes from the sampled pose.

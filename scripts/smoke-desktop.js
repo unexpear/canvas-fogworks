@@ -42,11 +42,30 @@ function verify() {
                     path.join(path.dirname(executable), "resources", "app"), update, from, to, data, step], folder);
                 assert.match(switched, /UPDATE_ROLLBACK_READY/);
             }
+            if (mode === "2d") verifyFleetRollback(folder, executable, update, from, to);
         }
         console.log("Desktop installers, save checks, signed patch publishing, staged updates, channel switching and automatic rollback passed. Launched branded 2D and streamed 3D games, including 2D progress save and restore.");
     } finally {
         fs.rmSync(folder, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 });
     }
+}
+
+function verifyFleetRollback(folder, executable, update, from, to) {
+    // Independent installation. Confirm the update with a clean exit and
+    // withdraw it on the next launch, without exposing the key to the player.
+    const { createHash, createPrivateKey } = require("node:crypto");
+    const { signRollback } = require("../src/runtime/rollbackOrder");
+    const data = fs.mkdtempSync(path.join(folder, "fleet-player-"));
+    const { release } = JSON.parse(fs.readFileSync(path.join(folder, "site", "2d-" + from + ".json")));
+    const id = createHash("sha256").update(JSON.stringify(release)).digest("hex");
+    const signature = signRollback(createPrivateKey(fs.readFileSync(path.join(folder, "private.cfkey"))), id);
+    for (const step of ["download", "accepted", "withdrawn", "restored"]) {
+        const result = launch(require("electron"), [path.join(__dirname, "smoke-desktop-update.js"),
+            path.join(path.dirname(executable), "resources", "app"), update, from, to, data, step,
+            step === "withdrawn" ? signature : ""], folder);
+        assert.match(result, /UPDATE_ROLLBACK_READY/);
+    }
+    console.log("Fleet rollback passed. Verified both saves and the next offline launch.");
 }
 
 function editor() {

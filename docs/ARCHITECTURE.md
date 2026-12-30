@@ -22,7 +22,7 @@
      not its readers; API-CONTRACTS carries the reader's surface. -->
 
 
-> 🔒 Frozen contract · schema v98 (app v0.0.5). Includes typed gameplay rules, offline 2D delivery, native mesh playback and opt-in oriented 3D contact resolution.
+> 🔒 Frozen contract · schema v99 (app v0.0.5). Includes typed gameplay rules, offline 2D delivery, native mesh playback and opt-in oriented 3D contact resolution.
 
 The file lifecycle is separate from editor history (`ProjectSession`); runtime event/command execution is shared with the standalone player (`GameplaySession`). Imported skeletal buffers remain transient and derive from confined source files, not document history. [Production workflows](PRODUCTION-WORK.md) records the current limits and measurements.
 
@@ -140,7 +140,10 @@ meshes, the renderer can reduce both triangle count and joint count.
 `SkeletalLod` merges compatible weights onto ancestors and retains the source
 rig. Each level can protect or collapse specific joints.
 `Ragdoll3D` captures the activation pose and `RagdollSolver3D` advances the
-links in world space. Rendering, collision and checkpoints share the per-actor
+links in world space. Nearby movers and active rigs that can collide share
+a bounded set of substeps. Self-collision excludes direct joint neighbors.
+The solver reports impacts to gameplay rules after separating the bodies.
+Rendering, collision and checkpoints share the per-actor
 pose. `BoneCollision3D` samples that full rig in the simulation. Static fits
 keep their imported shapes. See [collision generation](3D-FOUNDATION.md#generate-collision-for-imported-3d-models).
 
@@ -157,7 +160,12 @@ a local group assignment before fetching game data. For monitored releases
 `RolloutMonitor` also checks the release's current state on the same HTTPS
 feed. `StartupReports` queues opt-in results. The [SQLite service](../scripts/game-monitor.js)
 deduplicates receipts and pauses the rollout in the transaction that records
-the triggering result. The player main
+the triggering result. An optional signed retry policy sets the earliest
+resume time. The service stores it alongside the number of retries used.
+A [publisher withdrawal](../src/runtime/rollbackOrder.js) is terminal. Each
+monitored install retains its signed announcement alongside the complete
+payload so the desktop player can verify the withdrawal before startup.
+The player main
 process verifies downloads, reconstructs a complete update and stages it
 outside the game installation. On restart, it rechecks the signature, content
 and save compatibility before switching. `UpdateTrial` monitors the newly

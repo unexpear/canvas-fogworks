@@ -230,6 +230,13 @@ describe("SHELL-001 extracted 3D inspector DOM", () => {
         await act(async () => render());
         await act(async () => field("Ragdoll physics").click());
         expect(actor().spatial3d!.collider).toMatchObject({ ragdoll:{gravity:9.81, delay:0} });
+        for (const label of ["Self-collision", "Dynamic body contacts"]) {
+            expect(field(label).checked).toBe(false);
+            await act(async () => field(label).click());
+            expect(button("Apply ragdoll settings").disabled).toBe(false);
+            await act(async () => field(label).click());
+            expect(button("Apply ragdoll settings").disabled).toBe(true);
+        }
         await act(async () => setInputValue(field("Ragdoll Joint limit (°)"),"181"));
         expect(button("Apply ragdoll settings").disabled).toBe(true);
         expect(host.querySelector('[role="alert"]')?.textContent).toContain("180");
@@ -237,8 +244,23 @@ describe("SHELL-001 extracted 3D inspector DOM", () => {
         await act(async () => setInputValue(field("Ragdoll Delay (s)"),"0.4"));
         await act(async () => field("Wait for velocity command").click());
         await act(async () => button("Apply ragdoll settings").click());
-        const ragdoll = { gravity:9.81, damping:1, delay:.4, limitDegrees:45, onVelocity:true };
+        const timing = { gravity:9.81, damping:1, delay:.4, limitDegrees:45, onVelocity:true };
+        await act(async () => field("Self-collision").click());
+        await act(async () => field("Dynamic body contacts").click());
+        expect(actor().spatial3d!.collider).toMatchObject({ ragdoll: timing });
+        expect(actor().spatial3d!.collider).not.toHaveProperty("ragdoll.selfCollision");
+        await act(async () => button("Apply ragdoll settings").click());
+        const ragdoll = { ...timing, selfCollision:true, dynamicContacts:true };
         expect(actor().spatial3d!.collider).toMatchObject({ ragdoll });
+        expect(button("Apply ragdoll settings").disabled).toBe(true);
+        await act(async () => field("Self-collision").click());
+        await act(async () => button("Apply ragdoll settings").click());
+        expect(actor().spatial3d!.collider).not.toHaveProperty("ragdoll.selfCollision");
+        expect(actor().spatial3d!.collider).toHaveProperty("ragdoll.dynamicContacts",true);
+        dispatcher.undo();
+        await act(async () => render());
+        expect(field("Self-collision").checked).toBe(true);
+        expect(field("Dynamic body contacts").checked).toBe(true);
         await act(async () => setInputValue(field("Bone half size x"),"0.5"));
         await act(async () => button("Apply bone box").click());
         expect(actor().spatial3d!.collider).toMatchObject({ ragdoll });

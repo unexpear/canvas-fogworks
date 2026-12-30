@@ -19,15 +19,21 @@ export interface RagdollSettings {
     /** Maximum relative change in orientation from the activation pose. */
     limitDegrees: number;
     onVelocity?: boolean;
+    /** Resolve contacts between boxes on this actor, excluding directly linked pairs. */
+    selfCollision?: boolean;
+    /** Exchange impulses with dynamic bodies and other participating ragdolls. */
+    dynamicContacts?: boolean;
 }
 export const DEFAULT_RAGDOLL: RagdollSettings = { delay: 0, gravity: 9.81, damping: 1, limitDegrees: 90 };
 
 export function ragdollSettingsError(value: unknown): string | null {
     if (!value || typeof value !== "object" || Array.isArray(value) ||
-        Object.keys(value).some(k => !["delay","gravity","damping","limitDegrees","onVelocity"].includes(k)))
+        Object.keys(value).some(k => !["delay","gravity","damping","limitDegrees","onVelocity","selfCollision","dynamicContacts"].includes(k)))
         return "Invalid ragdoll settings.";
     const settings = value as RagdollSettings;
     if (settings.onVelocity !== undefined && typeof settings.onVelocity !== "boolean") return "Invalid ragdoll trigger.";
+    if (settings.selfCollision !== undefined && typeof settings.selfCollision !== "boolean") return "Invalid ragdoll self-collision setting.";
+    if (settings.dynamicContacts !== undefined && typeof settings.dynamicContacts !== "boolean") return "Invalid ragdoll dynamic contact setting.";
     for (const [key, label, max] of [
         ["delay","Delay",3600], ["gravity","Gravity",200], ["damping","Damping",20], ["limitDegrees","Joint angle",180]
     ] as const) {
