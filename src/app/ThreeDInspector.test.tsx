@@ -227,6 +227,34 @@ describe("SHELL-001 extracted 3D inspector DOM", () => {
         ] });
         dispatcher.undo();
         expect(actor().spatial3d!.collider).toMatchObject({ bones:[{disabled:true},{halfExtents:{x:.01}}] });
+        await act(async () => render());
+        await act(async () => field("Ragdoll physics").click());
+        expect(actor().spatial3d!.collider).toMatchObject({ ragdoll:{gravity:9.81, delay:0} });
+        await act(async () => setInputValue(field("Ragdoll Joint limit (°)"),"181"));
+        expect(button("Apply ragdoll settings").disabled).toBe(true);
+        expect(host.querySelector('[role="alert"]')?.textContent).toContain("180");
+        await act(async () => setInputValue(field("Ragdoll Joint limit (°)"),"45"));
+        await act(async () => setInputValue(field("Ragdoll Delay (s)"),"0.4"));
+        await act(async () => field("Wait for velocity command").click());
+        await act(async () => button("Apply ragdoll settings").click());
+        const ragdoll = { gravity:9.81, damping:1, delay:.4, limitDegrees:45, onVelocity:true };
+        expect(actor().spatial3d!.collider).toMatchObject({ ragdoll });
+        await act(async () => setInputValue(field("Bone half size x"),"0.5"));
+        await act(async () => button("Apply bone box").click());
+        expect(actor().spatial3d!.collider).toMatchObject({ ragdoll });
+        await act(async () => button("Refit collider").click());
+        const saved = deserializeDocument(serializeDocument(dispatcher.getDocument()));
+        expect(saved.nodes.get("player")!.spatial3d!.collider).toMatchObject({ ragdoll });
+        const copy = copySpatial3D(actor().spatial3d!);
+        if (copy.collider?.kind !== "bones" || !copy.collider.ragdoll) throw new Error("Lost physics settings.");
+        copy.collider.ragdoll.delay = 3;
+        expect(actor().spatial3d!.collider).toMatchObject({ ragdoll });
+        await act(async () => field("Ragdoll physics").click());
+        expect(actor().spatial3d!.collider).not.toHaveProperty("ragdoll");
+        dispatcher.undo();
+        expect(actor().spatial3d!.collider).toMatchObject({ ragdoll });
+        dispatcher.redo();
+        expect(actor().spatial3d!.collider).not.toHaveProperty("ragdoll");
     });
 
     it("shows the current collision wireframe behind the gizmo and clears it on the next frame", () => {

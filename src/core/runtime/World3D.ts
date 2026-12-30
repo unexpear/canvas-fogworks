@@ -11,6 +11,8 @@ import { colliderCenter3D } from "../geometry/MeshCollision3D";
 import { convexInnerRadius, type ConvexMesh3D } from "../geometry/ConvexCollider3D";
 import type { BoneMeshes3D } from "../geometry/BoneCollision3D";
 import { contactMeshes3D } from "./CompoundContact3D";
+import { RAGDOLL_POSE, ragdollPose3D, type RagdollState3D } from "./Ragdoll3D";
+import { ragdollSolids3D, solveRagdoll3D } from "./RagdollSolver3D";
 import { animateWorld3D } from "./AnimationWorld";
 import { bodyContact3D,bodyGeometry3D,localDisplacement3D,worldDisplacement3D,parentMinimumScale3D,poseBoneBodies3D } from "./BodyContact3D";
 import { hasAreaEvents3D, materializeGameplay3D, stepRules3D, respawnCheckpoint3D, MAX_RULE_SOUNDS } from "./Gameplay3D";
@@ -20,6 +22,7 @@ export const MAX_STEPS_PER_FRAME_3D = 5;
 
 export interface Body3D {
     boneParts?: readonly ConvexMesh3D[];
+    ragdoll?: RagdollState3D;
     parentBodyId?: string | null;
     solidParts?: readonly import("../geometry/Blockout3D").BlockoutPart[];
     nodeId: string;
@@ -215,15 +218,15 @@ export function stepWorld3D(doc: ReadonlyDocument, world: World3DState,
     const diagnostics: string[] = [];
     for (const [id, source] of world.bodies) bodies.set(id, { ...source, transform: copyTransform(source.transform),
         velocity: { ...source.velocity } });
-    poseBoneBodies3D(doc, bodies, { time: world.time + FIXED_STEP_3D, collisionMeshes: world.collisionMeshes,
-        motionFades: world.motionFades }, undefined, diagnostics);
+    const clock = { time: world.time + FIXED_STEP_3D, collisionMeshes: world.collisionMeshes, motionFades: world.motionFades };
+    poseBoneBodies3D(doc, bodies, clock, undefined, diagnostics, FIXED_STEP_3D);
     const statics: Body3D[] = [], triggers: Body3D[] = [];
     for (const body of bodies.values()) {
         if (!body.collider && !body.solidParts?.length) continue;
         const entity = doc.nodes.get(body.nodeId)?.entity;
         if (entity?.goal || entity?.deadly) triggers.push(body);
         // Area events need penetration to fire. Keep explicit static bodies solid.
-        else if (!body.dynamic && (entity?.body || !hasAreaEvents3D(doc, entity))) statics.push(body);
+        else if (!body.dynamic && !body.ragdoll?.links && (entity?.body || !hasAreaEvents3D(doc, entity))) statics.push(body);
     }
     const worldStatics = statics.some(other => other.parentBodyId || other.solidParts);
     // Movement can translate a parent, but cannot change its scale in this step.
@@ -243,9 +246,32 @@ export function stepWorld3D(doc: ReadonlyDocument, world: World3DState,
         }
         return minimum;
     }
-    for (const body of bodies.values()) {
-        if (!body.dynamic) continue;
+    let walls: ReturnType<typeof ragdollSolids3D> | undefined;
+    function followCamera(body: Body3D) {
+        const camera = world.cameraNodeId ? bodies.get(world.cameraNodeId) : undefined;
+        const before = world.bodies.get(body.nodeId)?.transform.position;
+        if (camera && camera !== body && inputs.has(body.nodeId) && before) {
+            camera.transform.position.x += body.transform.position.x - before.x;
+            camera.transform.position.y += body.transform.position.y - before.y;
+            camera.transform.position.z += body.transform.position.z - before.z;
+        }
+    }
+    for (let body of bodies.values()) {
+        if (!body.dynamic && !body.ragdoll?.links) continue;
         const input = inputs.get(body.nodeId), speed = input?.speed ?? 4;
+        if (body.ragdoll?.links) {
+            const spatial = doc.nodes.get(body.nodeId)?.spatial3d;
+            const mesh = spatial?.renderable && world.collisionMeshes?.get(spatial.renderable.meshAssetId);
+            try {
+                walls ??= ragdollSolids3D(bodies,statics);
+                body = solveRagdoll3D(bodies,body,walls,mesh?.motion?.importTransform,FIXED_STEP_3D,diagnostics);
+                bodies.set(body.nodeId,body);
+                followCamera(body);
+            } catch (error) {
+                diagnostics.push(body.nodeId + ": retained last ragdoll pose. " + (error instanceof Error ? error.message : ""));
+            }
+            continue;
+        }
         const entity = doc.nodes.get(body.nodeId)?.entity;
         const rigid = entity?.gravity3d !== undefined || entity?.restitution3d !== undefined;
         body.velocity = input ? { x: input.x * speed,
@@ -296,17 +322,11 @@ export function stepWorld3D(doc: ReadonlyDocument, world: World3DState,
                 }
             }
         }
-        const camera = world.cameraNodeId ? bodies.get(world.cameraNodeId) : undefined;
-        const before = world.bodies.get(body.nodeId)?.transform.position;
-        if (camera && camera !== body && inputs.has(body.nodeId) && before) {
-            camera.transform.position.x += body.transform.position.x - before.x;
-            camera.transform.position.y += body.transform.position.y - before.y;
-            camera.transform.position.z += body.transform.position.z - before.z;
-        }
+        followCamera(body);
     }
     let outcome: World3DState["outcome"] = world.outcome, transitionTo = world.transitionTo;
     for (const body of bodies.values()) {
-        if (!body.dynamic || (!body.collider&&!body.solidParts?.length)) continue;
+        if ((!body.dynamic && !body.ragdoll?.links) || (!body.collider&&!body.solidParts?.length)) continue;
         for (const other of triggers) {
             if (body === other || !contact(bodies, body, other)) continue;
             const entity = doc.nodes.get(other.nodeId)?.entity;
@@ -378,7 +398,7 @@ export function digestWorld3D(world: World3DState): string {
         bodies: [...world.bodies.values()].sort((a, b) => a.nodeId.localeCompare(b.nodeId)).map(body => ({
             id: body.nodeId, p: [round(body.transform.position.x), round(body.transform.position.y),
                 round(body.transform.position.z)], v: [round(body.velocity.x), round(body.velocity.y),
-                round(body.velocity.z)]
+                round(body.velocity.z)], ...(body.ragdoll && { ragdoll: body.ragdoll })
         })) });
 }
 
@@ -389,7 +409,9 @@ export function applyWorld3D(doc: ReadonlyDocument, world: World3DState): Readon
     for (const [id, body] of world.bodies) {
         const node = nodes.get(id);
         if (!node?.spatial3d) continue;
-        nodes.set(id, { ...node, spatial3d: { ...node.spatial3d, transform: copyTransform(body.transform) } });
+        const pose = body.ragdoll && ragdollPose3D(body.ragdoll);
+        nodes.set(id, { ...node, spatial3d: { ...node.spatial3d, transform: copyTransform(body.transform),
+            ...(pose && { [RAGDOLL_POSE]: pose }) } });
     }
     return { ...doc, nodes };
 }

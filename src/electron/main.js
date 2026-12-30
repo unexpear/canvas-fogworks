@@ -28,7 +28,7 @@ const { projectSource, projectSourceStamps, selectedProjectScene, readProjectSce
 const { linkedLevelPath, readLinkedLevel } = require("./linkedLevel");
 const { prepareGameUpdate } = require("./GameUpdateExport");
 const { publishGameUpdate } = require("./GameUpdatePublish");
-const { publicationOptions } = require("./GamePublishing");
+const { publicationOptions, inspectRollout } = require("./GamePublishing");
 const { createUpdateKey, readUpdateKey, verificationKey } = require("./updateKeys");
 const { collectGameLevels, publishGameHtml, publishGameFile } = require("./GameHtmlExport");
 const { collectGamePackage, externalizePackageStreams, fontPayloadsFromJson, game3DHtml, buildGameProvenance, GameBuildCache } = require("./GamePackageExport");
@@ -1019,6 +1019,17 @@ async function pickSigningKey(title) {
     const choice = await dialog.showOpenDialog(mainWindow, { title, properties: ["openFile"], filters: keyFilter });
     return !choice.canceled && choice.filePaths[0] || null;
 }
+
+ipcMain.handle("check-rollout", async (event, branding) => {
+    if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error("Unapproved sender.");
+    const url = updateFeedUrl(branding?.updates);
+    const choice = await dialog.showOpenDialog(mainWindow, {
+        title: "Choose signed announcement to check at " + url, properties: ["openFile"],
+        filters: [{ name: "Signed game announcement", extensions: ["json"] }]
+    });
+    if (choice.canceled || !choice.filePaths.length) return null;
+    return inspectRollout(choice.filePaths[0], branding);
+});
 
 ipcMain.handle("game-update-key", async (event, action) => {
     if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error("Unapproved sender.");

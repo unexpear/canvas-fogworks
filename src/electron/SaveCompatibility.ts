@@ -13,7 +13,7 @@ import { campaignFromProgress, openCampaignLevel } from "../runtime/CampaignProg
 import { createPackageReader, GAME_PACKAGE_LIMITS, type GamePackageManifest } from "../runtime/GamePackage";
 import { PROGRESS_MAX_BYTES, restoreProgress2D, type PlayerProgress } from "../runtime/PlayerProgress";
 import { PlayerSession3D } from "../runtime/PlayerSession3D";
-import { adoptProgress, saveMigrationTable, type SaveBuildMigration } from "../runtime/SaveMigration";
+import { adoptProgress, saveMigrationTable, SAVE_VERSION_LIMIT, type SaveBuildMigration } from "../runtime/SaveMigration";
 
 /** Allows an HTML wrapper around a base64-encoded manifest. Individual records have smaller limits. */
 export const SAVE_CHECK_LIMIT = 128 * 1024 * 1024;
@@ -203,7 +203,7 @@ export async function checkSaveCompatibility(build: SaveBuild, text: string): Pr
     try { progress = adoptProgress(text, gameId, build.mode, migrations); }
     catch (cause) {
         result.messages.push(failure(cause));
-        if (fromGameId !== gameId && version && version >= 1 && version <= 6 && !migration?.versions.includes(version)) {
+        if (fromGameId !== gameId && version && version >= 1 && version <= SAVE_VERSION_LIMIT && !migration?.versions.includes(version)) {
             result.messages.push(`To accept this save, include version ${version} for its previous build ID in Save migrations.`);
         }
         return result;
@@ -218,7 +218,7 @@ export async function checkSaveCompatibility(build: SaveBuild, text: string): Pr
                 if (saved === progress) restoreProgress2D(doc, saved);
                 else openCampaignLevel(doc, campaign, saved.level, "2d", gameId);
             } else {
-                // Restore v5 snapshots independently to exercise the same camera, dependency and world checks as the active level.
+                // Restore snapshots independently to exercise the same camera, dependency and world checks as the active level.
                 const session = new PlayerSession3D(host!, host!.entryKey, gameId, migrations);
                 try {
                     if (!await session.restoreProgress(saved === progress ? text : JSON.stringify(saved))) throw new Error("Restore cancelled.");

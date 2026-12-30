@@ -2635,6 +2635,7 @@ export function App() {
                 getProjectPath={() => currentFilePathRef.current}
                 isProjectCurrent={() => projectGeneration === projectGenerationRef.current}
                 failures={assetCache.failures} reimport={reimport} externalScenes={externalScenes}
+                meshes={assetCache.meshes}
                 loaded={new Set([...assetCache.meshes.keys(), ...assetCache.environments.keys()])}
                 onSelect={id => {
                     es.selectedNodeIds = [id];

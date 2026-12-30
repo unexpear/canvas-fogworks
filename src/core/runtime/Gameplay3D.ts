@@ -4,7 +4,8 @@ import { dropHidden } from "../document/Components";
 import type { GameplayRule } from "../document/Gameplay";
 import { Entity, playerEntityId } from "../document/Entity";
 import type { Body3D, World3DState } from "./World3D";
-import { bodiesOverlap3D, bodyGeometry3D, bodyWorldPosition3D, poseBoneBodies3D } from "./BodyContact3D";
+import { bodiesOverlap3D, bodyGeometry3D, bodyWorldPosition3D, poseBoneBodies3D, worldDisplacement3D } from "./BodyContact3D";
+import { commandRagdoll3D } from "./Ragdoll3D";
 import { interactionTarget, Position } from "./Interaction";
 import { tickBehaviors, BehaviorEvent } from "./BehaviorRuntime";
 import { resolveBehavior } from "../document/BehaviorAssets";
@@ -122,7 +123,12 @@ export function applyRules3D(doc: ReadonlyDocument, initial: World3DState,
                 const bodies = new Map(world.bodies), despawned = new Set(world.despawned);
                 for (const child of removed) { bodies.delete(child); despawned.add(child); } world = { ...world, bodies, despawned };
             } else if (action.kind === "velocity" && id && target) {
-                const bodies = new Map(world.bodies); bodies.set(id, { ...target, velocity: { x: action.x, y: action.y, z: target.velocity.z } }); world = { ...world, bodies };
+                const bodies = new Map(world.bodies);
+                const ragdoll = target.ragdoll && commandRagdoll3D(target.ragdoll, worldDisplacement3D(bodies,target,
+                    { x:action.x-target.velocity.x, y:action.y-target.velocity.y, z:0 }));
+                bodies.set(id, { ...target, velocity: { x: action.x, y: action.y, z: target.velocity.z },
+                    ...(ragdoll && {ragdoll}) });
+                world = { ...world, bodies };
             } else if (action.kind === "sound") {
                 if (sounds.length < MAX_RULE_SOUNDS) sounds.push({ source: action.source, volume: action.volume });
             }
@@ -146,7 +152,7 @@ export function stepRules3D(doc: ReadonlyDocument, previous: World3DState, world
         if (!entity?.rules?.length && !behaviorEvents(resolveBehavior(live,entity)).length) continue;
         for (const [other, b] of world.bodies) {
             if (contacts.length >= 4096) break;
-            if (self === other || !b.dynamic || !bodiesOverlap3D(world.bodies, a, b)) continue;
+            if (self === other || (!b.dynamic && !b.ragdoll?.links) || !bodiesOverlap3D(world.bodies, a, b)) continue;
             contacts.push([self, other]);
             if (!old.has(JSON.stringify([self, other]))) {
                 events.push({ self, other, event: "contact" }, { self, other, event: "enter" });
@@ -181,8 +187,10 @@ export function respawnCheckpoint3D(world: World3DState, doc?: ReadonlyDocument)
         x: camera.transform.position.x + checkpoint.position.x - body.transform.position.x,
         y: camera.transform.position.y + checkpoint.position.y - body.transform.position.y,
         z: camera.transform.position.z + checkpoint.position.z - body.transform.position.z } } });
-    bodies.set(checkpoint.playerId, { ...body, transform: { ...body.transform, position: { ...checkpoint.position } }, velocity: { x: 0, y: 0, z: 0 } });
-    if (doc && !world.bodies.has(checkpoint.playerId)) poseBoneBodies3D(doc, bodies, world, [checkpoint.playerId]);
+    const respawned: Body3D = { ...body, transform: { ...body.transform, position: { ...checkpoint.position } }, velocity: { x: 0, y: 0, z: 0 } };
+    if (doc) delete respawned.ragdoll;
+    bodies.set(checkpoint.playerId, respawned);
+    if (doc) poseBoneBodies3D(doc, bodies, world, [checkpoint.playerId]);
     const despawned = new Set(world.despawned); despawned.delete(checkpoint.playerId);
     return { ...world, bodies, despawned, outcome: "running", transitionTo: null, accumulator: 0, gameplayContacts: [] };
 }

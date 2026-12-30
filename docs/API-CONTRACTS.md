@@ -18,7 +18,7 @@
      sentence about a grid inheriting an object layer's opacity lived in the code comment, the
      mutant note and ACTION-SYSTEM.md — not here; `TilePlacement` is not part of this surface. -->
 
-> 🔒 Frozen contract · schema v97 (app v0.0.5) · current through gameplay rules, native mesh playback and production workflow seams. The public surface each layer depends on.
+> 🔒 Frozen contract · schema v98 (app v0.0.5) · current through gameplay rules, native mesh playback and production workflow seams. The public surface each layer depends on.
 
 `ProjectSession` owns acknowledged saves and recovery; `stepGameplay` is shared by the editor and offline 2D player. `readGltfMotion`/`sampleGltfMotion` handle bounded imported TRS/skin playback, and `contact3D` supplies oriented collision contacts. Current scope and limits: [Production workflows](PRODUCTION-WORK.md).
 
@@ -2787,6 +2787,7 @@ interface ElectronAPI {
                     mode: "2d" | "3d", fonts?: { data: string }[], stream?: boolean,
                     installer?: boolean): Promise<GameExportResult>;
   gameUpdateKey(action: "create" | "select"): Promise<string | null>;
+  checkRollout(branding: GameBranding): Promise<Awaited<ReturnType<typeof inspectRollout>> | null>;
   exportGameUpdate(folder: string, content: string, project: string | null, options: GameExportOptions,
                    mode: "2d" | "3d", fromId: string,
                    fonts?: { data: string }[], stream?: boolean, incremental?: boolean,
@@ -2896,9 +2897,13 @@ response must fit in 8 KiB and contain the following fields.
 
 ```ts
 type Download = { name: string; bytes: number; sha256: string };
-type GameRollout = { initial: number; stages: readonly { percent: number; at: string }[] };
+type GameRollout = {
+  initial: number;
+  stages: readonly { percent: number; at: string }[];
+  monitor?: { sampleSize: number; failurePercent: number };
+};
 type Announcement = {
-  format: "canvas-fogworks-game-feed-v1" | "canvas-fogworks-game-feed-v2";
+  format: "canvas-fogworks-game-feed-v1" | "canvas-fogworks-game-feed-v2" | "canvas-fogworks-game-feed-v3";
   rollout?: GameRollout;
   url: string;
   channel?: string;
@@ -2917,7 +2922,12 @@ Version 1 omits `rollout`. Version 2 requires a [schedule](STANDALONE-PLAYER.md#
 with 0–99% initially and 1–7 dated increases ending at 100%. Each `at` is
 a UTC minute in `YYYY-MM-DDTHH:mmZ` form. Both percentages and times increase
 strictly. The editor, CLI and verifier share [validation](../src/core/export/GameRollout.ts).
-The player checks eligibility before fetching a payload and on queued activation.
+Version 3 requires both the schedule and a signed [monitoring policy](STANDALONE-PLAYER.md#monitor-and-pause-a-rollout).
+Versions 1 and 2 reject monitoring. The player checks eligibility before fetching
+a payload and on queued activation. Version 3 also requires a fresh active
+response from `rollouts/<sha256-of-release>?check=<random-hex>` at the feed.
+`checkRollout` verifies the chosen signed file against the preset and reads
+the same aggregate counters. Cancellation returns `null`.
 
 The base64 signature covers the UTF-8 bytes of `JSON.stringify(release)`.
 Preserve field order. [GameFeed](../src/runtime/GameFeed.ts) checks the signature,
@@ -3176,7 +3186,8 @@ type Collider3D =
     | { kind: "sphere"; radius: number; center?: Vec3 }
     | ({ kind: "convex"; center?: Vec3 } & ConvexMesh3D)
     | { kind: "compound"; center?: Vec3; parts: readonly ConvexMesh3D[]; maxParts?: number }
-    | { kind: "bones"; bones: readonly BoneBox3D[] };
+    | { kind: "bones"; bones: readonly BoneBox3D[];
+        ragdoll?: { delay: number; gravity: number; damping: number; limitDegrees: number; onVelocity?: boolean } };
 interface BoneBox3D {
     joint: number; name?: string; center: Vec3; halfExtents: Vec3;
     rest: readonly number[]; disabled?: boolean;
@@ -3201,7 +3212,8 @@ interface AssetImportSettings {
     unitScale?: number; upAxis?: "Y" | "Z"; animations?: boolean;
     meshRatio?: 100 | 75 | 50 | 25;
     lodLevels?: false | readonly MeshLodLevel[];
-    skeletalLods?: readonly { pixels: number; joints: number }[];
+    skeletalLods?: readonly { pixels: number; joints: number;
+        bones?: readonly { joint: number; name?: string; mode: "keep" | "collapse" }[] }[];
     exposureEV?: number; flipHorizontal?: boolean;
 }
 interface Asset3D {
@@ -3238,7 +3250,9 @@ sharing the same center. `maxParts` defaults to 8 and accepts 1–16.
 Bone fits require the decoded rig. [Schema 97](DOCUMENT-SCHEMA.md#skeletal-detail-and-bone-collision-schema-97)
 stores the joint-local boxes and rest transforms. The runtime samples the
 unreduced skeleton for collision. Skeletal LODs control only visual skinning,
-independently of cooked triangle LODs.
+independently of cooked triangle LODs. [Schema 98](DOCUMENT-SCHEMA.md#bone-overrides-and-ragdolls-schema-98)
+adds per-level joint overrides and optional ragdoll simulation. An active
+ragdoll retains the full skeleton at every distance.
 The cooker preserves the near indices for skinned or morphing meshes.
 Additional levels use the same joint weights and morph targets. Projected
 size comes from the sampled pose.

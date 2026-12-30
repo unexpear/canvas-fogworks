@@ -35,12 +35,14 @@ analysis, cooked assets and provenance. Portable presets target Web, Windows and
 Linux. The 3D cooker can add BC1, BC3 or ETC1 mipmaps with a PNG fallback and
 generate camera-selected LODs for static and animated indexed meshes. Models
 can override the preset and use a single hull or automatic convex decomposition.
-Skinned models can reduce joint counts at a distance and use per-bone boxes. File links currently require
+Skinned models can reduce joint counts at a distance and use per-bone boxes.
+[Joint overrides and ragdolls](DOCUMENT-SCHEMA.md#bone-overrides-and-ragdolls-schema-98) are optional. File links currently require
 sources under the project folder.
 
 Desktop games can opt into [signed content delivery](STANDALONE-PLAYER.md#automatic-game-updates)
 with update channels, automatic patch publishing, staged rollouts and
-automatic recovery during startup. Authors
+automatic recovery during startup. [Monitoring and automatic pauses](STANDALONE-PLAYER.md#monitor-and-pause-a-rollout)
+require a separate service and depend on opt-in results. Authors
 manage the HTTPS host and private key. Engine upgrades still require a
 full desktop build.
 

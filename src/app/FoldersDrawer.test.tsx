@@ -351,7 +351,10 @@ describe("SHELL-001 extracted folders drawer", () => {
     });
 
     it("edits the rollout for this release and refuses non-increasing or incomplete stages", async () => {
-        const api = { pickFolder: jest.fn().mockResolvedValue("out"), exportGameUpdate: jest.fn().mockResolvedValue(null) };
+        const api = { pickFolder: jest.fn().mockResolvedValue("out"), exportGameUpdate: jest.fn().mockResolvedValue(null),
+            checkRollout: jest.fn().mockResolvedValue({ state: "automatic", epoch: 1, id: "a".repeat(64), mode: "3d",
+                healthy: 18, failed: 2, recent: 20, recentFailed: 2, triggerFailures: 2, version: "1.2.0", channel: "beta",
+                rollout: { initial: 10, stages: [{ at: "2030-09-02T13:00Z", percent: 100 }], monitor: { sampleSize: 20, failurePercent: 10 } } }) };
         await render({}, api);
         await click(buttonNamed(host, "Export"));
         await click(control("Custom game branding"));
@@ -378,9 +381,22 @@ describe("SHELL-001 extracted folders drawer", () => {
         ] });
         await click(buttonNamed(host, "Remove stage 1"));
         expect(control<HTMLInputElement>("Stage 1 total (%)").value).toBe("100");
+        await click(control("Monitor and pause automatically"));
+        await enter("Recent startup reports", "1");
+        expect(submit.disabled).toBe(true);
+        await enter("Recent startup reports", "40");
+        await enter("Pause at failure rate (%)", "101");
+        expect(submit.disabled).toBe(true);
+        await enter("Pause at failure rate (%)", "15");
+        await click(submit);
+        expect(api.exportGameUpdate.mock.calls[1][10].monitor).toEqual({ sampleSize: 40, failurePercent: 15 });
+        await click(buttonNamed(host, "Check rollout health…"));
+        expect(host.textContent).toContain("Paused automatically");
+        expect(host.textContent).toContain("2 of 20 (10.0%)");
+        expect(host.textContent).toContain("v1.2.0 · 3D · beta");
         await click(control("Staged rollout"));
         await click(submit);
-        expect(api.exportGameUpdate.mock.calls[1][10]).toBeUndefined();
+        expect(api.exportGameUpdate.mock.calls[2][10]).toBeUndefined();
     });
 
     it("exports updates only with valid branding and confines the previous build to the native picker or a game ID", async () => {

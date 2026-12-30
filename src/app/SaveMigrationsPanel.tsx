@@ -6,7 +6,7 @@ import React, { useRef, useState } from "react";
 import { DocumentSaveMigration, SAVE_MIGRATION_LIMIT } from "../core/document/SaveMigrations";
 
 const HASH = /^[a-f0-9]{64}$/;
-const VERSIONS = [1, 2, 3, 4, 5, 6];
+const DEFAULT_VERSIONS = [1, 2, 3, 4, 5, 6];
 
 export function SaveMigrationsPanel({ migrations, onChange }: {
     migrations: readonly DocumentSaveMigration[] | undefined;
@@ -31,6 +31,7 @@ export function SaveMigrationsPanel({ migrations, onChange }: {
     return <fieldset aria-label="Save migrations" style={{ minWidth: 0, marginTop: 8, padding: 6 }}>
         <legend>Save migrations</legend>
         <p style={{ fontSize: 10, margin: "4px 0" }}>Previous package hashes this document may adopt, at most eight. Only checked progress versions are rewritten onto the current build. Loading a listed save does not write the new slot.</p>
+        {rows.length > 0 && <small>Enable v7 for ragdoll saves only after checking the rig and player support.</small>}
         {rows.map((row, index) => <div key={index} style={{ marginTop: 6 }}>
             <input aria-label={`Save migration build ${index + 1}`} value={shown[index] ?? ""} spellCheck={false}
                 onChange={event => {
@@ -54,7 +55,7 @@ export function SaveMigrationsPanel({ migrations, onChange }: {
                 }}
                 style={{ width: "100%", boxSizing: "border-box", font: "9px monospace" }} />
             <div>
-                {VERSIONS.map(version => <label key={version} style={{ fontSize: 10, marginRight: 4 }}>
+                {[...DEFAULT_VERSIONS, 7].map(version => <label key={version} style={{ fontSize: 10, marginRight: 4 }}>
                     <input type="checkbox" aria-label={`Save migration ${index + 1} version ${version}`}
                         checked={row.versions.includes(version)}
                         onChange={() => {
@@ -79,7 +80,7 @@ export function SaveMigrationsPanel({ migrations, onChange }: {
                 const candidate = index.toString(16).padStart(64, "0");
                 if (!rows.some(row => row.fromGameId === candidate)) { hash = candidate; break; }
             }
-            commit([...copy(), { fromGameId: hash, versions: [...VERSIONS] }]);
+            commit([...copy(), { fromGameId: hash, versions: [...DEFAULT_VERSIONS] }]);
         }}>Add save migration</button>
         {error && <p role="alert">{error}</p>}
     </fieldset>;

@@ -3,6 +3,7 @@
  * @description Choose the predecessor and patch policy for a desktop game update without saving local paths.
  */
 import React, { useState } from "react";
+import type { ElectronAPI } from "./ElectronAPI";
 import { updateFeedUrl, type GameBranding } from "../core/export/ExportPresets";
 import { MAX_ROLLOUT_STAGES, parseRollout, rolloutSummary, utcMinute, type GameRollout, type RolloutStage } from "../core/export/GameRollout";
 
@@ -46,6 +47,20 @@ function RolloutFields({ plan, change, error, disabled }: {
         </div>)}
         {plan.stages.length < MAX_ROLLOUT_STAGES && <button type="button" style={control}
             disabled={!!error || (plan.stages[last - 1]?.percent ?? plan.initial) >= 99} onClick={add}>Add stage</button>}
+        <label style={{ display: "block", marginTop: 8 }}><input type="checkbox" aria-label="Monitor and pause automatically" checked={!!plan.monitor}
+            onChange={e => change({ ...plan, monitor: e.target.checked ? { sampleSize: 20, failurePercent: 10 } : undefined })} />
+            Monitor and pause automatically</label>
+        {plan.monitor && <>
+            {(["sampleSize", "failurePercent"] as const).map(field => <label key={field}>
+                {field === "sampleSize" ? "Recent startup reports" : "Pause at failure rate (%)"}
+                <input style={control} type="number" aria-label={field === "sampleSize" ? "Recent startup reports" : "Pause at failure rate (%)"}
+                    min={field === "sampleSize" ? 2 : 1} max={field === "sampleSize" ? 10000 : 100}
+                    value={Number.isFinite(plan.monitor![field]) ? plan.monitor![field] : ""}
+                    onChange={e => change({ ...plan, monitor: { ...plan.monitor!, [field]: e.target.valueAsNumber } })} />
+            </label>)}
+            <small>Requires a monitored player and the game:monitor service at the feed. Updates wait while it is offline.
+                Players choose whether to report. The threshold applies after a full sample.</small>
+        </>}
         <div style={{ marginTop: 6 }}>
             {error ? <small role="alert" style={{ color: "#ffbfab" }}>{error}</small> : <small>{rolloutSummary(plan)}</small>}
         </div>
@@ -53,10 +68,49 @@ function RolloutFields({ plan, change, error, disabled }: {
     </fieldset>;
 }
 
-export function GameUpdatePanel({ branding, stream, disabled, onExport }: {
+function RolloutHealth({ branding, disabled, check }: {
+    branding: GameBranding; disabled: boolean; check: ElectronAPI["checkRollout"];
+}) {
+    const [result, setResult] = useState<Awaited<ReturnType<typeof check>>>();
+    const [busy, setBusy] = useState(false);
+    const [failure, setFailure] = useState("");
+    const [time, setTime] = useState("");
+    async function inspect() {
+        setBusy(true);
+        setFailure("");
+        try {
+            const data = await check(branding);
+            if (data) { setResult(data); setTime(new Date().toLocaleString()); }
+        } catch (error) { setResult(null); setFailure((error as Error).message); }
+        finally { setBusy(false); }
+    }
+    const policy = result?.rollout.monitor;
+    return <>
+        <button type="button" style={control} disabled={busy || disabled} onClick={inspect}>
+            {busy ? "Checking…" : "Check rollout health…"}</button>
+        {failure && <small role="alert">{failure}</small>}
+        {result && policy && <section role="status" style={{ padding: 8, background: "#19192a", borderRadius: 5 }}>
+            <strong style={{ color: result.state === "active" ? "#9de8ca" : "#ffbfab" }}>
+                {result.state === "active" ? "Active" : result.state === "automatic" ? "Paused automatically" : "Paused by operator"}
+            </strong>
+            <div>v{result.version} · {result.mode.toUpperCase()} · {result.channel ?? "Default channel"}</div>
+            <div>{result.healthy} healthy · {result.failed} failed</div>
+            <div>Recent failures · {result.recentFailed} of {result.recent}
+                {result.recent > 0 && ` (${(100 * result.recentFailed / result.recent).toFixed(1)}%)`}</div>
+            <progress aria-label="Startup reports collected" style={{ width: "100%" }} max={policy.sampleSize} value={result.recent} />
+            {result.state === "automatic" && <div>Paused after {result.triggerFailures} failures in {policy.sampleSize} reports.</div>}
+            <small>{rolloutSummary(result.rollout)}</small>
+            <div><small>Checked {time} · Window {result.epoch}</small></div>
+            <details><summary>Rollout ID</summary><code style={{ userSelect: "all" }}>{result.id}</code></details>
+        </section>}
+    </>;
+}
+
+export function GameUpdatePanel({ branding, stream, disabled, onExport, checkRollout }: {
     branding?: GameBranding;
     stream: boolean;
     disabled: boolean;
+    checkRollout?: ElectronAPI["checkRollout"];
     onExport: (mode: "2d" | "3d", fromId: string, incremental: boolean, publish?: PublishTarget, rollout?: GameRollout) => void;
 }) {
     const [from, setFrom] = useState("");
@@ -113,6 +167,8 @@ export function GameUpdatePanel({ branding, stream, disabled, onExport }: {
                         </select>
                     </label>
                     <small>Feed · {address}</small>
+                    {checkRollout && <RolloutHealth key={JSON.stringify([address, branding.title, branding.version, branding.updates?.publicKey])}
+                        branding={branding} check={checkRollout} disabled={disabled} />}
                     <small>{publish === "https" ? "Confirm the destination to upload and verify files. Requires a server supporting conditional PUT."
                         : publish === "folder" ? "Choose the site root separately. Named channels use a subfolder."
                         : "Sign with the matching .cfkey. Upload the game files first and the signed JSON last."}</small>

@@ -3,6 +3,7 @@
  * @description Validates the explicit previous-build list shared by documents, packaged games and progress slots.
  */
 const SAVE_MIGRATION_LIMIT = 8;
+const SAVE_VERSION_LIMIT = 7;
 const HASH = /^[a-f0-9]{64}$/;
 
 function validateSaveMigrationTable(migrations, toGameId) {
@@ -19,10 +20,10 @@ function validateSaveMigrationTable(migrations, toGameId) {
         if (toGameId !== undefined && item.fromGameId === toGameId) throw new Error("A save migration cannot name the current build.");
         if (seen.has(item.fromGameId)) throw new Error("Duplicate save migration build.");
         seen.add(item.fromGameId);
-        if (!Array.isArray(item.versions) || item.versions.length < 1 || item.versions.length > 6) throw new Error("Invalid save migration versions.");
+        if (!Array.isArray(item.versions) || item.versions.length < 1 || item.versions.length > SAVE_VERSION_LIMIT) throw new Error("Invalid save migration versions.");
         const versions = [], versionSeen = new Set();
         for (const version of item.versions) {
-            if (!Number.isInteger(version) || version < 1 || version > 6 || versionSeen.has(version)) throw new Error("Invalid save migration versions.");
+            if (!Number.isInteger(version) || version < 1 || version > SAVE_VERSION_LIMIT || versionSeen.has(version)) throw new Error("Invalid save migration versions.");
             versionSeen.add(version); versions.push(version);
         }
         result.push({ fromGameId: item.fromGameId, versions });
@@ -40,4 +41,4 @@ function saveMigrationsFromDocument(content) {
     return validateSaveMigrationTable(document.saveMigrations);
 }
 
-module.exports = { SAVE_MIGRATION_LIMIT, validateSaveMigrationTable, saveMigrationsFromDocument };
+module.exports = { SAVE_MIGRATION_LIMIT, SAVE_VERSION_LIMIT, validateSaveMigrationTable, saveMigrationsFromDocument };

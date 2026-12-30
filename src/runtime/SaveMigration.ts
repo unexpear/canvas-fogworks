@@ -4,12 +4,13 @@
  */
 import { parseProgress, PlayerProgress, PROGRESS_MAX_BYTES } from "./PlayerProgress";
 
-const { validateSaveMigrationTable, SAVE_MIGRATION_LIMIT } = require("./saveMigrationTable") as {
+const { validateSaveMigrationTable, SAVE_MIGRATION_LIMIT, SAVE_VERSION_LIMIT } = require("./saveMigrationTable") as {
     validateSaveMigrationTable: (migrations: unknown, toGameId?: string) => SaveBuildMigration[];
     SAVE_MIGRATION_LIMIT: number;
+    SAVE_VERSION_LIMIT: number;
 };
 
-export { SAVE_MIGRATION_LIMIT };
+export { SAVE_MIGRATION_LIMIT, SAVE_VERSION_LIMIT };
 
 /** One previous package-content hash. `versions` are progress format versions, not document schemas. */
 export interface SaveBuildMigration {
@@ -39,8 +40,7 @@ function rewritten(text: string, toGameId: string): string {
 
 /**
  * Same-build saves parse unchanged. A listed previous build is rewritten to `toGameId` and then
- * passes the same validator. Any other build is refused. Progress v1–v6 acceptance is not a
- * cross-build migration.
+ * passes the same validator. Any other build is refused.
  */
 export function adoptProgress(text: string, toGameId: string, profile: "2d" | "3d", migrations: readonly SaveBuildMigration[] = []): PlayerProgress {
     if (typeof text !== "string" || text.length > PROGRESS_MAX_BYTES || new TextEncoder().encode(text).length > PROGRESS_MAX_BYTES) throw new Error("Player save exceeds 2MiB.");

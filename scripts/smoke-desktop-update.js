@@ -12,6 +12,7 @@ const [gameDir, file, fromGameId, toGameId, data, step] = process.argv.slice(2);
 const mode = JSON.parse(fs.readFileSync(path.join(gameDir, "package.json"), "utf8")).gameMode;
 app.setPath("appData", data);
 const fetched = [];
+const reports = [];
 // Check the same signed announcement before its first stage, then after it on the next launch.
 if (step === "scheduled") {
     const now = Date.now, offset = now() - Date.parse("2024-12-31T00:00:00Z");
@@ -22,6 +23,19 @@ globalThis.fetch = async (url, options) => {
     assert.equal(options.redirect, "error");
     assert.equal(url.origin, "https://updates.example.org");
     const name = path.basename(url.pathname);
+    if (url.pathname.startsWith("/copper/rollouts/")) {
+        assert.equal(mode, "2d");
+        assert.match(name, /^[0-9a-f]{64}$/);
+        assert.equal(options.credentials, "omit");
+        if (options.method === "POST") {
+            reports.push(JSON.parse(options.body));
+            return new Response(null, { status: 204 });
+        }
+        const held = step === "held";
+        return Response.json({ id: name, check: url.searchParams.get("check"), state: held ? "automatic" : "active",
+            epoch: 1, healthy: held ? 18 : 0, failed: held ? 2 : 0, triggerFailures: held ? 2 : 0,
+            recent: held ? 20 : 0, recentFailed: held ? 2 : 0 });
+    }
     const channel = mode === "2d" ? "" : step === "beta" ? "beta/" : "stable/";
     assert.equal(url.pathname, "/copper/" + channel + name);
     fetched.push(name);
@@ -85,6 +99,14 @@ async function run() {
     if (mode === "3d") {
         assert.equal(current.menu.getMenuItemById(step === "beta" ? "channel-beta" : "channel-stable").checked, true);
     } else assert.ok(!current.menu.getMenuItemById("channel"));
+    if (step === "held") {
+        assert.match(current.menu.getMenuItemById("update-status").label, /Rollout paused/);
+        assert.equal(current.menu.getMenuItemById("automatic").checked, true);
+        assert.equal(await js('document.querySelector("header small").textContent'), "v2.1.3");
+        assert.deepEqual(fetched, []);
+        assert.deepEqual(reports, []);
+        return;
+    }
     if (step === "scheduled") {
         await wait(() => current.menu.getMenuItemById("check").enabled);
         assert.match(current.menu.getMenuItemById("update-status").label, /Scheduled/);
@@ -119,6 +141,15 @@ async function run() {
         await wait(() => current.menu.getMenuItemById("check").enabled);
         assert.match(current.menu.getMenuItemById("update-status").label, /ready for next launch/);
         assert.deepEqual(fetched, [mode + "-" + fromGameId + ".json", path.basename(file).replace(/\.cfupdate$/, ".cfpatch")]);
+        const share = current.menu.getMenuItemById("startup-reports");
+        assert.equal(share.checked, false);
+        if (mode === "2d") {
+            share.click(null, current.win);
+            // Electron toggles the old checkbox before invoking the async click handler.
+            // Only the rebuilt menu reflects consent read back from disk.
+            await wait(() => current.menu.getMenuItemById("startup-reports") !== share &&
+                current.menu.getMenuItemById("startup-reports").checked);
+        }
         assert.equal(await js('document.querySelector("header small").textContent'), "v2.1.3");
         return;
     }
@@ -137,9 +168,13 @@ async function run() {
         assert.equal(await js('document.getElementById("scene").dataset.presented'), "true");
     }
     if (mode === "2d" && step === "activate") {
+        assert.equal(current.menu.getMenuItemById("startup-reports").checked, true);
         const failed = current.win;
         failed.webContents.forcefullyCrashRenderer();
         await wait(() => restored && current.win !== failed && failed.isDestroyed());
+        await wait(() => reports.length);
+        assert.deepEqual(reports.map(r => r.outcome), ["failed"]);
+        assert.deepEqual(Object.keys(reports[0]).sort(), ["epoch", "outcome", "receipt"]);
         assert.match(restored.message, /v2\.1\.3/);
         assert.match(restored.detail, /Automatic updates are paused/);
         assert.equal(await js('document.querySelector("header small").textContent'), "v2.1.3");

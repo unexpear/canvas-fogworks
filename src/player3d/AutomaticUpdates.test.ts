@@ -358,3 +358,118 @@ test("unsigned rollout changes and invalid signed schedules fail before payload 
         .rejects.toThrow(/signed/);
     expect(existsSync(join(store.directory, "rollout-seed"))).toBe(false);
 });
+
+test("monitored releases verify their signed policy and require fresh channel status even for staged offline files", async () => {
+    const { monitorRegistration } = await import("../electron/GamePublishing");
+    feed = { ...feed, channel: "stable", channels: ["stable", "beta"] };
+    const monitor = { sampleSize: 4, failurePercent: 25 };
+    const rollout = { initial: 0, stages: [{ at: "2020-01-01T00:00Z", percent: 100 }], monitor };
+    const exported = await prepareGameUpdate(updated, branding(), html, { signingKey, rollout });
+    files = new Map(exported.files.map(item => [item.filename, item.bytes]));
+    const signed = files.get(manifest)!;
+    const envelope = JSON.parse(signed.toString());
+    expect(envelope.release.format).toBe("canvas-fogworks-game-feed-v3");
+    const path = join(profile, manifest);
+    writeFileSync(path, signed);
+    const data = await monitorRegistration(path, branding());
+    expect(data.url).toBe(feed.url + "stable/rollouts/" + data.id);
+    expect(data.rollout).toEqual(rollout);
+    const wrong = { ...branding(), updates: selectUpdateChannel(feed, "beta") };
+    await expect(monitorRegistration(path, wrong)).rejects.toThrow(/installed/);
+    envelope.release.rollout.monitor.sampleSize++;
+    writeFileSync(path, JSON.stringify(envelope));
+    await expect(monitorRegistration(path, branding())).rejects.toThrow(/signature/);
+    for (const change of [{ format: "canvas-fogworks-game-feed-v2" }, { rollout: plan },
+        { rollout: { ...rollout, monitor: { ...monitor, url: "https://other.example.org/" } } }]) {
+        const release = { ...envelope.release, ...change };
+        const signature = sign(null, Buffer.from(JSON.stringify(release)), await readUpdateKey(signingKey)).toString("base64");
+        expect(() => verifyAnnouncement(Buffer.from(JSON.stringify({ release, signature })), feed, original)).toThrow(/rollout/);
+    }
+    let state = "automatic", previous = "";
+    store = new DesktopUpdates(profile, original, feed);
+    const seen: string[] = [];
+    const transport: typeof fetch = async (input, options) => {
+        const url = new URL(String(input));
+        seen.push(url.pathname);
+        if (url.pathname.includes("/rollouts/")) {
+            expect(url.origin + url.pathname).toBe(data.url);
+            expect(options).toMatchObject({ redirect: "error", credentials: "omit", cache: "no-store" });
+            if (state === "offline") throw new Error("unavailable");
+            if (state === "large") return new Response(" ".repeat(2049));
+            const check = url.searchParams.get("check");
+            expect(check).toMatch(/^[a-f0-9]{32}$/);
+            expect(check).not.toBe(previous);
+            const invalid = state === "stale" || state === "wrong";
+            const response = Response.json({ id: state === "wrong" ? "0".repeat(64) : data.id,
+                check: state === "stale" ? previous : check, epoch: 2, state: invalid ? "active" : state,
+                healthy: 5, failed: 1, recent: 3, recentFailed: 0, triggerFailures: state === "automatic" ? 1 : 0 });
+            previous = check!;
+            return response;
+        }
+        return new Response(new Uint8Array(files.get(url.pathname.split("/").pop()!)!));
+    };
+    online = new AutomaticUpdates(store, feed, bundled, transport);
+    expect(await online.download(control.signal)).toBeNull();
+    expect(online.rolloutStatus).toMatch(/paused after startup failures/);
+    expect(seen).toHaveLength(2);
+    state = "active";
+    const found = await online.download(control.signal);
+    expect(found?.update.gameId).toBe(nextId);
+    await online.stage(found!, control.signal);
+    online = new AutomaticUpdates(store, feed, bundled, transport);
+    seen.length = 0;
+    for (state of ["manual", "stale", "wrong", "offline", "large"]) {
+        expect(await online.queued()).toBeNull();
+        expect(online.rolloutStatus).toMatch(state === "manual" ? /paused by/ : /Waiting/);
+        expect(await online.enabled()).toBe(true);
+        expect(existsSync(join(store.directory, "next-launch"))).toBe(true);
+    }
+    state = "active";
+    expect((await online.queued())?.bytes).toEqual(found!.bytes);
+    state = "automatic";
+    expect(await online.admission(signed)).toBe(false);
+    expect(seen.every(p => p === new URL(data.url).pathname)).toBe(true);
+});
+
+test("reports require consent, exclude saves and device IDs, retry the same receipt and stop after revocation", async () => {
+    const { StartupReports } = await import("./StartupReports");
+    const { readdirSync } = await import("node:fs");
+    const sent: { receipt: string; epoch: number; outcome: string }[] = [];
+    const status = { id: "e".repeat(64), epoch: 1, state: "active" as const,
+        healthy: 0, failed: 0, recent: 0, recentFailed: 0, triggerFailures: 0 };
+    const post: typeof fetch = async (url, options) => {
+        expect(String(url)).toBe(feed.url + "rollouts/" + status.id);
+        expect(options).toMatchObject({ method: "POST", credentials: "omit", redirect: "error", cache: "no-store" });
+        sent.push(JSON.parse(String(options?.body)));
+        return new Response(null, { status: sent.length === 1 ? 503 : 204 });
+    };
+    const reports = new StartupReports(store, feed, post);
+    expect(reports.enabled()).toBe(false);
+    expect(reports.begin(status)).toBeUndefined();
+    await reports.setEnabled(true);
+    expect(reports.begin()).toBeUndefined();
+    const trials = () => readdirSync(store.directory).filter(name => name.startsWith("trial-"));
+    const finish = reports.begin(status)!;
+    await reports.flush();
+    expect(sent).toHaveLength(0);
+    finish("healthy");
+    for (let i=0; i<100 && !sent.length; i++) await new Promise(resolve => setTimeout(resolve, 5));
+    expect(sent[0]).toEqual({ epoch: 1, outcome: "healthy", receipt: expect.stringMatching(/^[a-f0-9]{64}$/) });
+    const after = new StartupReports(store, feed, post);
+    await after.flush();
+    expect(sent).toEqual([sent[0], sent[0]]);
+    expect(trials()).toHaveLength(0);
+    after.begin(status)!("cancel");
+    expect(trials()).toHaveLength(0);
+    after.begin(status);
+    const kill = jest.spyOn(process, "kill").mockImplementation(() => { throw Object.assign(new Error(), { code: "ESRCH" }); });
+    try { await after.flush(); } finally { kill.mockRestore(); }
+    expect(sent[2].receipt).not.toBe(sent[0].receipt);
+    expect(sent[2].outcome).toBe("failed");
+    const stale = after.begin(status)!;
+    await reports.setEnabled(false);
+    stale("failed");
+    await after.flush();
+    expect(trials()).toHaveLength(0);
+    expect(sent).toHaveLength(3);
+});

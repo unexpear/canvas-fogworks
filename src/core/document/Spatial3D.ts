@@ -94,8 +94,15 @@ export interface Spatial3D {
 
 export type Asset3DKind = "mesh" | "material" | "texture";
 
+/** Use glTF node ids rather than palette slots, which can differ between skins. */
+export interface BoneLodOverride {
+    joint: number;
+    name?: string;
+    mode: "keep" | "collapse";
+}
+export const MAX_BONE_LOD_OVERRIDES = 128;
 /** Joint budget per skin, selected independently of any cooked triangle levels. */
-export interface SkeletalLodLevel { pixels: number; joints: number }
+export interface SkeletalLodLevel { pixels: number; joints: number; bones?: readonly BoneLodOverride[] }
 export const DEFAULT_SKELETAL_LODS = [{ pixels: 160, joints: 16 }, { pixels: 64, joints: 8 }] as const;
 
 export function skeletalLodError(levels: readonly SkeletalLodLevel[]): string | null {
@@ -106,7 +113,7 @@ export function skeletalLodError(levels: readonly SkeletalLodLevel[]): string | 
     for (const level of levels) {
         if (!level || typeof level !== "object" || Array.isArray(level) ||
             ![Object.prototype, null].includes(Object.getPrototypeOf(level)) ||
-            Object.keys(level).some(key => key !== "pixels" && key !== "joints")) return "Invalid skeletal LOD level.";
+            Object.keys(level).some(key => key !== "pixels" && key !== "joints" && key !== "bones")) return "Invalid skeletal LOD level.";
         if (!Number.isInteger(level.joints) || level.joints < 1 || level.joints > 128) {
             return "Skeletal LOD joints must be a whole number from 1 to 128.";
         }
@@ -115,6 +122,23 @@ export function skeletalLodError(levels: readonly SkeletalLodLevel[]): string | 
         }
         if (last && (last.joints <= level.joints || last.pixels <= level.pixels)) {
             return "The second skeletal LOD needs fewer joints and a smaller diameter.";
+        }
+        if (level.bones !== undefined) {
+            if (!Array.isArray(level.bones) || !level.bones.length || level.bones.length > MAX_BONE_LOD_OVERRIDES)
+                return "Choose 1–128 bone overrides per skeletal LOD.";
+            const seen = new Set<number>();
+            for (const bone of level.bones) {
+                if (!bone || typeof bone !== "object" || Array.isArray(bone) ||
+                    ![Object.prototype, null].includes(Object.getPrototypeOf(bone)) ||
+                    Object.keys(bone).some(key => key !== "joint" && key !== "name" && key !== "mode") ||
+                    !Number.isInteger(bone.joint) || bone.joint < 0 || bone.joint >= 4096 || seen.has(bone.joint) ||
+                    (bone.mode !== "keep" && bone.mode !== "collapse") ||
+                    (bone.name !== undefined && (typeof bone.name !== "string" || !bone.name.length ||
+                        bone.name.length > 256 || bone.name.trim() !== bone.name))) {
+                    return "Invalid or duplicate skeletal LOD bone override.";
+                }
+                seen.add(bone.joint);
+            }
         }
         last = level;
     }
@@ -156,7 +180,11 @@ export function compactImportSettings(settings?: AssetImportSettings): AssetImpo
     if (settings.meshRatio !== undefined) result.meshRatio = settings.meshRatio;
     if (settings.lodLevels !== undefined) result.lodLevels = settings.lodLevels === false ? false
         : settings.lodLevels.map(({ ratio, error, pixels }) => ({ ratio, error, pixels }));
-    if (settings.skeletalLods) result.skeletalLods = settings.skeletalLods.map(({ pixels, joints }) => ({ pixels, joints }));
+    if (settings.skeletalLods) result.skeletalLods = settings.skeletalLods.map(({ pixels, joints, bones }) => ({
+        pixels, joints,
+        ...(bones && { bones: bones.map(({ joint, name, mode }) => ({ joint, ...(name && { name }), mode }))
+            .sort((a, b) => a.joint - b.joint) })
+    }));
     if (settings.exposureEV !== undefined && settings.exposureEV !== 0) result.exposureEV = settings.exposureEV;
     if (settings.flipHorizontal) result.flipHorizontal = true;
     return Object.keys(result).length ? result : undefined;

@@ -10,6 +10,7 @@ import {nodeMatrix,multiplyMat4} from "../import/Gltf";
 import {transformedHull3D} from "./ConvexContact3D";
 import {CollisionShape3D,contact3D} from "./Collision3D";
 import {contactMeshes3D} from "./CompoundContact3D";
+import { ragdollPose3D, startRagdoll3D } from "./Ragdoll3D";
 
 const identity=nodeMatrix({});
 const unitBox=generateBlockout({kind:"box",width:2,height:2,depth:2}).parts[0];
@@ -18,21 +19,40 @@ const centeredBox={...unitBox,vertices:unitBox.vertices.map(v=>[v[0],v[1]-1,v[2]
  * the full source rig at the same clock and blend as the corresponding frame. */
 export function poseBoneBodies3D(doc: ReadonlyDocument, bodies: Map<string, Body3D>,
     clock: Pick<World3DState, "time" | "collisionMeshes" | "motionFades">, ids: Iterable<string> = bodies.keys(),
-    diagnostics?: string[]) {
+    diagnostics?: string[], elapsed = 0, requireRagdollPose = false) {
     let sample: ReturnType<typeof boneSampler3D> | undefined;
     for (const id of ids) {
         const body = bodies.get(id);
         if (body?.collider?.kind !== "bones") continue;
+        // The solver updates simulated geometry directly. On save restoration
+        // elapsed is zero and we still need to rebuild the previous frame.
+        if (elapsed > 0 && body.ragdoll?.links && body.boneParts) continue;
         if (!sample) {
             sample = boneSampler3D(clock.time, SPATIAL_3D_VALUE_MAX);
             doc = applyMotionFades(doc, stepMotionFades(doc, clock.motionFades, clock.time), clock.time);
         }
         const spatial = doc.nodes.get(id)?.spatial3d;
         const mesh = spatial?.renderable && clock.collisionMeshes?.get(spatial.renderable.meshAssetId);
-        const { parts, fallback } = sample(body.collider, mesh?.motion, spatial?.animation);
+        const settings = body.collider.ragdoll;
+        let ragdoll = body.ragdoll;
+        if (settings && !ragdoll) ragdoll = { waiting: !!settings.onVelocity, remaining: settings.delay };
+        const transforms = ragdoll && ragdollPose3D(ragdoll);
+        const { parts, fallback, pose } = sample(body.collider, mesh?.motion, spatial?.animation, transforms);
+        if (fallback && ragdoll?.links && requireRagdollPose) throw new Error("Invalid ragdoll collision pose.");
+        if (ragdoll && !ragdoll.links && !ragdoll.waiting) {
+            const remaining = Math.max(0,ragdoll.remaining - elapsed);
+            ragdoll = { waiting:false, remaining:remaining < 1e-10 ? 0 : remaining };
+            if (!ragdoll.remaining && !fallback && mesh?.motion && pose) {
+                try {
+                    ragdoll = startRagdoll3D(body.collider, mesh.motion, pose, worldDisplacement3D(bodies,body,body.velocity));
+                } catch {
+                    if (diagnostics && diagnostics.length < 32) diagnostics.push(id + ": invalid ragdoll activation pose.");
+                }
+            }
+        }
         if (fallback && diagnostics && diagnostics.length < 32)
             diagnostics.push(id + ": unavailable bone pose, using saved rest boxes. Check the rig and refit.");
-        bodies.set(id, { ...body, boneParts: parts });
+        bodies.set(id, { ...body, boneParts: parts, ...(ragdoll && { ragdoll }) });
     }
 }
 function matrix(t:Transform3D):number[]{
@@ -94,7 +114,7 @@ export function worldDisplacement3D(bodies:ReadonlyMap<string,Body3D>,body:Body3
     const m=parentMatrix(bodies,body);
     return {x:m[0]*v.x+m[4]*v.y+m[8]*v.z,y:m[1]*v.x+m[5]*v.y+m[9]*v.z,z:m[2]*v.x+m[6]*v.y+m[10]*v.z};
 }
-function worldShape(bodies:ReadonlyMap<string,Body3D>,body:Body3D):CollisionShape3D{
+export function worldShape(bodies:ReadonlyMap<string,Body3D>,body:Body3D):CollisionShape3D{
     const world=bodyWorldMatrix3D(bodies,body);
     if(body.solidParts)return {...body,convexParts:body.solidParts.map(p=>transformedHull3D(p,world))};
     const c=body.collider?.center;

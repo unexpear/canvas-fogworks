@@ -7,6 +7,7 @@ import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { parseGameBranding, updateFeedUrl, type GameBranding, type UpdateFeed } from "../core/export/ExportPresets";
 import { ANNOUNCEMENT_LIMIT, verifyAnnouncement } from "../runtime/GameFeed";
 import { publishGameUpdate } from "./GameUpdatePublish";
+import { monitorId, monitorUrl, readMonitor } from "../runtime/RolloutMonitor";
 const { readBounded } = require("./readBounded") as { readBounded(file: string, limit: number): Promise<Buffer> };
 
 export type Publication = { kind: "https" } | { kind: "folder"; directory: string };
@@ -40,8 +41,7 @@ export async function publicationOptions(feed: UpdateFeed, target: Publication, 
     return { directory: target.directory };
 }
 
-/** A retry needs the public preset and the complete local export, without the private signing key. */
-export async function publishExportedUpdate(file: string, value: GameBranding, target: Publication) {
+async function signedExport(file: string, value: GameBranding) {
     const branding = parseGameBranding(value);
     const feed = branding.updates;
     if (!feed) throw new Error("Choose a preset with automatic game updates.");
@@ -62,6 +62,26 @@ export async function publishExportedUpdate(file: string, value: GameBranding, t
         mode: match[1] as "2d" | "3d", gameId: match[2], version: "0.0.0", title: branding.title
     });
     if (entry.version !== branding.version) throw new Error("Choose the preset for this release version.");
+    return { directory, entry, manifest, read, feed };
+}
+
+/** Local operator tools register only announcements verified with the public preset. */
+export async function monitorRegistration(file: string, value: GameBranding) {
+    const { feed, entry } = await signedExport(file, value);
+    const id = monitorId(entry);
+    return { id, url: monitorUrl(feed, id).href, title: entry.title, version: entry.version,
+        channel: feed.channel ?? "", mode: entry.mode, rollout: entry.rollout! };
+}
+
+export async function inspectRollout(file: string, value: GameBranding) {
+    const { feed, entry } = await signedExport(file, value);
+    const snapshot = await readMonitor(feed, entry, new AbortController().signal);
+    return { ...snapshot, rollout: entry.rollout!, version: entry.version, mode: entry.mode, channel: feed.channel };
+}
+
+/** A retry needs the public preset and the complete local export, without the private signing key. */
+export async function publishExportedUpdate(file: string, value: GameBranding, target: Publication) {
+    const { directory, entry, manifest, read, feed } = await signedExport(file, value);
     const files = [await read(entry.full.name, entry.full.bytes)];
     if (entry.patch) files.push(await read(entry.patch.name, entry.patch.bytes));
     files.push(manifest);

@@ -10,6 +10,33 @@ import type { Point3D } from "./Blockout3D";
 import { ConvexMesh3D, convexInnerRadius } from "./ConvexCollider3D";
 
 export const MAX_BONE_BOXES = 128;
+export interface RagdollSettings {
+    /** Seconds after creation, or after the first authored velocity command. */
+    delay: number;
+    gravity: number;
+    /** Exponential velocity decay rate in inverse seconds. */
+    damping: number;
+    /** Maximum relative change in orientation from the activation pose. */
+    limitDegrees: number;
+    onVelocity?: boolean;
+}
+export const DEFAULT_RAGDOLL: RagdollSettings = { delay: 0, gravity: 9.81, damping: 1, limitDegrees: 90 };
+
+export function ragdollSettingsError(value: unknown): string | null {
+    if (!value || typeof value !== "object" || Array.isArray(value) ||
+        Object.keys(value).some(k => !["delay","gravity","damping","limitDegrees","onVelocity"].includes(k)))
+        return "Invalid ragdoll settings.";
+    const settings = value as RagdollSettings;
+    if (settings.onVelocity !== undefined && typeof settings.onVelocity !== "boolean") return "Invalid ragdoll trigger.";
+    for (const [key, label, max] of [
+        ["delay","Delay",3600], ["gravity","Gravity",200], ["damping","Damping",20], ["limitDegrees","Joint angle",180]
+    ] as const) {
+        const n = settings[key];
+        if (!Number.isFinite(n) || n < 0 || n > max) return label + " must be between 0 and " + max + ".";
+    }
+    return null;
+}
+
 export interface BoneBox3D {
     /** glTF node index. Multiple skins can reference the same joint at different palette offsets. */
     joint: number;
@@ -25,6 +52,7 @@ export interface BoneCollider3D {
     kind: "bones";
     center?: never;
     bones: readonly BoneBox3D[];
+    ragdoll?: RagdollSettings;
 }
 export type BoneMeshes3D = ReadonlyMap<string, { motion?: GltfMotion }>;
 
@@ -40,14 +68,14 @@ function point(m: readonly number[], x: number, y: number, z: number): Point3D {
 function imported(world: number[], transform?: readonly number[]) {
     return transform ? multiplyMat4(transform, world) : world;
 }
-function jointName(motion: GltfMotion, id: number) {
+export function jointName(motion: GltfMotion, id: number) {
     const label = motion.nodes[id]?.name;
     return typeof label === "string" ? label.trim().slice(0, 256) || undefined : undefined;
 }
 
 /** Recompute the determinant on the actual edges. Near a distant origin an extremely
  * small box can collapse after translation even if the source matrix was invertible. */
-function boxPart(box: BoneBox3D, matrix: readonly number[], limit: number): ConvexMesh3D | null {
+export function boxPart(box: BoneBox3D, matrix: readonly number[], limit: number): ConvexMesh3D | null {
     if (!affine(matrix)) return null;
     const c = box.center, h = box.halfExtents;
     const vertices = Array.from({ length: 8 }, (_, i) => point(matrix, c.x + (i & 1 ? h.x : -h.x),
@@ -61,9 +89,13 @@ function boxPart(box: BoneBox3D, matrix: readonly number[], limit: number): Conv
 }
 
 export function boneColliderError(value: Partial<BoneCollider3D>, limit: number): string | null {
-    if (Object.keys(value).some(k => k !== "kind" && k !== "bones") ||
+    if (Object.keys(value).some(k => k !== "kind" && k !== "bones" && k !== "ragdoll") ||
         !Array.isArray(value.bones) || !value.bones.length || value.bones.length > MAX_BONE_BOXES)
         return "Expected one to 128 bone boxes.";
+    if (value.ragdoll !== undefined) {
+        const error = ragdollSettingsError(value.ragdoll);
+        if (error) return error;
+    }
     const seen = new Set<number>();
     let enabled = false;
     for (const b of value.bones) {
@@ -154,7 +186,8 @@ export function fitBoneBoxes(instances: readonly MeshInstance[], motion: GltfMot
  * fewer joints. Missing, renamed or collapsed joints use their saved rest boxes. */
 export function boneSampler3D(seconds: number, limit: number) {
     const cache = new Map<GltfMotion, { poses: Map<string, GltfPose>; joints: Set<number> }>();
-    return function sample(collider: BoneCollider3D, motion?: GltfMotion, playback?: MotionPlayback) {
+    return function sample(collider: BoneCollider3D, motion?: GltfMotion, playback?: MotionPlayback,
+                           jointTransforms?: ReadonlyMap<number, number[]>) {
         let pose: GltfPose | undefined;
         let rig = motion && cache.get(motion);
         if (motion) {
@@ -163,7 +196,7 @@ export function boneSampler3D(seconds: number, limit: number) {
                 cache.set(motion, rig);
             }
             const key = JSON.stringify(playback ?? null);
-            pose = rig.poses.get(key);
+            pose = jointTransforms ? sampleGltfPose(motion, seconds, playback, jointTransforms) : rig.poses.get(key);
             if (!pose) {
                 pose = sampleGltfPose(motion, seconds, playback);
                 rig.poses.set(key, pose);
@@ -186,6 +219,6 @@ export function boneSampler3D(seconds: number, limit: number) {
             if (!part) throw new Error("Invalid bone box rest transform.");
             parts.push(part);
         }
-        return { parts, fallback };
+        return { parts, fallback, ...(collider.ragdoll && { pose }) };
     };
 }

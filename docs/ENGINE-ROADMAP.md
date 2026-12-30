@@ -205,7 +205,7 @@ explicitly called the full gate. Every slice also obeys section 7's common defin
 **State:** partial; 2D/3D HTML export, editor packaging, branded Windows and Linux 2D and 3D desktop
 builds and per-user installers from the editor, [offline content updates and rollback](STANDALONE-PLAYER.md#desktop-game-updates-and-rollback),
 [signed HTTPS feeds with update channels and automatic patch publishing](STANDALONE-PLAYER.md#automatic-game-updates),
-[staged rollouts](STANDALONE-PLAYER.md#staged-rollouts) and [automatic startup rollback](STANDALONE-PLAYER.md#automatic-rollback),
+[staged rollouts](STANDALONE-PLAYER.md#staged-rollouts), [monitored holds](STANDALONE-PLAYER.md#monitor-and-pause-a-rollout) and [automatic startup rollback](STANDALONE-PLAYER.md#automatic-rollback),
 save checks against previous releases,
 custom font embedding, profile diagnostics, unsigned provenance, a clean-profile
 acceptance smoke, on-demand buffer/image/HDR chunks and `check:player-exe-evidence` exist. The
@@ -249,6 +249,8 @@ Imports and existing placements can fit boxes, spheres, single hulls or
 [compound hulls](3D-FOUNDATION.md#keep-openings-clear-with-several-hulls).
 [Skeletal detail levels and bone boxes](DOCUMENT-SCHEMA.md#skeletal-detail-and-bone-collision-schema-97)
 let distant characters share joint motion while collision follows the source rig.
+[Per-joint overrides](3D-FOUNDATION.md#override-individual-bones) protect important
+motion, and active [ragdolls](3D-FOUNDATION.md#ragdoll-physics) keep all joints.
 Morph evaluation and vertex buffer costs remain constraints.
 Platform certification remains open.
 **Phases:** minimal F1; F4/F5. **Role:** tools/asset engineering.
@@ -319,7 +321,8 @@ are implemented; see [Behavior graphs](BEHAVIOR-GRAPHS.md). Full runtime program
   platforms, collision layers, triggers, ray/sweep queries and hierarchical transforms.
 - **Expansion:** dynamic-pair impulses, friction, angular motion, sleeping, joints, continuous
   detection, convex/static-mesh colliders, scalable broad phase and physics debugging.
-  Later specialist adapters: vehicles, ragdolls, cloth, fracture/destruction and fluids.
+  Further physics work includes ragdoll self-contact and impulse exchange,
+  vehicles, cloth, fracture and fluids.
 - **Depends:** ENG-03 lifecycle, ENG-02 collider products, ENG-16 measurements; ENG-14 before
   claiming networked physics. No specific physics dependency is selected in this document.
 - **Acceptance:** fixed test courses cover slope limits, low ceilings, corners, stairs,

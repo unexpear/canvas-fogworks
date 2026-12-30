@@ -6,6 +6,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ActionDispatcher } from "../core/actions/ActionDispatcher";
 import { SetAssets3DAction } from "../core/actions/SetAssets3DAction";
+import type { MeshLibrary3D } from "../renderer/Scene3D";
 import { ASSET_3D_ID_MAX, Asset3D, AssetImportSettings } from "../core/document/Spatial3D";
 import "./ElectronAPI";
 import { AssetImportPanel, importSummary } from "./AssetImportPanel";
@@ -24,6 +25,7 @@ export interface ProjectAssetsProps {
     onReloadFailed?: (ids: string[], message: string) => void;
     failures: ReadonlyMap<string, string>;
     loaded?: ReadonlySet<string>;
+    meshes?: MeshLibrary3D;
     reimport?: AssetReimportControls;
     onBrowse?: () => void;
     onPlaceMesh?: (meshAssetId: string) => void;
@@ -60,7 +62,7 @@ interface RelinkPicker {
 }
 
 export function ProjectAssets({ dispatcher, getProjectPath, isProjectCurrent, onSelect, onChanged, onReloaded, onReloadFailed,
-                                failures, loaded, reimport, onBrowse, onPlaceMesh, onPlaceImage }: ProjectAssetsProps) {
+                                failures, loaded, meshes, reimport, onBrowse, onPlaceMesh, onPlaceImage }: ProjectAssetsProps) {
     const doc = dispatcher.getDocument(), revision = dispatcher.getHistoryCheckpoint();
     const [search, setSearch] = useState("");
     const [kind, setKind] = useState("");
@@ -252,6 +254,7 @@ export function ProjectAssets({ dispatcher, getProjectPath, isProjectCurrent, on
                     </div>}
                     {settings?.id === asset.id && settings.revision === revision && settings.project === project &&
                         <AssetImportPanel asset={asset} count={sourceAssetIds(doc, asset).length} busy={busy}
+                            motion={asset.error ? undefined : meshes?.get(asset.id)?.motion}
                             onApply={recipe => reload(asset, undefined, recipe)} onCancel={closeEditor} />}
                     {reloadable && (!api || !project) && <span>Save the project in the desktop app to reload or relink, or change import settings.</span>}
                     {asset.donorId && <button onClick={() => {

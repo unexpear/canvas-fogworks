@@ -2,6 +2,7 @@
 import type { ReadonlyDocument } from "../core/document/Document";
 import { FIXED_STEP_3D, type World3DState } from "../core/runtime/World3D";
 import { poseBoneBodies3D } from "../core/runtime/BodyContact3D";
+import { ragdollMatchesRig, readRagdoll3D, type RagdollState3D } from "../core/runtime/Ragdoll3D";
 import { MAX_GAMEPLAY_SPAWNS, projectSpawns } from "../core/runtime/SpawnHierarchy";
 import type { WorldState } from "../core/runtime/World";
 import { applyCommands, spawnCommands2D, applyWorld, worldFrom } from "../core/runtime/World";
@@ -11,8 +12,14 @@ import {SavedBehaviorJob,validateBehaviorProgress,captureBehaviors,restoreBehavi
 import {emptyBehaviorState} from "../core/runtime/BehaviorRuntime";
 import {SavedGameplayData,validateGameplayDataProgress,captureGameplayData,restoreGameplayData} from "../core/runtime/GameplayDataProgress";
 export const PROGRESS_MAX_BYTES = 2 * 1024 * 1024;
+interface SavedRagdoll {
+    id: string;
+    position: Position;
+    velocity: Position;
+    state: RagdollState3D;
+}
 export interface PlayerProgress {
-    format: "canvas-fogworks-progress"; version: 1 | 2 | 3 | 4 | 5 | 6; profile: "2d" | "3d";
+    format: "canvas-fogworks-progress"; version: 1 | 2 | 3 | 4 | 5 | 6 | 7; profile: "2d" | "3d";
     gameId: string; level: string; playerId: string; position: Position;
     spawns: { id: string; templateId: string; position: Position }[];
     despawned: string[]; tallies: [string, number][]; power: number;
@@ -22,6 +29,8 @@ export interface PlayerProgress {
     lifecycle?:{spawned:string[];retired:string[]};
     /** Other visited levels and game-scoped values. Absent on v1–v5 saves. */
     campaign?: { shared: SavedGameplayData["game"]; levels: PlayerProgress[] };
+    /** Only present on 3D v7 records. Never persist geometry, rig data or sampled meshes. */
+    ragdolls?: SavedRagdoll[];
 }
 function fields(value: any, names: string[]) {
     if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== names.length
@@ -35,8 +44,11 @@ function point(value: any): void {
 export function parseProgress(text: string, gameId: string, profile: "2d" | "3d"): PlayerProgress {
     if (typeof text !== "string" || text.length > PROGRESS_MAX_BYTES || new TextEncoder().encode(text).length > PROGRESS_MAX_BYTES) throw new Error("Player save exceeds 2MiB.");
     const value = JSON.parse(text);
-    fields(value, ["format","version","profile","gameId","level","playerId","position","spawns","despawned","tallies","power","cells",...(value?.version>=2?["behaviors"]:[]),...(value?.version>=3?["lifecycle"]:[]),...(value?.version>=4?["data"]:[]),...(value?.version>=6?["campaign"]:[])]);
-    if (value.format !== "canvas-fogworks-progress" || ![1,2,3,4,5,6].includes(value.version) || value.profile !== profile) throw new Error("Unsupported player save format/version/profile.");
+    const hasCampaign = value?.version === 6 || (value?.version === 7 && value.campaign !== undefined);
+    fields(value, ["format","version","profile","gameId","level","playerId","position","spawns","despawned","tallies","power","cells",
+        ...(value?.version>=2?["behaviors"]:[]),...(value?.version>=3?["lifecycle"]:[]),...(value?.version>=4?["data"]:[]),
+        ...(hasCampaign ? ["campaign"] : []), ...(value?.version === 7 ? ["ragdolls"] : [])]);
+    if (value.format !== "canvas-fogworks-progress" || ![1,2,3,4,5,6,7].includes(value.version) || value.profile !== profile) throw new Error("Unsupported player save format/version/profile.");
     if (!/^[a-f0-9]{64}$/.test(gameId) || value.gameId !== gameId) throw new Error("This save belongs to a different game build.");
     if (!validId(value.level) || !validId(value.playerId)) throw new Error("Invalid saved level/player ID.");
     point(value.position);
@@ -73,18 +85,35 @@ export function parseProgress(text: string, gameId: string, profile: "2d" | "3d"
         }
     }
     if(value.version>=4)validateGameplayDataProgress(value.data);
-    if(value.version>=6)validateCampaign(value.campaign,gameId,profile,value.level);
+    if (hasCampaign) validateCampaign(value.campaign, gameId, profile, value.level, value.version === 7);
+    if (value.version === 7) {
+        if (profile !== "3d" || !Array.isArray(value.ragdolls) || value.ragdolls.length > 16384 ||
+            (!value.ragdolls.length && !value.campaign?.levels.some((level: PlayerProgress) => level.version === 7))) {
+            throw new Error("Invalid saved ragdoll table.");
+        }
+        const unavailable = new Set(value.despawned);
+        for (const actor of value.ragdolls) {
+            fields(actor, ["id", "position", "velocity", "state"]);
+            point(actor.position);
+            point(actor.velocity);
+            if (!validId(actor.id) || unavailable.has(actor.id) || !readRagdoll3D(actor.state)) {
+                throw new Error("Invalid or duplicate saved ragdoll.");
+            }
+            unavailable.add(actor.id);
+        }
+    }
     return value;
 }
-function validateCampaign(campaign: unknown, gameId: string, profile: "2d" | "3d", activeLevel: string): void {
+function validateCampaign(campaign: unknown, gameId: string, profile: "2d" | "3d", activeLevel: string, allowRagdolls: boolean): void {
     fields(campaign, ["shared", "levels"]);
     const record = campaign as { shared: SavedGameplayData["game"]; levels: unknown[] };
     validateGameplayDataProgress({ game: record.shared, entities: [] });
     if (!Array.isArray(record.levels) || record.levels.length > 31) throw new Error("Campaign level limit exceeded.");
     const seen = new Set<string>();
     for (const level of record.levels) {
-        if (!level || typeof level !== "object" || (level as { version?: unknown }).version !== 5 || "campaign" in (level as object)) {
-            throw new Error("Campaign level snapshots must be progress v5.");
+        const version = (level as { version?: unknown } | null)?.version;
+        if (!level || typeof level !== "object" || (version !== 5 && !(allowRagdolls && version === 7)) || "campaign" in level) {
+            throw new Error("Invalid campaign level snapshot.");
         }
         const parsed = parseProgress(JSON.stringify(level), gameId, profile);
         if (parsed.level === activeLevel || seen.has(parsed.level)) throw new Error("Campaign repeats a level.");
@@ -101,6 +130,12 @@ function base(gameId: string, level: string, playerId: string, position: Positio
 export function captureProgress3D(world: World3DState, gameId: string, level: string, playerId: string): PlayerProgress {
     const body = world.bodies.get(playerId); if (!body) throw new Error("No live player to save.");
     const progress = base(gameId,level,playerId,{ ...(world.checkpoint?.position ?? body.transform.position) },"3d");
+    for (const [id, actor] of world.bodies) {
+        if (!actor.ragdoll) continue;
+        progress.version = 7;
+        (progress.ragdolls ??= []).push({ id, state: readRagdoll3D(actor.ragdoll, actor.collider)!,
+            position: { ...actor.transform.position }, velocity: { ...actor.velocity } });
+    }
     progress.data=captureGameplayData(world.behaviorState?.data);
     progress.lifecycle={spawned:[...(world.behaviorState?.spawned??[])],retired:[...(world.behaviorState?.retired??[])]};
     progress.behaviors=captureBehaviors(world.behaviorState,world.time,world.despawned);
@@ -134,8 +169,29 @@ export function restoreProgress3D(doc: ReadonlyDocument, fresh: World3DState, pr
     for (const id of progress.despawned) bodies.delete(id);
     // A resumed level must not fire start rules again and duplicate already-saved spawns/counters.
     world.time = FIXED_STEP_3D;
-    poseBoneBodies3D(all, bodies, world);
-    world = respawnCheckpoint3D({ ...world, bodies });
+    // The player may have fallen away from a checkpoint. Move the camera to
+    // the current root position, retaining the checkpoint for a later respawn.
+    const current = progress.ragdolls?.find(actor => actor.id === progress.playerId && actor.state.links);
+    const checkpoint = world.checkpoint;
+    world = respawnCheckpoint3D({ ...world, bodies, checkpoint: current
+        ? { playerId: progress.playerId, position: current.position } : checkpoint });
+    const resumed = new Map(world.bodies);
+    for (const { id, state, position, velocity } of progress.ragdolls ?? []) {
+        const actor = resumed.get(id);
+        const asset = all.nodes.get(id)?.spatial3d?.renderable?.meshAssetId;
+        const motion = asset ? fresh.collisionMeshes?.get(asset)?.motion : undefined;
+        const ragdoll = actor && readRagdoll3D(state, actor.collider);
+        if (!actor || !ragdoll || !ragdollMatchesRig(ragdoll, actor.collider, motion)) {
+            throw new Error("Saved ragdoll needs a matching rig and collider.");
+        }
+        // An armed player still follows ordinary checkpoint rules until physics takes control.
+        const atCheckpoint = id === progress.playerId && !ragdoll.links;
+        resumed.set(id, { ...actor, ragdoll,
+            transform: atCheckpoint ? actor.transform : { ...actor.transform, position: { ...position } },
+            velocity: atCheckpoint && ragdoll.waiting ? actor.velocity : { ...velocity } });
+    }
+    poseBoneBodies3D(all, resumed, world, undefined, undefined, 0, true);
+    world = { ...world, bodies: resumed, checkpoint };
     const live = materializeGameplay3D(doc, world);
     return { ...world, behaviorState:{data:restoreGameplayData(live,progress.data),...(restoreBehaviors(live,progress.behaviors??[],world.time)??emptyBehaviorState()),spawned:progress.lifecycle?.spawned??progress.spawns.map(s=>s.id),retired:progress.lifecycle?.retired??[...progress.despawned]} };
 }

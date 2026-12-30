@@ -66,6 +66,11 @@ test("the authored list is what the package and runtime honor, and loading does 
         expect(host.querySelector('[role="alert"]')?.textContent).toMatch(/64 lowercase hex/);
         expect(dispatcher.getDocument().saveMigrations?.[0].fromGameId).not.toBe("zz");
         await act(async () => setInput(hash, prior));
+        const ragdolls = host.querySelector<HTMLInputElement>('[aria-label="Save migration 1 version 7"]')!;
+        expect(ragdolls.checked).toBe(false);
+        await act(async () => ragdolls.click());
+        expect(dispatcher.getDocument().saveMigrations?.[0].versions).toEqual([1, 2, 3, 4, 5, 6, 7]);
+        await act(async () => ragdolls.click());
         for (const version of [1, 2, 3, 4]) {
             await act(async () => host.querySelector<HTMLInputElement>(`[aria-label="Save migration 1 version ${version}"]`)!.click());
         }

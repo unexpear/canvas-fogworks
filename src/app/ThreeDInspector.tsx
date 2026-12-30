@@ -7,7 +7,7 @@
 import React from "react";
 import { Node } from "../core/document/Node";
 import { Asset3D, Collider3D, Light3D, Spatial3D, SPATIAL_3D_VALUE_MAX, Vec3 } from "../core/document/Spatial3D";
-import { BoneCollider3D, boneColliderError } from "../core/geometry/BoneCollision3D";
+import { BoneCollider3D, boneColliderError, DEFAULT_RAGDOLL, ragdollSettingsError, RagdollSettings } from "../core/geometry/BoneCollision3D";
 import { fitMeshCollider3D } from "../core/geometry/MeshCollision3D";
 import { DEFAULT_CONVEX_PARTS, MAX_CONVEX_PARTS } from "../core/geometry/ConvexDecomposition3D";
 import { copySpatial3D } from "../renderer/Gizmo3D";
@@ -54,11 +54,44 @@ export interface ThreeDInspectorProps {
     onChange: (spatial: Spatial3D, coalesce?: boolean) => void;
 }
 
+const ragdollInputs = [
+    ["delay", "Delay (s)", 3600],
+    ["gravity", "Gravity (units/s²)", 200],
+    ["damping", "Damping (1/s)", 20],
+    ["limitDegrees", "Joint limit (°)", 180]
+] as const;
+
+function RagdollFields({ settings, apply }: { settings: RagdollSettings; apply(next: RagdollSettings): void }) {
+    const [draft, setDraft] = React.useState(settings);
+    const error = ragdollSettingsError(draft);
+    const dirty = ragdollInputs.some(([key]) => settings[key] !== draft[key]) || !!settings.onVelocity !== !!draft.onVelocity;
+    return <>
+        <label style={labelStyle}>
+            <input type="checkbox" aria-label="Wait for velocity command" checked={!!draft.onVelocity}
+                onChange={e => setDraft({ ...draft, onVelocity: e.target.checked })} /> Wait for velocity command
+        </label>
+        <small>{draft.onVelocity ? "A velocity action starts the delay and supplies the impulse."
+            : "The delay starts when this actor enters Play."}</small>
+        <div style={gridStyle}>
+            {ragdollInputs.map(([key, label, max]) => <label key={key} style={{ ...labelStyle, minWidth: 0 }}>{label}
+                <input type="number" min={0} max={max} step="any" aria-label={"Ragdoll " + label}
+                    value={Number.isFinite(draft[key]) ? draft[key] : ""}
+                    onChange={e => setDraft({ ...draft, [key]: e.target.valueAsNumber })}
+                    style={{ ...selectStyle, boxSizing: "border-box" }} />
+            </label>)}
+        </div>
+        {error && <small role="alert" style={{ color: "#ffc298" }}>{error}</small>}
+        <button type="button" style={selectStyle} disabled={!dirty || !!error} onClick={() => apply(draft)}>Apply ragdoll settings</button>
+        <small>Play simulates enabled boxes with the full skeleton at all distances.</small>
+    </>;
+}
+
 function BoneBoxFields({ collider, write }: { collider: BoneCollider3D; write(next: BoneCollider3D): void }) {
     const [selected, select] = React.useState(0);
     const index = Math.min(selected, collider.bones.length - 1), bone = collider.bones[index];
     const [draft, setDraft] = React.useState<Record<string, string>>({});
-    React.useEffect(() => setDraft({}), [bone]);
+    const signature = JSON.stringify(bone);
+    React.useEffect(() => setDraft({}), [signature]);
     const update = (key: "center" | "halfExtents") => {
         const vector = { ...bone[key] };
         for (const axis of ["x","y","z"] as const) {
@@ -68,7 +101,7 @@ function BoneBoxFields({ collider, write }: { collider: BoneCollider3D; write(ne
         return vector;
     };
     const replace = (patch: Partial<typeof bone>): BoneCollider3D =>
-        ({ kind: "bones", bones: collider.bones.map((b,i) => i === index ? { ...b, ...patch } : b) });
+        ({ ...collider, bones: collider.bones.map((b,i) => i === index ? { ...b, ...patch } : b) });
     const next = replace({ center: update("center"), halfExtents: update("halfExtents") });
     const error = boneColliderError(next, SPATIAL_3D_VALUE_MAX);
     return <>
@@ -94,6 +127,11 @@ function BoneBoxFields({ collider, write }: { collider: BoneCollider3D; write(ne
         <button type="button" disabled={!!error || !Object.keys(draft).length} style={selectStyle}
             onClick={() => write(next)}>Apply bone box</button>
         <small>Use joint-local units. Refitting replaces all box edits.</small>
+        <label style={labelStyle}><input type="checkbox" aria-label="Ragdoll physics" checked={!!collider.ragdoll}
+            onChange={e => write(e.target.checked ? { ...collider, ragdoll: { ...DEFAULT_RAGDOLL } }
+                : { kind: "bones", bones: collider.bones })} /> Ragdoll physics</label>
+        {collider.ragdoll && <RagdollFields key={JSON.stringify(collider.ragdoll)} settings={collider.ragdoll}
+            apply={ragdoll => write({ ...collider, ragdoll })} />}
     </>;
 }
 
@@ -127,7 +165,11 @@ function MeshCollision({ spatial, mesh, failure, onChange }: {
     };
     const fit = () => {
         if (!valid || failure || !mesh) return;
-        try { write(fitMeshCollider3D(mesh.instances, kind, distance, undefined, maxParts, mesh.motion)); }
+        try {
+            const shape = fitMeshCollider3D(mesh.instances, kind, distance, undefined, maxParts, mesh.motion);
+            write(shape.kind === "bones" && current?.kind === "bones" && current.ragdoll
+                ? { ...shape, ragdoll: current.ragdoll } : shape);
+        }
         catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     };
     const button = { ...selectStyle, padding: "4px 2px", marginBottom: 0 };
@@ -172,7 +214,7 @@ function MeshCollision({ spatial, mesh, failure, onChange }: {
         </div>
         <div style={{ marginTop: 4, color: "#aaa", lineHeight: 1.4 }}>
             {failure ? "Reload the model before fitting. " + failure : !mesh ? "Load the model to generate collision."
-                : kind === "bones" ? "Fits a box per dominant joint on a skinned model. Boxes follow animation at every detail level. Refit after rig changes."
+                : kind === "bones" ? "Fits a box per dominant joint on a skinned model. Boxes follow animation until ragdoll physics takes over. Refit after rig changes."
                 : "Fits the imported pose. Refit after model or unit changes. Animation and LOD switches leave the shape fixed."}
             {kind === "convex" && <div>One hull encloses the model, including gaps. Complex shapes use up to 26 supporting planes.</div>}
             {kind === "compound" && <div>Splits separate pieces and recesses into up to {MAX_CONVEX_PARTS} hulls.

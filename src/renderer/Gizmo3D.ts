@@ -7,6 +7,7 @@
 import { DeepReadonly, ReadonlyDocument } from "../core/document/Document";
 import { Quaternion, Spatial3D, SPATIAL_3D_VALUE_MAX } from "../core/document/Spatial3D";
 import { BoneMeshes3D, boneSampler3D } from "../core/geometry/BoneCollision3D";
+import { simulatedJoints } from "../core/runtime/Ragdoll3D";
 import type { ConvexMesh3D } from "../core/geometry/ConvexCollider3D";
 import { Frame3D, invertMat4, MAT4_IDENTITY, multiplyMat4, transformPoint4 } from "./Scene3D";
 
@@ -75,7 +76,8 @@ export function copySpatial3D(s: DeepReadonly<Spatial3D>): Spatial3D {
             ...(s.renderable.materialAssetIds ? { materialAssetIds: [...s.renderable.materialAssetIds] } : {})
         } } : {}),
         ...(s.collider ? { collider: s.collider.kind === "bones"
-            ? { kind: "bones" as const, bones: s.collider.bones.map(b => ({
+            ? { kind: "bones" as const, ...(s.collider.ragdoll && { ragdoll: { ...s.collider.ragdoll } }),
+                bones: s.collider.bones.map(b => ({
                 ...b, rest: [...b.rest], center: { ...b.center }, halfExtents: { ...b.halfExtents }
             })) } : {
             ...(s.collider.kind === "box"
@@ -141,7 +143,7 @@ export function meshColliderPath3D(doc: ReadonlyDocument, frame: Frame3D, nodeId
     if (collider.kind === "convex" || collider.kind === "compound" || collider.kind === "bones") {
         const m = multiplyMat4(vp, world);
         const parts = collider.kind === "bones" ? boneSampler3D(seconds, SPATIAL_3D_VALUE_MAX)(collider,
-            meshes?.get(node.spatial3d.renderable.meshAssetId)?.motion, node.spatial3d.animation).parts
+            meshes?.get(node.spatial3d.renderable.meshAssetId)?.motion, node.spatial3d.animation, simulatedJoints(node.spatial3d)).parts
             : collider.kind === "compound" ? collider.parts : [collider];
         for (const part of parts) {
             const vertices = part.vertices.map(([x,y,z]) => transformPoint4(m, x + center.x, y + center.y, z + center.z));

@@ -11,6 +11,7 @@ const { AutomaticUpdates, needsSaveConfirmation } = require("./AutomaticUpdates"
 const { readPatchSource } = require("./PatchSource");
 const { gameChannel } = require("./UpdateChannels");
 const { watchStartup } = require("./UpdateTrial");
+const { StartupReports } = require("./StartupReports");
 
 async function firstFrame(win) {
     win.webContents.setBackgroundThrottling(false);
@@ -44,6 +45,8 @@ async function launchDesktopGame({ html, title, version, mode, profile, icon, sh
     const store = new DesktopUpdates(profile, { title, version, mode, gameId }, feed);
     const base = () => readPatchSource(build, html);
     const online = feed && new AutomaticUpdates(store, feed, base);
+    const reports = feed && new StartupReports(store, feed);
+    let outcome;
     let busy = false, automatic = false, request, queued = false, status = "", player, failure;
 
     async function open(update) {
@@ -109,8 +112,14 @@ async function launchDesktopGame({ html, title, version, mode, profile, icon, sh
         await online?.setEnabled(false);
     }
 
-    async function installChecked(bytes) {
+    async function installChecked(bytes, delivery) {
         if (store.confirmStartup) throw new Error("Wait for the current game update to finish its startup checks.");
+        const admission = delivery && await online.admission(delivery.announcement);
+        if (admission === false) {
+            status = online.rolloutStatus;
+            queued = false;
+            return null;
+        }
         // A whole-process crash while opening a candidate must not replay the
         // queue forever. After the commit the slot's own marker guards startup.
         let resume;
@@ -119,8 +128,16 @@ async function launchDesktopGame({ html, title, version, mode, profile, icon, sh
             resume = await online.beginActivation();
         }
         let next;
-        try { next = await store.install(bytes, open, { checkStartup: true }); }
+        try {
+            next = await store.install(bytes, async candidate => {
+                outcome = typeof admission === "object" ? reports.begin(admission) : undefined;
+                try { return await open(candidate); }
+                catch (error) { outcome?.("failed"); outcome = undefined; throw error; }
+            }, { checkStartup: true });
+        }
         catch (error) {
+            outcome?.("cancel");
+            outcome = undefined;
             if (resume) await pauseDelivery().catch(() => {});
             throw error;
         }
@@ -138,11 +155,15 @@ async function launchDesktopGame({ html, title, version, mode, profile, icon, sh
         if (show) next.show();
         if (previous && previous !== next) previous.destroy();
         const confirm = store.confirmStartup;
+        const report = outcome;
+        outcome = undefined;
         if (confirm) watchStartup(next, closing => {
             confirm();
+            report?.(closing ? "cancel" : "healthy");
             if (!closing && player === next && !next.isDestroyed()) menu(next);
         }, reason => {
             if (player !== next) return;
+            report?.("failed");
             failure = { win: next, reason };
             if (!busy) void recover();
         });
@@ -203,8 +224,22 @@ async function launchDesktopGame({ html, title, version, mode, profile, icon, sh
     async function change(win, action, delivery) {
         if (busy || win.isDestroyed()) return;
         busy = true;
-        cancelCheck();
+        if (action !== "reports") cancelCheck();
         try {
+            if (action === "reports") {
+                const share = !reports.enabled();
+                if (share) {
+                    const choice = await dialog.showMessageBox(win, {
+                        type: "question", message: "Share update startup results with the publisher?",
+                        detail: "For monitored updates only, send success or failure and a random one-use receipt to " +
+                            new URL(feed.url).host + ". No saves, error messages or device IDs. You can turn this off at any time.",
+                        buttons: ["Cancel", "Share results"], defaultId: 0, cancelId: 0, noLink: true
+                    });
+                    if (choice.response !== 1 || win.isDestroyed()) return;
+                }
+                await reports.setEnabled(share);
+                return;
+            }
             if (action === "toggle") {
                 await online.setEnabled(!automatic);
                 automatic = !automatic;
@@ -226,6 +261,11 @@ async function launchDesktopGame({ html, title, version, mode, profile, icon, sh
                     if (!delivery) {
                         try {
                             delivery = await online.queued();
+                            if (!delivery && online.rolloutStatus) {
+                                status = online.rolloutStatus;
+                                queued = false;
+                                return;
+                            }
                             if (!delivery) throw new Error("No update is ready. Check for updates again.");
                         } catch (error) {
                             queued = false;
@@ -247,7 +287,7 @@ async function launchDesktopGame({ html, title, version, mode, profile, icon, sh
                     detail += "\n\nNo save migration from this build is declared. Your previous saves will remain available after rollback.";
                 }
                 button = "Install update";
-                install = () => installChecked(bytes);
+                install = () => installChecked(bytes, delivery);
             } else {
                 target = action === "original" ? store.original : await store.previous();
                 detail = "The earlier version will use its own save slot. Your current saves will be kept.";
@@ -266,6 +306,7 @@ async function launchDesktopGame({ html, title, version, mode, profile, icon, sh
             });
             if (confirmation.response !== 1 || win.isDestroyed() || failure) return;
             const next = await install();
+            if (!next) return;
             if (online) await online.discard().catch(() => {});
             queued = false;
             present(next);
@@ -304,6 +345,8 @@ async function launchDesktopGame({ html, title, version, mode, profile, icon, sh
                 label: switching ? "Restart to use " + nextChannel : status, enabled: false });
             items.push({ id: "automatic", label: "Automatic updates", type: "checkbox", checked: automatic,
                 enabled: !switching, click: () => change(win, "toggle") });
+            items.push({ id: "startup-reports", label: "Share update startup results", type: "checkbox",
+                enabled: !request && !switching, checked: reports.enabled(), click: () => change(win, "reports") });
             items.push({ id: "check", label: queued ? "Install downloaded update…" : "Check for updates…",
                 enabled: !request && !switching, click: () => queued ? change(win, "online") : check(win, false) });
         }
@@ -322,6 +365,7 @@ async function launchDesktopGame({ html, title, version, mode, profile, icon, sh
     player = initial.player;
     const { warnings } = initial;
     if (online) {
+        void reports.flush();
         try {
             if (warnings.length) await online.setEnabled(false);
             automatic = await online.enabled();
@@ -331,11 +375,13 @@ async function launchDesktopGame({ html, title, version, mode, profile, icon, sh
                 queued = true;
                 status = "Review save compatibility before installing";
             } else if (ready) {
-                const next = await installChecked(ready.bytes);
-                player.destroy();
-                player = next;
-                await online.discard();
-            }
+                const next = await installChecked(ready.bytes, ready);
+                if (next) {
+                    player.destroy();
+                    player = next;
+                    await online.discard();
+                }
+            } else if (online.rolloutStatus) status = online.rolloutStatus;
         } catch (error) {
             automatic = false;
             await online.setEnabled(false).catch(() => {});
@@ -348,7 +394,7 @@ async function launchDesktopGame({ html, title, version, mode, profile, icon, sh
         type: "warning", message: "An update could not start. Running version " + store.current.version + ".",
         detail: warnings.join("\n")
     });
-    if (automatic && !queued) void check(player, true);
+    if (automatic && !queued && !status) void check(player, true);
     return player;
 }
 module.exports = { launchDesktopGame };

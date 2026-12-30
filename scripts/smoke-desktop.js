@@ -32,6 +32,7 @@ function verify() {
             assert.match(output, /Packaged player startup passed/);
             const data = fs.mkdtempSync(path.join(folder, "isolated-player-"));
             const steps = ["download", "activate", "paused"];
+            if (mode === "2d") steps.splice(1, 0, "held");
             if (mode === "3d") {
                 steps.unshift("scheduled");
                 steps.push("beta", "back");
@@ -116,7 +117,8 @@ function editor() {
                     const changed = JSON.parse(args[0]);
                     changed.document.saveMigrations = [{ fromGameId, versions: [1, 2, 3, 4, 5, 6] }];
                     const next = { ...options, branding: { ...options.branding, version: "2.2.0" } };
-                    const rollout = args[3] === "3d" ? { initial: 0, stages: [{ percent: 100, at: "2025-01-01T00:00Z" }] } : undefined;
+                    const rollout = { initial: 0, stages: [{ percent: 100, at: "2025-01-01T00:00Z" }],
+                        ...(args[3] === "2d" && { monitor: { sampleSize: 20, failurePercent: 10 } }) };
                     return api.exportGameUpdate(folder, JSON.stringify(changed, null, 2), args[1], next, args[3], "", [], args[5], true, "folder", rollout);
                 };
                 window.installGame = () => api.exportDesktopGame(folder, ...args, true);

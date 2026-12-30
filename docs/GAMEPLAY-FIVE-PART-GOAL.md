@@ -1,7 +1,7 @@
 # Gameplay foundations and 3D level authoring — delivery goal
 
 <!-- describes: src/core/document, src/core/runtime, src/core/actions, src/runtime, src/player, src/player3d, src/app/BehaviorGraphPanel.tsx, scripts/smoke-player.js -->
-<!-- Reviewed 2026-12-30. Single and compound hulls and per-bone boxes support bodies, triggers and saved gameplay. Recovery after a failed update preserves both save slots. Named desktop channels separate progress slots. Mesh detail changes affect rendering independently of collision. Desktop feed updates preserve the existing progress format. -->
+<!-- Reviewed 2026-12-30. Schema 98 adds per-bone LOD overrides and optional ragdoll simulation. Player-progress v7 retains ragdolls. Named desktop channels separate progress slots. -->
 <!-- Reviewed 2026-12-19. Actor visibility and simulation stop conditions changed. Level data and progress formats are unchanged. -->
 <!-- Reviewed 2026-12-19. The shared 2D runtime ignores out-of-bounds cell overrides after a map resize. Progress and gameplay record formats are unchanged. -->
 <!-- Reviewed 2026-12-19. Version tags set the display version. Gameplay data and the document schema are unchanged. -->
@@ -30,7 +30,9 @@ Holding Interact on two devices produces one press. Release both to interact aga
 Rebinding, restarting, respawning or changing levels clears held input. After a reset,
 let the gamepad return to neutral before pressing again.
 The 3D runtime checks fast motion near obstacles in bounded steps.
-These changes keep the existing gameplay command order and save formats. See
+Schema 98 adds [per-bone LOD overrides](3D-FOUNDATION.md#override-individual-bones).
+[Active ragdolls](3D-FOUNDATION.md#ragdoll-physics) retain the full skeleton
+at every distance so rendering and collision share a pose. See
 [gameplay foundations](GAMEPLAY-FOUNDATIONS.md) for the limits.
 
 The [desktop exporter](PRODUCTION-WORK.md#brand-and-export-a-desktop-game)
@@ -210,7 +212,9 @@ Acceptance:
 
 ## 4. Cross-level saved progress and recovery
 
-Status: visited-level snapshots and game-scoped values are implemented as player-progress v6.
+Player-progress v6 stores visited levels and game-scoped values. 3D saves use
+v7 when any saved level contains a ragdoll, preserving its activation state,
+pose and velocities. Test a mid-fall restore against the packaged rig.
 An explicit migration list can adopt those saves onto a later content hash. `npm run test:progress-crash`
 kills the progress writer at partial-write, flush, pre-rename, post-rename and directory-fsync, then
 reads the last committed slot in a fresh process. That is not a power-loss proof or an Electron

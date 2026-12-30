@@ -3,7 +3,13 @@
 > The engine is built in **layers**, where each milestone proves **one new
 > architectural capability** before the next begins. This is the canonical roadmap.
 > Status reconciled **2026-09-05** against the shared animation-controller implementation and the 2026-08-21
-> mutation-battery close-out; engine **v0.0.5**, schema **97**.
+> mutation-battery close-out; engine **v0.0.5**, schema **98**.
+
+**2026-12-30 character physics and rollout monitoring.** Schema 98 adds
+[per-bone LOD overrides](docs/3D-FOUNDATION.md#override-individual-bones) and
+[ragdoll simulation](docs/3D-FOUNDATION.md#ragdoll-physics). Progress v7
+can restore a falling character. Publishers can [pause a rollout automatically](docs/STANDALONE-PLAYER.md#monitor-and-pause-a-rollout)
+when opt-in startup reports reach the configured failure rate.
 
 **2026-12-30 skeletal detail and release safety.** Schema 97 adds
 [skeletal detail and per-bone collision](docs/DOCUMENT-SCHEMA.md#skeletal-detail-and-bone-collision-schema-97).

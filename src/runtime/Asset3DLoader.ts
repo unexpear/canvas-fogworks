@@ -186,7 +186,7 @@ export async function loadAsset3D(reader: Asset3DReader, folder: string, filePat
     }
     const motion = readGltfMotion(json, buffer, result.instances);
     if (motion && importTransform) motion.importTransform = importTransform;
-    const skeletalLods = motion && settings?.skeletalLods ? prepareSkeletalLods(motion, settings.skeletalLods) : undefined;
+    const skeletalLods = motion && settings?.skeletalLods ? prepareSkeletalLods(motion, settings.skeletalLods, result.notes) : undefined;
     if (settings?.skeletalLods && !skeletalLods) result.notes.push("No skin could be reduced within the requested skeletal LOD settings.");
     const materials = gltfMaterials(json);
     const resolvedMaterials: Material3D[] = [];

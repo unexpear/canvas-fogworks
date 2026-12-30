@@ -12,6 +12,9 @@ import { ActionDispatcher } from "../core/actions/ActionDispatcher";
 import { SetAssets3DAction } from "../core/actions/SetAssets3DAction";
 import { createEmptyDocument } from "../core/document/Document";
 import { IDENTITY_TRANSFORM_3D } from "../core/document/Spatial3D";
+import { animatedTriangle } from "../core/examples/AnimatedTriangle";
+import { parseGltf } from "../core/import/Gltf";
+import { readGltfMotion } from "../core/import/GltfMotion";
 import { ElectronAPI } from "./ElectronAPI";
 import { useAssetReimport } from "./AssetReimport";
 import { ProjectAssetCache } from "./ProjectAssetCache";
@@ -245,6 +248,61 @@ describe("project assets", () => {
         }));
         dispatcher.undo();
         expect(dispatcher.getDocument().assets3d!.every(a => !a.importSettings)).toBe(true);
+    });
+
+    it("uses named rig joints, previews effective budgets, and applies per-level overrides to all aliases with undo", async () => {
+        const doc = dispatcher.getDocument();
+        const model = { ...doc.assets3d![0], source: "castle.gltf" };
+        dispatcher.dispatchAction(new SetAssets3DAction(doc, [model, { ...model, id: "alias" }]));
+        const { json, buffer } = animatedTriangle();
+        Object.assign(json.nodes![1], { name: "Hips", children: [2,3] });
+        json.nodes!.push({ name: "Hand" }, { name: "Foot" });
+        json.skins![0].joints = [1,2,3];
+        const joints = json.meshes![0].primitives[0].attributes.JOINTS_0;
+        const offset = json.bufferViews![json.accessors![joints].bufferView!].byteOffset!;
+        new Uint16Array(buffer.buffer, offset, 12).set([0,0,0,0, 1,0,0,0, 2,0,0,0]);
+        json.buffers![0].uri = "rig.bin";
+        const instances = parseGltf(json, buffer).instances;
+        const motion = readGltfMotion(json, buffer, instances)!;
+        props.meshes = new Map([["mesh", { instances, motion }]]);
+        window.electronAPI!.readProject3DFile = jest.fn().mockResolvedValue(Buffer.from(JSON.stringify(json)).toString("base64"));
+        window.electronAPI!.readProject3DSidecar = jest.fn().mockResolvedValue(Buffer.from(buffer).toString("base64"));
+        await render();
+        await click("Castle");
+        await click("Import settings");
+        await change("Skeletal LODs", "2");
+        expect(host.querySelector<HTMLOptionElement>('[aria-label="Skeletal LOD 1 bone mode"] option[value="collapse"]')!.disabled).toBe(true);
+        expect(host.querySelector('[aria-label="Skeletal LOD 1 bone"]')!.textContent).toContain("Hand · #2");
+        await change("Skeletal LOD 1 bone", "3");
+        await change("Skeletal LOD 1 bone mode", "collapse");
+        expect(host.textContent).toContain("3 → 2 joints");
+        expect(host.textContent).toContain("Weights → Hips · #1");
+        await change("Skeletal LOD 2 joints", "1");
+        await change("Skeletal LOD 2 bone", "2");
+        await change("Skeletal LOD 2 bone mode", "keep");
+        expect(host.textContent).toContain("Target exceeded");
+        await change("Skeletal LOD 2 bone mode", "auto");
+        expect(host.textContent).not.toContain("Target exceeded");
+        await change("Skeletal LOD 2 bone mode", "keep");
+        await click("Apply & reimport");
+        const recipe = { skeletalLods: [
+            { joints: 16, pixels: 160, bones: [{ joint: 3, name: "Foot", mode: "collapse" }] },
+            { joints: 1, pixels: 64, bones: [{ joint: 2, name: "Hand", mode: "keep" }] }
+        ] };
+        expect(dispatcher.getDocument().assets3d!.map(r => r.importSettings)).toEqual([recipe, recipe]);
+        expect(props.onReloaded).toHaveBeenCalledWith(expect.objectContaining({ ids: ["mesh", "alias"], importSettings: recipe }));
+        expect(host.textContent).toContain("2 bone overrides");
+        dispatcher.undo();
+        expect(dispatcher.getDocument().assets3d!.every(a => !a.importSettings)).toBe(true);
+        dispatcher.redo();
+        motion.nodes[2].name = "Elbow";
+        await render();
+        await click("Import settings");
+        expect(host.textContent).toContain("Ignored missing or renamed joints");
+        await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Skeletal LOD 2 remove Hand · #2"]')!.click());
+        expect(host.textContent).not.toContain("Ignored missing or renamed joints");
+        await click("Cancel");
+        expect(dispatcher.getDocument().assets3d![0].importSettings).toEqual(recipe);
     });
 
     it("validates, persists, overrides and restores model LODs independently of import units", async () => {

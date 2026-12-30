@@ -28,7 +28,7 @@ export function emptyCampaign(): CampaignState {
 function snapshot(progress: PlayerProgress): PlayerProgress {
     const copy = JSON.parse(JSON.stringify(progress)) as PlayerProgress;
     delete copy.campaign;
-    if (copy.version !== 5 || !copy.data || !copy.behaviors || !copy.lifecycle) {
+    if ((copy.version !== 5 && copy.version !== 7) || !copy.data || !copy.behaviors || !copy.lifecycle) {
         throw new Error("Campaign snapshots require a complete current-level progress record.");
     }
     copy.data = { ...copy.data, game: [] };
@@ -110,7 +110,7 @@ function samePairs(shared: ReadonlyMap<string, GameplayValue>, current: readonly
     return shared.size === current.length && current.every(([id, value]) => shared.get(id) === value);
 }
 
-/** A level that has never been left still serializes as v5. Visited levels and values they introduced require v6. */
+/** A campaign needs v7 only while any of its levels carries physical bone state. */
 export function withCampaign(progress: PlayerProgress, campaign: CampaignState): PlayerProgress {
     const shared = new Map(campaign.shared);
     for (const [id, value] of progress.data?.game ?? []) shared.set(id, value);
@@ -120,7 +120,11 @@ export function withCampaign(progress: PlayerProgress, campaign: CampaignState):
         return copy;
     });
     if (levels.length === 0 && samePairs(shared, progress.data?.game ?? [])) return progress;
-    return { ...progress, version: 6, campaign: { shared: [...shared.entries()], levels } };
+    const campaignData = { shared: [...shared.entries()], levels };
+    if (progress.version === 7 || levels.some(level => level.version === 7)) {
+        return { ...progress, version: 7, ragdolls: progress.ragdolls ?? [], campaign: campaignData };
+    }
+    return { ...progress, version: 6, campaign: campaignData };
 }
 
 export function campaignFromProgress(progress: PlayerProgress): CampaignState {

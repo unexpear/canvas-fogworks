@@ -10,7 +10,7 @@ import { compareGameVersions, UPDATE_LIMIT } from "./GameUpdate";
 export type GameIdentity = { mode: "2d" | "3d"; title: string; version: string; gameId: string };
 export type Download = { name: string; bytes: number; sha256: string };
 export interface Announcement extends GameIdentity {
-    format: "canvas-fogworks-game-feed-v1" | "canvas-fogworks-game-feed-v2";
+    format: "canvas-fogworks-game-feed-v1" | "canvas-fogworks-game-feed-v2" | "canvas-fogworks-game-feed-v3";
     rollout?: GameRollout;
     url: string;
     channel?: string;
@@ -57,8 +57,10 @@ export function verifyAnnouncement(bytes: Buffer, config: UpdateFeed, current: G
             key: Buffer.from(feed.publicKey, "base64"), format: "der", type: "spki"
         }), Buffer.from(signature, "base64"))) throw new Error("Invalid game release signature.");
     // Older players understand only v1 and would otherwise ignore a new eligibility rule.
-    if (release.format === "canvas-fogworks-game-feed-v2") parseRollout(release.rollout);
-    else if (release.format !== "canvas-fogworks-game-feed-v1" || release.rollout !== undefined) {
+    if (release.format === "canvas-fogworks-game-feed-v2" || release.format === "canvas-fogworks-game-feed-v3") {
+        const policy = parseRollout(release.rollout).monitor;
+        if (!!policy !== (release.format === "canvas-fogworks-game-feed-v3")) throw new Error("Invalid rollout monitor format.");
+    } else if (release.format !== "canvas-fogworks-game-feed-v1" || release.rollout !== undefined) {
         throw new Error("Unsupported game release format or rollout.");
     }
     if (release.url !== feed.url || release.channel !== feed.channel ||
@@ -75,4 +77,34 @@ export function verifyAnnouncement(bytes: Buffer, config: UpdateFeed, current: G
     check(release.full, ".cfupdate");
     if (release.patch !== undefined) check(release.patch, ".cfpatch");
     return release;
+}
+
+/** Native process only. Never follow redirects, pass credentials, or buffer an unbounded response. */
+export async function request(url: URL, limit: number, signal: AbortSignal, fetcher: typeof fetch, manifest = false, timeoutMs = manifest ? 12000 : 90000) {
+    // Electron and Node 24 implement AbortSignal.any. Our pinned DOM types predate it.
+    const signals = AbortSignal as typeof AbortSignal & { any(signals: AbortSignal[]): AbortSignal };
+    const response = await fetcher(url, { redirect: "error", credentials: "omit", cache: "no-store",
+        headers: { "Accept-Encoding": "identity" },
+        signal: signals.any([signal, AbortSignal.timeout(timeoutMs)]) });
+    const body = response.body;
+    const length = response.headers.get("content-length");
+    if (response.status !== 200 || !body || (length !== null && (!/^\d+$/.test(length) || Number(length) > limit))) {
+        await body?.cancel();
+        if (manifest && response.status === 404) return null;
+        throw new Error("Game update unavailable or too large (HTTP " + response.status + ").");
+    }
+    const reader = body.getReader();
+    const result = Buffer.alloc(limit);
+    let received = 0;
+    try {
+        for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (received + value.byteLength > limit) throw new Error("Game update download exceeds its declared size.");
+            result.set(value, received);
+            received += value.byteLength;
+        }
+    } finally { await reader.cancel().catch(() => {}); }
+    if (length !== null && received !== Number(length)) throw new Error("Incomplete game update download.");
+    return result.subarray(0, received);
 }

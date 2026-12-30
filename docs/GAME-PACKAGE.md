@@ -45,6 +45,13 @@ including hidden or spawn-only nodes, material source models, glTF sidecars and 
 Unused catalog records stay in the authoring project. The editor reports the skipped count
 for the entry and the command line reports it for each affected level.
 
+Schema 98 levels carry [per-bone LOD overrides](3D-FOUNDATION.md#override-individual-bones)
+and [ragdoll settings](3D-FOUNDATION.md#ragdoll-physics) inside level content.
+The package stays at version 1. Runtime joint poses belong to 3D progress v7.
+Use a player that supports the packaged schema and
+[check representative saves](GAMEPLAY-FOUNDATIONS.md#checking-save-compatibility)
+before updating a shipped rig.
+
 ## Cooked resources
 
 The editor and CLI both use [export presets](PRODUCTION-WORK.md#cook-assets-and-save-export-presets)
@@ -76,7 +83,7 @@ Unknown fields are refused in the v1 envelope and its level/link/resource/file r
 | `levels` | Array of `{ id, content, links, resources }` |
 | `files` | Inline `{ id, kind, bytes, data }` or, for `buffer`/`image`/`hdr` only, streamed `{ id, kind, bytes, sha256 }` |
 | `fonts` | Optional array of `{ family, weight, italic, file }`. Absent means no custom faces |
-| `saveMigrations` | Optional array of `{ fromGameId, versions }`, at most eight. `fromGameId` is a previous package-content SHA-256. `versions` lists progress format versions 1–6 that this build may adopt from that hash. Absent or empty means no cross-build adoption. Package version stays 1. Older readers that refuse unknown fields reject a package that includes this array |
+| `saveMigrations` | Optional array of `{ fromGameId, versions }`, at most eight. `fromGameId` is a previous package-content SHA-256. `versions` lists progress versions 1–7 that this build may adopt from that hash. The editor defaults to 1–6. Select 7 explicitly for 3D ragdoll saves. Absent or empty means no cross-build adoption. Older readers may reject a package that includes this array |
 | `worldPartition` | Optional `{ anchor, loadRadius, unloadRadius, cells }`. Each cell is `{ id, min, max, file }` and `file` must be a streamed `buffer`, `image` or `hdr` payload. `anchor` names one cell that stays the playable core. `unloadRadius` is at least `loadRadius`. Absent means the package is not world-partition streamed. Models and fonts stay inline. Older readers that refuse unknown fields reject a package that includes this object |
 
 IDs contain lowercase ASCII letters, digits, `_` and `-`, start with a letter/digit and are at

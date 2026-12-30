@@ -73,10 +73,14 @@ See [behavior graphs](BEHAVIOR-GRAPHS.md) for spawn and update events.
 Fast 3D boxes, spheres and [single or compound hulls](3D-FOUNDATION.md#generate-collision-for-imported-3d-models)
 use smaller steps near static obstacles, even without gravity. A hull follows
 its body's transform and keeps the same shape across visual LOD changes.
-**Per-bone boxes** on a skinned model follow the unreduced joint poses
-as parts of the same body. Disable a box to exclude it from all contacts
-and triggers. Each fitted box is rigid and the set shares one response.
-The solver limits movement to 64 substeps and reports when a move would need more.
+**Per-bone boxes** follow the full skeleton even with [per-bone LOD overrides](3D-FOUNDATION.md#override-individual-bones).
+By default the boxes share one response. Disable a box to exclude it from
+contacts and triggers. Ordinary movement allows up to 64 substeps per tick.
+
+For a fall on impact, enable [Ragdoll physics](3D-FOUNDATION.md#ragdoll-physics)
+and **Wait for velocity command** in the schema 98 inspector. Set the actor's
+velocity in the hit event. The command starts the delay before the enabled
+boxes move as linked bodies. Ragdolls take up to eight substeps per tick.
 Trigger events still depend on overlap at the sampled position. A thin trigger can be
 crossed between samples.
 
@@ -145,26 +149,32 @@ browser storage, so a new window starts with defaults.
 Exported players provide **Set checkpoint**, **Respawn**, **Save progress**, and **Load progress**.
 Saves retain the current level key, player checkpoint (or current position if none is set), template
 instances and their positions, despawned IDs and counters. 2D also retains player power and changed
-tile cells. A fresh simulation is constructed on restore; velocities, contacts, animation clocks,
-temporary invincibility and other actors' arbitrary mid-frame state reset. Start rules do not replay
+tile cells. Restore builds a fresh simulation and resets ordinary body velocities, contacts,
+animation clocks and temporary invincibility. Start rules do not replay
 and duplicate previously saved effects. Player-progress v6 also retains other visited levels and
 game-scoped values. Leaving a level stores that level's actors, entity values, counters and waiting
 graphs, and lifts game-scoped values into one campaign table. Entering a level already visited
 restores that snapshot instead of replaying start events; a new level starts fresh but can read the
 carried game values when it declares the same name and type. A declaration that is missing or a
 different type on one level does not erase the campaign value. Restart and a new editor Play clear
-the campaign. A run that never leaves its level still saves as v5. At most 32 levels are remembered,
+the campaign. At most 32 levels are remembered,
 matching the linked-level package cap. Entity-local values stay on their level. [Linked prefab placements](PRODUCTION-WORK.md#build-a-linked-prefab)
 participate as ordinary authored nodes. Progress stores one record per spawned node. Restore reconstructs each tree
 against its source in order, including second-generation copies and suspended calls.
 Incomplete trees and inconsistent removals are rejected. Player progress contains no
 editor bindings or template library.
 
+3D saves use **v7** whenever the current or a visited level has a waiting,
+delayed or active ragdoll. Loading preserves the trigger state, remaining delay
+and any active pose and velocities. **Respawn** still
+returns the player to the checkpoint. Other runs use v5 for one level
+or v6 for a campaign.
+
 The save format has its own version and profile (`2d`/`3d`), and is tied to the package-content
 SHA-256 hash. Changed package content gets a different slot. A later build adopts an older slot
 only when that build names the previous hash and the save's progress version in an explicit list
-of at most eight entries. Progress v1–v6 still load for the same hash; accepting an older format
-does not accept a different build. The adopted record is rewritten to the current hash in memory.
+of at most eight entries. Same-build loading accepts v1–v6 in both profiles and v7 in 3D.
+The adopted record is rewritten to the current hash in memory.
 The previous slot file is left in place, and the current slot is written when the player saves,
 not when the older slot is loaded. A current slot that exists is used even if a predecessor also
 exists. When the current slot is missing, an [updated desktop game](STANDALONE-PLAYER.md#desktop-game-updates-and-rollback)
@@ -230,6 +240,8 @@ If the ID changed, review **Save migrations** in the inspector. Add the previous
 ID and the progress versions you intend to support, then check representative
 saves again. Keep original level, player and template IDs stable. A migration
 allows adoption of an older build's saves and cannot repair a removed actor.
+Select **7** explicitly for ragdoll saves. Test a mid-fall save after editing
+the rig, joint hierarchy or enabled boxes.
 The check leaves the project and save slots unchanged.
 
 For 3D packaging, repeat `--check-save` to test several samples against one build.
@@ -262,7 +274,7 @@ Embedded 3D sound cues now play through the same bounded Web Audio path as 2D. S
 reusable audio assets remain [AUDIO-001](BACKLOG.json). Explicit cross-build adoption is covered by
 `SaveMigration` tests. `npm run test:progress-crash` kills the progress writer and reads the last
 committed slot in a fresh process; it is not a power-loss proof or a GUI renderer crash.
-The inspector authors the migration list on the document (schema 90). Still open in Q06/F2: full prefab instances, richer
-character/physics semantics and portable/browser save UX. The progress record did not gain fields.
+The inspector authors the migration list on the document (schema 90).
+Richer character physics and portable browser saves remain open.
 The 3D package keeps version 1 and its optional `saveMigrations` field, following the same optional-field rule as `fonts`.
 F1 clean-machine certification is also still open. Existing installers/assets are retained.

@@ -250,6 +250,8 @@ test("save migrations are an optional explicit table", () => {
     manifest.saveMigrations = [{ fromGameId: "b".repeat(64), versions: [5, 6] }];
     expect(load(manifest).saveMigrations).toEqual([{ fromGameId: "b".repeat(64), versions: [5, 6] }]);
     manifest.saveMigrations = [{ fromGameId: "b".repeat(64), versions: [7] }];
+    expect(load(manifest).saveMigrations).toEqual(manifest.saveMigrations);
+    manifest.saveMigrations = [{ fromGameId: "b".repeat(64), versions: [8] }];
     expect(() => load(manifest)).toThrow(/versions/);
     const duplicated = fixture();
     duplicated.saveMigrations = [{ fromGameId: "b".repeat(64), versions: [5] }, { fromGameId: "b".repeat(64), versions: [6] }];

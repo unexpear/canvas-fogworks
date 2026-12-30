@@ -80,7 +80,8 @@ export async function prepareGameUpdate(build: SaveBuild, branding: GameBranding
     if (rollout) message += " " + rolloutSummary(rollout) + ".";
     const summary = message;
     if (updates && key) {
-        const release: Announcement = { format: rollout ? "canvas-fogworks-game-feed-v2" : "canvas-fogworks-game-feed-v1",
+        const release: Announcement = { format: rollout?.monitor ? "canvas-fogworks-game-feed-v3" :
+            rollout ? "canvas-fogworks-game-feed-v2" : "canvas-fogworks-game-feed-v1",
             url: updates.url, ...(rollout && { rollout }),
             ...(updates.channel && { channel: updates.channel }),
             ...identity, full: describeDownload(filename, bytes), ...(patch && { patch }) };

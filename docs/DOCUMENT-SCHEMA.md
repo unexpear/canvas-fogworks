@@ -21,7 +21,7 @@
 <!-- re-read 2026-08-10 for schema 64: `Node.className` and `Node.userData` are documented
      below. The earlier note stands — the rectangle gesture added no field. -->
 
-> 🔒 Frozen contract · schema v97 (app v0.0.5). Types are in `src/core/document/`.
+> 🔒 Frozen contract · schema v98 (app v0.0.5). Types are in `src/core/document/`.
 
 Schema 86 adds optional `Node.spatial3d.blockout`: editable box/wall/ramp dimensions, stair
 count, or room thickness/ceiling. Geometry buffers are derived, not persisted. Dimensions are
@@ -47,7 +47,7 @@ outgoing and incoming timeline clips, or the previous and next glTF clips, and t
 Migration 88→89 does not invent fade durations.
 
 Schema 90 adds optional document `saveMigrations`: at most eight `{ fromGameId, versions }` records.
-`fromGameId` is a previous package-content SHA-256. `versions` lists player-progress formats 1–6
+`fromGameId` is a previous package-content SHA-256. `versions` lists player-progress formats 1–7
 that this document may adopt from that hash. Absent or empty means no cross-build adoption.
 The inspector writes the list through `SetSaveMigrationsAction`. Export copies the entry
 document's list onto the package. Migration 89→90 does not invent a list.
@@ -129,6 +129,21 @@ from the established 2D transform and deformation mesh contracts.
 Asset `source` values are bounded, normalized project-relative paths. They are provenance for
 reimport, not identity; scene references use `Asset3D.id`. References are allowed to be unresolved
 so an asset removal leaves an inert component rather than a document that cannot be opened.
+
+### Bone overrides and ragdolls (schema 98)
+
+Each `skeletalLods` level can include `bones` with up to 128 distinct
+`{ joint, name?, mode }` entries. The joint is a glTF node index (0–4095).
+`keep` protects the joint and `collapse` requests weight transfer to an
+ancestor. Omitting a joint uses automatic selection. See
+[bone overrides](3D-FOUNDATION.md#override-individual-bones) for safety rules.
+
+A `bones` collider can opt into [ragdoll physics](3D-FOUNDATION.md#ragdoll-physics)
+with `ragdoll: { delay, gravity, damping, limitDegrees, onVelocity? }`.
+The ranges are 0–3,600 seconds, 0–200, 0–20 and 0–180 degrees respectively.
+Older documents omit both options and retain their previous behavior.
+Progress v7 stores simulation state when a current or suspended level has
+a ragdoll. Approve version 7 explicitly in a migration for these saves.
 
 ### Skeletal detail and bone collision (schema 97)
 

@@ -8,10 +8,11 @@ import { join } from "node:path";
 import { parseUpdateFeed, updateFeedUrl, type UpdateFeed } from "../core/export/ExportPresets";
 import { waitUntil } from "../core/export/GameRollout";
 import { checkSaveCompatibility, type SaveBuild } from "../electron/SaveCompatibility";
-import { announcementFile, ANNOUNCEMENT_LIMIT, verifyAnnouncement, verifyDownload, type Announcement, type Download } from "../runtime/GameFeed";
+import { request, announcementFile, ANNOUNCEMENT_LIMIT, verifyAnnouncement, verifyDownload, type Announcement, type Download } from "../runtime/GameFeed";
 import { UPDATE_LIMIT, type GameUpdate } from "../runtime/GameUpdate";
 import { isGamePatch } from "../runtime/GamePatch";
 import type { DesktopUpdates } from "./DesktopUpdates";
+import { readMonitor, type MonitorSnapshot } from "../runtime/RolloutMonitor";
 
 const { readBounded } = require("../electron/readBounded") as {
     readBounded(file: string, max: number, reason?: string): Promise<Buffer>
@@ -27,36 +28,6 @@ async function readLocal(file: string, limit: number) {
         if (!(await fs.lstat(file)).isFile()) throw new Error("Expected a regular game update file.");
         return await readBounded(file, limit);
     } catch (error) { if (missing(error)) return null; throw error; }
-}
-
-/** Desktop main process only. Never follow redirects, pass credentials, or buffer an unbounded response. */
-async function request(url: URL, limit: number, signal: AbortSignal, fetcher: typeof fetch, manifest = false) {
-    // Electron and Node 24 implement AbortSignal.any. Our pinned DOM types predate it.
-    const signals = AbortSignal as typeof AbortSignal & { any(signals: AbortSignal[]): AbortSignal };
-    const response = await fetcher(url, { redirect: "error", credentials: "omit", cache: "no-store",
-        headers: { "Accept-Encoding": "identity" },
-        signal: signals.any([signal, AbortSignal.timeout(manifest ? 12000 : 90000)]) });
-    const body = response.body;
-    const length = response.headers.get("content-length");
-    if (response.status !== 200 || !body || (length !== null && (!/^\d+$/.test(length) || Number(length) > limit))) {
-        await body?.cancel();
-        if (manifest && response.status === 404) return null;
-        throw new Error("Game update unavailable or too large (HTTP " + response.status + ").");
-    }
-    const reader = body.getReader();
-    const result = Buffer.alloc(limit);
-    let received = 0;
-    try {
-        for (;;) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            if (received + value.byteLength > limit) throw new Error("Game update download exceeds its declared size.");
-            result.set(value, received);
-            received += value.byteLength;
-        }
-    } finally { await reader.cancel().catch(() => {}); }
-    if (length !== null && received !== Number(length)) throw new Error("Incomplete game update download.");
-    return result.subarray(0, received);
 }
 
 export type Delivery = { announcement: Buffer; bytes: Buffer; update: GameUpdate; patched: boolean };
@@ -90,14 +61,34 @@ export class AutomaticUpdates {
 
     private current() { return { ...this.store.original, ...this.store.current }; }
 
-    private async eligible(release: Announcement): Promise<boolean> {
+    /** Repeat after a native confirmation dialog and on every queued launch.
+     * A missing monitor can only defer a signed update, never disable it locally. */
+    async admission(announcement: Buffer, signal = new AbortController().signal): Promise<boolean | MonitorSnapshot> {
+        this.rolloutStatus = undefined;
+        const release = verifyAnnouncement(announcement, this.feed, this.current());
         const plan = release.rollout;
         const now = Date.now();
-        if (!plan || now >= Date.parse(plan.stages[plan.stages.length - 1].at)) return true;
-        const bucket = await rolloutBucket(await this.store.checkedDirectory(), release.gameId);
-        const at = waitUntil(plan, bucket, now);
-        if (!at) return true;
-        this.rolloutStatus = "v" + release.version + " · Scheduled for " + new Date(at).toLocaleString();
+        if (!plan) return true;
+        const label = "v" + release.version + " · ";
+        if (now < Date.parse(plan.stages[plan.stages.length - 1].at)) {
+            const bucket = await rolloutBucket(await this.store.checkedDirectory(), release.gameId);
+            const at = waitUntil(plan, bucket, now);
+            if (at) {
+                this.rolloutStatus = label + "Scheduled for " + new Date(at).toLocaleString();
+                return false;
+            }
+        }
+        if (!plan.monitor) return true;
+        try {
+            const monitor = await readMonitor(this.feed, release, signal, this.fetcher);
+            signal.throwIfAborted();
+            if (monitor.state === "active") return monitor;
+            this.rolloutStatus = label + "Rollout paused " +
+                (monitor.state === "automatic" ? "after startup failures" : "by the publisher");
+        } catch {
+            signal.throwIfAborted();
+            this.rolloutStatus = label + "Waiting for rollout status";
+        }
         return false;
     }
 
@@ -119,9 +110,9 @@ export class AutomaticUpdates {
         const announcement = await request(url(announcementFile(current.mode, current.gameId)),
             ANNOUNCEMENT_LIMIT, signal, this.fetcher, true);
         if (!announcement) return null;
-        const release = verifyAnnouncement(announcement, this.feed, current);
+        if (!await this.admission(announcement, signal)) return null;
         signal.throwIfAborted();
-        if (!await this.eligible(release)) return null;
+        const release = verifyAnnouncement(announcement, this.feed, current);
         const file = async (item: Download) => {
             const bytes = await request(url(item.name), item.bytes, signal, this.fetcher);
             if (!bytes) throw new Error("Missing update file.");
@@ -211,6 +202,7 @@ export class AutomaticUpdates {
 
     /** Reverify even if offline. A stale, swapped or partially written download cannot activate. */
     async queued(): Promise<Delivery | null> {
+        this.rolloutStatus = undefined;
         if (!await this.enabled()) return null;
         const data = await readLocal(join(await this.store.checkedDirectory(), QUEUE), UPDATE_LIMIT + ANNOUNCEMENT_LIMIT + 4);
         if (!data) return null;
@@ -218,7 +210,7 @@ export class AutomaticUpdates {
         const end = 4 + data.readUInt32LE(0);
         const announcement = data.subarray(4, end);
         // A restored profile or corrected system clock can move a queued build back outside its window.
-        if (!await this.eligible(verifyAnnouncement(announcement, this.feed, this.current()))) return null;
+        if (!await this.admission(announcement)) return null;
         return this.validate(announcement, data.subarray(end), false);
     }
 }

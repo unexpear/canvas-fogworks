@@ -21,6 +21,9 @@ and [per-model overrides](3D-FOUNDATION.md#per-mesh-lod-overrides) for static an
 Imported models support [box, sphere, convex hull and compound fitting](3D-FOUNDATION.md#generate-collision-for-imported-3d-models).
 Skinned models can use [reduced joint counts and animated collision boxes](DOCUMENT-SCHEMA.md#skeletal-detail-and-bone-collision-schema-97).
 Both game modes can [publish signed patches to separate channels](STANDALONE-PLAYER.md#publish-signed-updates).
+Authors can [protect or collapse a joint](3D-FOUNDATION.md#override-individual-bones) at each detail level
+and [switch from animation to physics](3D-FOUNDATION.md#ragdoll-physics).
+Publishers can [monitor opt-in startup reports and pause delivery](STANDALONE-PLAYER.md#monitor-and-pause-a-rollout).
 Desktop players support [timed rollout stages](STANDALONE-PLAYER.md#staged-rollouts)
 and [automatic rollback](STANDALONE-PLAYER.md#automatic-rollback) during startup.
 The export drawer checks saves and creates per-user installers for both game modes.

@@ -376,17 +376,23 @@ async function exercise(page) {
     await act('window.updateOptions = null; enter(field("Patch publishing"), "folder")');
     await act('field("Staged rollout").click()');
     await act('enter(field("Initial rollout (%)"), "5")');
+    await act('field("Monitor and pause automatically").click()');
+    await act('enter(field("Recent startup reports"), "40")');
+    await act('enter(field("Pause at failure rate (%)"), "15")');
     await act('[...document.querySelectorAll("button")].find(b => b.textContent === "Add stage").click()');
     await act('enter(field("Stage 1 total (%)"), "40")');
     if (process.env.FOGWORKS_SMOKE_ARTIFACTS) {
         await act('field("Stage 1 time (UTC)").scrollIntoView({block:"center"})');
         fs.writeFileSync(path.join(process.env.FOGWORKS_SMOKE_ARTIFACTS, "rollout.png"), (await page.capturePage()).toPNG());
+        await act('field("Pause at failure rate (%)").scrollIntoView({block:"center"})');
+        fs.writeFileSync(path.join(process.env.FOGWORKS_SMOKE_ARTIFACTS, "monitor.png"), (await page.capturePage()).toPNG());
         await act('field("Patch publishing").scrollIntoView({block:"center"})');
         fs.writeFileSync(path.join(process.env.FOGWORKS_SMOKE_ARTIFACTS, "update-channels.png"), (await page.capturePage()).toPNG());
     }
     await act('[...document.querySelectorAll("button")].find(b => b.textContent === "Export and publish…").click()');
     await wait("window.updateOptions");
     assert.equal(await run("window.updateOptions.publish"), "folder");
+    assert.deepEqual(await run("window.updateOptions.rollout.monitor"), { sampleSize: 40, failurePercent: 15 });
     assert.deepEqual(await run("[window.updateOptions.rollout.initial, ...window.updateOptions.rollout.stages.map(s => s.percent)]"),
         [5, 40, 100]);
     assert.equal(await run("window.updateOptions.options.branding.updates.channel"), "beta");

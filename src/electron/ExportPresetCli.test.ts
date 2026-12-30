@@ -199,6 +199,12 @@ test("publish a channel build to a static site and retry without a signing key",
     expect(() => args("--publish")).toThrow(/--sign-key/);
     expect(() => args("--publish", "--publish-dir", site)).toThrow(/only one/);
     const schedule = "10,40@2030-06-14T12:00Z,100@2030-06-15T12:00Z";
+    expect(() => args("--monitor", "25,8")).toThrow(/--rollout/);
+    for (const value of ["1,10", "10001,15", "12,0", "12,101", "10.5,50", "50", "1%"]) {
+        expect(() => args("--rollout", schedule, "--monitor", value)).toThrow(/report|percentage|monitor/);
+    }
+    expect(args("--monitor", "25,8", "--rollout", schedule, "--sign-key", key, "--update-from", from)
+        .rollout.monitor).toEqual({ sampleSize: 25, failurePercent: 8 });
     expect(() => args("--rollout")).toThrow(/Missing rollout/);
     expect(() => args("--rollout", schedule)).toThrow(/--sign-key/);
     expect(() => args("--rollout", schedule, "--rollout", schedule)).toThrow(/only one/);

@@ -20,6 +20,8 @@ export interface ElectronAPI {
     exportDesktopGame: (folder: string, content: string, sourceProjectPath: string | null, options: GameExportOptions,
         mode: "2d" | "3d", fonts?: { data: string }[], stream?: boolean, installer?: boolean) => Promise<GameExportResult>;
     gameUpdateKey: (action: "create" | "select") => Promise<string | null>;
+    checkRollout: (branding: import("../core/export/ExportPresets").GameBranding) =>
+        Promise<Awaited<ReturnType<typeof import("../electron/GamePublishing").inspectRollout>> | null>;
     exportGameUpdate: (folder: string, content: string, project: string | null, options: GameExportOptions,
         mode: "2d" | "3d", fromId: string, fonts?: { data: string }[], stream?: boolean, incremental?: boolean,
         publish?: "https" | "folder", rollout?: import("../core/export/GameRollout").GameRollout) => Promise<GameExportResult | null>;

@@ -36,6 +36,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
     exportDesktopGame: (folder, content, project, options, mode, fonts, stream, installer) =>
         ipcRenderer.invoke("export-desktop-game", folder, content, project, options, mode, fonts, stream, installer),
     gameUpdateKey: action => ipcRenderer.invoke("game-update-key", action),
+    checkRollout: branding => ipcRenderer.invoke("check-rollout", branding),
     exportGameUpdate: (folder, content, project, options, mode, fromId, fonts, stream, incremental, publish, rollout) =>
         ipcRenderer.invoke("export-game-update", folder, content, project, options, mode, fromId, fonts, stream, incremental, publish, rollout),
     checkGameSave: (content, project, options, mode, fonts, stream) =>

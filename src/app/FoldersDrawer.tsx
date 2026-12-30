@@ -1138,7 +1138,7 @@ export function FoldersDrawer({ onPlaceImage, getDocument, selectedImage, onImpo
                             : installer ? "Creates an unsigned, per-user " + (host === "Linux" ? ".run" : ".exe") + " installer."
                             : "Creates a new folder with an unsigned player. Share the whole folder."}</small>
                     </>}
-                    <GameUpdatePanel key={presets.library.selected} branding={presets.options.branding}
+                    <GameUpdatePanel key={presets.library.selected} branding={presets.options.branding} checkRollout={api.checkRollout}
                         stream={presets.draft.stream} disabled={exporting}
                         onExport={(mode, fromId, incremental, publish, rollout) => runExport("Game update", async folder => {
                             const result = await api.exportGameUpdate(folder, serializeDocument(getDocument()), getProjectPath(),

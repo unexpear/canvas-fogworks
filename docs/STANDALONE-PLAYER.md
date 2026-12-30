@@ -6,7 +6,7 @@ player as ordinary authored nodes. The exporter omits the template library and i
 travel with the game. The offline player reconstructs their runtime copies from ordered
 progress records without reading scene source files. The package format is unchanged.
 
-<!-- describes: src/runtime/GameFeed.ts, src/runtime/GamePatch.ts, src/player3d/AutomaticUpdates.ts, src/player3d/PatchSource.ts, src/electron/updateKeys.js, scripts/game-update-key.js, src/runtime/GameUpdate.ts, src/runtime/GameProvenance.ts, src/electron/GameUpdateExport.ts, src/player3d/DesktopUpdates.ts, scripts/smoke-desktop-update.js, src/electron/GameInstaller.ts, build/gameInstallerTools.cjs, src/electron/SaveCompatibility.ts, src/core/export/PlayerBranding.ts, src/electron/DesktopExport.ts, src/electron/GameBranding.ts, src/electron/GamePackager.ts, src/player, scripts/smoke-desktop.js, src/core/export/ExportPresets.ts, src/app/ExportPresetPanel.tsx, src/electron/GameAssetCook.ts, src/electron/GamePackageExport.ts, src/player3d, src/runtime/PackageProfile.ts, src/app/ElectronAPI.ts, scripts/package-game.js, scripts/playerExeEvidence.js, scripts/check-player-exe-evidence.js, scripts/packageSignature.js, scripts/check-package-signature.js, scripts/check-world-partition.js, scripts/smoke-player.js, scripts/smoke-player-blockout.js, scripts/smoke-player-acceptance.js, scripts/smoke-player-startup.js, package.json, src/player3d/UpdateChannels.ts, src/electron/GamePublishing.ts, src/electron/GameUpdatePublish.ts, scripts/publish-game.js, src/core/export/GameRollout.ts, src/player3d/UpdateTrial.ts, src/player3d/updateMenu.js, src/app/GameUpdatePanel.tsx -->
+<!-- describes: src/runtime/RolloutMonitor.ts, src/player3d/StartupReports.ts, scripts/game-monitor.js, scripts/game-monitor.test.js, src/runtime/GameFeed.ts, src/runtime/GamePatch.ts, src/player3d/AutomaticUpdates.ts, src/player3d/PatchSource.ts, src/electron/updateKeys.js, scripts/game-update-key.js, src/runtime/GameUpdate.ts, src/runtime/GameProvenance.ts, src/electron/GameUpdateExport.ts, src/player3d/DesktopUpdates.ts, scripts/smoke-desktop-update.js, src/electron/GameInstaller.ts, build/gameInstallerTools.cjs, src/electron/SaveCompatibility.ts, src/core/export/PlayerBranding.ts, src/electron/DesktopExport.ts, src/electron/GameBranding.ts, src/electron/GamePackager.ts, src/player, scripts/smoke-desktop.js, src/core/export/ExportPresets.ts, src/app/ExportPresetPanel.tsx, src/electron/GameAssetCook.ts, src/electron/GamePackageExport.ts, src/player3d, src/runtime/PackageProfile.ts, src/app/ElectronAPI.ts, scripts/package-game.js, scripts/playerExeEvidence.js, scripts/check-player-exe-evidence.js, scripts/packageSignature.js, scripts/check-package-signature.js, scripts/check-world-partition.js, scripts/smoke-player.js, scripts/smoke-player-blockout.js, scripts/smoke-player-acceptance.js, scripts/smoke-player-startup.js, package.json, src/player3d/UpdateChannels.ts, src/electron/GamePublishing.ts, src/electron/GameUpdatePublish.ts, scripts/publish-game.js, src/core/export/GameRollout.ts, src/player3d/UpdateTrial.ts, src/player3d/updateMenu.js, src/app/GameUpdatePanel.tsx -->
 <!-- Reviewed 2026-12-19. Version tags now package the editor. Standalone game packaging and its Windows acceptance requirements are unchanged. -->
 <!-- re-read 2026-10-20: the 3D player draws schema 91 fog, particle emitters and light strings through the same buildFrame3D and emitWebGL3D path as the editor. Package version 1 and the EXE evidence gate are unchanged. F1 stays open. -->
 <!-- re-read 2026-10-04: the editor can author save migrations on the document. Provenance stamps null publisher, signature and certificate. check:package-signature fail-closes when any of those are missing. --world-partition attaches a caller-supplied cell table after --stream. The packaged player does not page those cells from the camera. Package version 1 and the EXE evidence gate are unchanged. F1 stays open. -->
@@ -294,6 +294,68 @@ will vary from the requested share. Until eligible, players see the scheduled
 time in local time and fetch only the announcement. The player uses its
 system clock and rechecks eligibility before using a queued download.
 Local installation from a file remains a separate, manual choice.
+
+### Monitor and pause a rollout
+
+Use this option when you operate an HTTPS feed and can run a Node 24 service
+behind it. Ship a player that supports monitored announcements first.
+Older players reject them. Ordinary staged releases still work on static hosting.
+
+Under **Staged rollout**, enable **Monitor and pause automatically**. Choose
+how many recent startup reports to count (2–10,000) and a failure percentage
+(1–100). The default pauses delivery at two or more failures among the last
+20 reports. Until there are 20 reports, the schedule continues. Choose a
+sample and a first stage large enough to hear from players before expanding.
+
+1. Export signed files for the new version. For the CLI example above, replace
+   `--publish` with `--monitor 20,10`. Keep the preset, announcement and
+   service database outside the public site. Only the public key is needed
+   for registration. In the project checkout on your service host, run
+
+   ```sh
+   npm run game:monitor -- register build-1.2/3d-*.json --preset copper.json \
+     --channel stable --db /private/rollouts.sqlite
+   npm run game:monitor -- serve --db /private/rollouts.sqlite --port 8787
+   ```
+
+2. Forward GET and POST on the printed `url` to `127.0.0.1:8787`. Preserve
+   the path and query, use HTTPS on the public side, disable caching and
+   rate-limit anonymous requests at the proxy. Keep the SQLite file and
+   its journal private. One service can handle multiple registered updates.
+   Re-registering the same release preserves its state.
+3. Use **Check rollout health…** in **Desktop game update** with the matching
+   preset and channel. Select the signed JSON. Check the version, state and
+   counters, then [publish the files](#publish-signed-updates). Repeat the
+   check to refresh the snapshot. For a manual hold or to resume after
+   investigation, run the local commands below with the full rollout ID.
+
+   ```sh
+   npm run game:monitor -- status --db /private/rollouts.sqlite
+   npm run game:monitor -- pause --id "$ROLLOUT_ID" --db /private/rollouts.sqlite
+   npm run game:monitor -- resume --id "$ROLLOUT_ID" --db /private/rollouts.sqlite
+   ```
+
+A pause stays in effect until an operator resumes. Resume retains lifetime
+counts, starts a fresh sample and rejects late reports from the previous
+window. **The original dates still apply.** If the final date has passed,
+resuming opens the release to everyone. Check the signed schedule first.
+
+Eligible players check [current status](../src/runtime/RolloutMonitor.ts)
+before fetching a payload and again before switching. A pause, an unavailable
+service or a stale response leaves the current build playable. Already running
+installations and manual file installs are independent of the pause.
+
+Players can opt in per channel under **Game → Share update startup results**.
+Sharing starts off. A monitored startup that survives the 30-second trial
+counts as healthy. A failed startup, crash or interrupted trial counts as a
+failure. An early clean exit contributes no result. The player sends only
+the outcome, the sample epoch and a random receipt for that attempt. It
+[queues up to 32 reports](../src/player3d/StartupReports.ts) for up to
+seven days, retries at launch and clears pending reports on opt-out.
+The [service](../scripts/game-monitor.js) stores receipts for deduplication.
+Your proxy may also log network addresses. Set appropriate retention and
+access controls. Anonymous reports can be spoofed and participation varies.
+Use the numbers as a warning signal and investigate before resuming.
 
 ### Publish signed updates
 

@@ -297,8 +297,10 @@ function indexedTracks(clip: Clip) {
 
 /** Sample a node only when requested, including the ancestors it actually needs.
  * Collision can always request the full source pose before skin inverse binds and
- * import transform. A distant visual skin can skip whole unused branches. */
-export function sampleGltfPose(motion: GltfMotion, seconds: number, playback?: MotionPlayback) {
+ * import transform. Simulated joints provide absolute glTF transforms. Their
+ * descendants inherit them through the usual hierarchy, including attachments. */
+export function sampleGltfPose(motion: GltfMotion, seconds: number, playback?: MotionPlayback,
+                               jointTransforms?: ReadonlyMap<number, number[]>) {
     const pose = (clipIndex: number | undefined) => {
         const clip = clipIndex === undefined ? undefined : motion.clips[clipIndex];
         const channels = clip && indexedTracks(clip);
@@ -320,6 +322,7 @@ export function sampleGltfPose(motion: GltfMotion, seconds: number, playback?: M
     const blend = Math.max(0, Math.min(1, playback?.blend ?? 0));
     const secondary = playback?.secondaryClip !== undefined && blend > 0 ? pose(playback.secondaryClip) : undefined;
     const worlds: number[][] = [];
+    jointTransforms?.forEach((matrix, joint) => { worlds[joint] = matrix; });
     const world = (id: number): number[] => {
         if (worlds[id]) return worlds[id];
         const a = primary(id), b = secondary?.(id);

@@ -208,7 +208,7 @@ function channelBranding(branding, channel) {
 
 function parsePackageArgs(argv) {
     const checkSaves = [];
-    let signingKey, channel, publish, rollout, fullOnly = false;
+    let signingKey, channel, publish, rollout, monitor, fullOnly = false;
     let project, destination, installer, updateFrom, desktop = false, stream, fontsDirectory, worldPartition, cache, cacheDirectory, preset;
     for (let index = 0; index < argv.length; index++) {
         const arg = argv[index];
@@ -218,6 +218,10 @@ function parsePackageArgs(argv) {
             installer = arg === "--installer";
         }
         else if (arg === "--full-only") fullOnly = true;
+        else if (arg === "--monitor") {
+            if (monitor) throw new Error("Choose only one monitoring policy.");
+            monitor = require("../src/core/export/GameRollout.ts").parseMonitorFlag(argv[++index] || "");
+        }
         else if (arg === "--rollout") {
             if (rollout) throw new Error("Choose only one rollout schedule.");
             const value = argv[++index];
@@ -283,6 +287,8 @@ function parsePackageArgs(argv) {
     if (!project || !destination) throw new Error("Missing project or output directory.");
     if ((fullOnly || signingKey) && !updateFrom) throw new Error("--sign-key and --full-only require --update-from.");
     const branding = channelBranding(preset?.branding, channel);
+    if (monitor && !rollout) throw new Error("Monitoring requires --rollout.");
+    if (monitor) rollout.monitor = monitor;
     if ((publish || rollout) && (!branding?.updates || !updateFrom || !signingKey)) {
         throw new Error("Publishing or staged rollout requires a feed preset, --update-from and --sign-key.");
     }
@@ -298,7 +304,7 @@ if (require.main === module) {
         const options = parsePackageArgs(process.argv.slice(2));
         packageGame(options.project, options.destination, options).catch(error => { console.error(error); process.exitCode = 1; });
     } catch (error) {
-        console.error(`${error.message}\nUsage: npm run package:game -- "entry.vde" "NEW output directory" [--preset source|web|windows|linux|file.json] [--desktop] [--installer|--unpacked] [--check-save file] [--update-from previous-file|game-id [--full-only] [--sign-key private.cfkey] [--rollout 10,100@2027-01-03T16:00Z] [--publish|--publish-dir site-root]] [--channel name] [--stream|--inline] [--fonts directory] [--world-partition declaration.json] [--cache|--no-cache] [--cache-dir directory]`);
+        console.error(`${error.message}\nUsage: npm run package:game -- "entry.vde" "NEW output directory" [--preset source|web|windows|linux|file.json] [--desktop] [--installer|--unpacked] [--check-save file] [--update-from previous-file|game-id [--full-only] [--sign-key private.cfkey] [--rollout 10,100@2027-01-03T16:00Z [--monitor 20,10]] [--publish|--publish-dir site-root]] [--channel name] [--stream|--inline] [--fonts directory] [--world-partition declaration.json] [--cache|--no-cache] [--cache-dir directory]`);
         process.exitCode = 1;
     }
 }

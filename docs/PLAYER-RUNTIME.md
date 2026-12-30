@@ -20,10 +20,14 @@ checks a signed schedule before fetching content and on queued activation.
 [Automatic rollback](STANDALONE-PLAYER.md#automatic-rollback) monitors the
 first 30 seconds after installation and can restore the previous build after
 an interrupted launch. The game renderer has no access to the rollout seed.
+Publishers can [monitor startup outcomes and pause a rollout](STANDALONE-PLAYER.md#monitor-and-pause-a-rollout).
 
 In 3D, the host supplies decoded mesh motion to the simulation when creating
-or restoring the world. Bone collision follows the full animation, independent
-of screen size. The player derives reduced palettes from model import settings.
+or restoring the world. The player derives reduced palettes from model import
+settings, including schema 98 [per-bone overrides](3D-FOUNDATION.md#override-individual-bones).
+Bone collision samples the full rig. [Active ragdolls](3D-FOUNDATION.md#ragdoll-physics)
+use the simulated joints for both skinning and contacts at every distance.
+Each placement has its own pose, even when several actors share a mesh.
 
 A spawned hierarchy occupies consecutive records in the existing progress format.
 Restore validates a complete tree against the level before replaying its removals,
@@ -223,6 +227,10 @@ simulation frames run and no player storage is opened. Checking previous HTML
 extracts the payload without executing the embedded player or following paths
 to sibling files. See [checking save compatibility](GAMEPLAY-FOUNDATIONS.md#checking-save-compatibility)
 for supported inputs and the limits of build-only reports.
+
+3D progress v7 preserves ragdoll activation, poses and velocities even in
+visited levels. Restoring an active pose requires matching enabled joints
+and parent links. An incompatible pose fails before the session switches.
 
 ## Verification and next work
 

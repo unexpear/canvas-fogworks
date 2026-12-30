@@ -20,7 +20,7 @@ the game packaging and linked-level budgets.
 
 **Project format 95** adds per-mesh detail settings and convex colliders. Opening an older project does not
 rewrite it. The first in-place desktop upgrade offers a copy or **Back Up and Upgrade**.
-Upgrading `level.vde` saves the exact old file as `level.vde.pre-v97.bak` beside it,
+Upgrading `level.vde` saves the exact old file as `level.vde.pre-v98.bak` beside it,
 adding a number if needed. To reopen that version with an older editor, copy the backup
 to a fresh `.vde` name in the same folder. Keep its assets with it. A backup of the
 project file does not include external dependencies.
@@ -279,6 +279,9 @@ the current settings. Use **Import JSON…** on another machine.
   the editor and player independently of triangle levels. Generate **Per-bone
   boxes** to move collision with the full animation. Review the joint boxes,
   disable unwanted ones and check contacts in Play before shipping.
+  [Keep or collapse a joint](3D-FOUNDATION.md#override-individual-bones)
+  at a specific level. Enable [ragdoll physics](3D-FOUNDATION.md#ragdoll-physics)
+  on a character to let the boxes drive the pose.
 
 These settings start off. They work independently of **Optimize assets**.
 Select a cooking target to see them. Changing the cooked payload can change the
@@ -291,7 +294,8 @@ configure the HTTPS directory and public key before shipping the desktop
 build. Choose the [channels](STANDALONE-PLAYER.md#update-channels) players
 can use. Archive each channel's game HTML and streams for the next patch.
 Enable [Staged rollout](STANDALONE-PLAYER.md#staged-rollouts) to increase
-availability on a UTC schedule. Test [automatic rollback](STANDALONE-PLAYER.md#automatic-rollback)
+availability on a UTC schedule. [Monitor startup outcomes](STANDALONE-PLAYER.md#monitor-and-pause-a-rollout)
+to pause delivery at a chosen failure rate. Test [automatic rollback](STANDALONE-PLAYER.md#automatic-rollback)
 on a preview channel first. Use **Desktop game update → After signing** to [publish from the editor](STANDALONE-PLAYER.md#publish-signed-updates).
 
 ### Brand and export a desktop game

@@ -90,11 +90,42 @@ contribute to the fit. Inspect elbows and knees through a full animation
 cycle since blended vertices can extend beyond a box.
 
 Play samples the full skeleton at 60 Hz, including clip blends, regardless
-of visual LOD. All enabled boxes act as one body or trigger. Test fast swings
+of visual LOD. By default, enabled boxes act as one body or trigger. Test fast swings
 for missed contacts between steps. More boxes increase the cost of contact
 tests. If a joint is unavailable, renamed or collapsed, the affected box
 uses its saved rest pose and the simulation reports a diagnostic. Refit
 after changing the rig, especially when reordering unnamed joints.
+
+### Ragdoll physics
+
+1. Fit **Per-bone boxes** and enable **Ragdoll physics** on the placement.
+   This starts physics immediately in Play, even on a stationary actor.
+   **Refit collider** keeps the ragdoll settings.
+2. Set **Delay** (0–3,600 seconds) to let the animation run before the fall.
+   The countdown starts at spawn. To trigger the fall on a hit, check
+   **Wait for velocity command** and have the hit event set the actor's
+   velocity. The first velocity command starts the countdown. Physics
+   inherits the actor's velocity when the countdown ends.
+3. Adjust **Gravity** (0–200 units/s² downward, default 9.81), **Damping**
+   (0–20 per second, default 1) and **Joint limit** (0–180°, default 90°).
+   Click **Apply ragdoll settings** and test in Play. A smaller angle
+   keeps each joint closer to its orientation at activation.
+
+Each enabled box links to its nearest enabled ancestor. Disable a box to
+skip that joint. The actor follows the first root. Active ragdolls use
+the full skeleton at every distance so rendering and contacts share the
+same joint transforms. Triangle LODs still apply. The solver handles
+contacts against static solids and reports trigger overlaps. Self-collision
+and impacts against other dynamic bodies or ragdolls are unsupported.
+The solver takes up to eight substeps per tick and reports when it
+limits speed. Test thin walls and fast throws. Respawn the player at a
+checkpoint or restart Play to reset the simulation.
+
+Saving with a waiting, delayed or active ragdoll in the current level
+or a visited level uses progress format 7. It preserves the countdown,
+joint poses and velocities. Large crowds can reach the 2 MiB save limit.
+Check save compatibility before changing the rig, enabled boxes or joint
+hierarchy in a shipped game.
 
 ### What a fixed shape covers
 
@@ -149,7 +180,8 @@ instance creates a local override. Apply the edit to the prefab to share it,
 or keep the override for just that instance. Rebuild the game and check save
 compatibility when changing collision in a released level.
 
-Schema 97 adds `bones` colliders. Each box stores its glTF node index,
+Schema 98 adds optional ragdoll settings to `bones` colliders.
+Schema 97 introduced `bones` colliders. Each box stores its glTF node index,
 optional name, center, half-extents, rest transform and optional disabled
 flag. Loading a checkpoint rebuilds the boxes at the resumed level's first
 simulation step. The progress file does not store an animation playhead.
@@ -301,6 +333,32 @@ clip timing and blends, and can move a skin with 16 or fewer remaining
 joints to the GPU. Larger palettes use CPU skinning. Morph targets still
 run on the full vertex data. Per-bone collision samples the original rig
 at every distance. The simplified visual pose can differ from those boxes.
+
+#### Override individual bones
+
+1. In a loaded model’s **Skeletal LODs**, choose the **Bone** by name and
+   glTF node number. The menu includes weighted joints and ancestors that
+   can receive their weights. The number distinguishes duplicate names.
+2. Set **Motion** to **Keep joint** to preserve a hand, head or other
+   important joint before the automatic ranking fills the budget. Use
+   **Collapse to ancestor** to merge a joint’s weights into its nearest
+   compatible retained ancestor, even when the target allows every joint.
+   This preserves the source hierarchy and its animation tracks. A kept
+   child still inherits motion through a collapsed parent.
+3. Check the per-skin joint count, CPU or GPU path and where the selected
+   bone’s weights go. **No slot** means the bone has no palette entry in
+   that skin. Add up to 128 overrides per level. Each level starts from the
+   original skeleton. Repeat a choice on both levels to keep it at both
+   distances. Choose **Automatic** or click the override’s **×** to clear it.
+4. Click **Apply & reimport**. This updates every placement and record
+   sharing the source in one undoable edit. Preview the model at both
+   distances, especially if protecting a joint pushed a skin over 16 slots.
+
+A joint shared across skins can collapse on one and remain protected on
+another. Roots and incompatible bind poses stay separate. An override whose
+joint number or saved name no longer matches is ignored and flagged in
+the panel. Review overrides after replacing a model or reordering unnamed
+joints.
 
 ### Per-mesh LOD overrides
 
