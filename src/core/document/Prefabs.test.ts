@@ -55,7 +55,7 @@ function scene() {
 }
 
 test("schema 91 upgrades without adding templates or modifying the scene", () => {
-    expect(SCHEMA_VERSION).toBe("94");
+    expect(SCHEMA_VERSION).toBe("95");
     const doc = scene();
     delete doc.prefabs;
     const original = JSON.parse(serializeDocument(doc));
@@ -64,6 +64,14 @@ test("schema 91 upgrades without adding templates or modifying the scene", () =>
     const restored = deserializeDocument(JSON.stringify(legacy));
     expect(restored.prefabs).toBeUndefined();
     expect(JSON.parse(serializeDocument(restored))).toEqual(original);
+});
+
+test("schema 94 upgrades retain prefab bindings and the original data", () => {
+    const original = JSON.parse(serializeDocument(scene()));
+    const previous = { ...original, version: "94" };
+    expect(migrateIfNeeded(previous)).toEqual(original);
+    expect(previous.version).toBe("94");
+    expect(JSON.parse(serializeDocument(deserializeDocument(JSON.stringify(previous))))).toEqual(original);
 });
 
 test("a resting template may have stale targets and uses its own node ID space", () => {

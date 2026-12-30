@@ -44,8 +44,9 @@ function editorBundle() {
                 window.desktopOptions = { options, mode, stream, installer };
                 return { path: "output/Copper", cache: "Build cache", cook: "Linux cook" };
             },
-            async exportGameUpdate(folder, doc, file, options, mode, fromId, fonts, stream) {
-                window.updateOptions = { options, mode, fromId, stream };
+            async gameUpdateKey() { return "MCowBQYDK2VwAyEA" + "A".repeat(43) + "="; },
+            async exportGameUpdate(folder, doc, file, options, mode, fromId, fonts, stream, incremental) {
+                window.updateOptions = { options, mode, fromId, stream, incremental };
                 return { path: "output/Copper.cfupdate", cache: "Build cache" };
             },
             async exportGame3D(folder, doc, file, fonts, options) {
@@ -132,9 +133,19 @@ async function exercise(page) {
     await click("Import settings");
     await act('enter(field("Model unit scale"), "0.01")');
     await act('enter(field("Source up axis"), "Z")');
+    await act('enter(field("Near mesh"), "100")');
+    await act('enter(field("Mesh LODs"), "custom")');
+    await act('enter(field("Model LOD 1 error"), "0.015")');
+    await act('enter(field("Model LOD 1 pixels"), "192")');
+    if (process.env.FOGWORKS_SMOKE_ARTIFACTS) {
+        await act('field("Model LOD 1 triangles (%)").scrollIntoView({block:"center"})');
+        fs.writeFileSync(path.join(process.env.FOGWORKS_SMOKE_ARTIFACTS, "model-lods.png"), (await page.capturePage()).toPNG());
+    }
     await click("Apply & reimport");
     await wait('document.querySelector("dialog").innerText.includes("Applied import settings")');
-    assert.deepEqual((await save()).assets3d[0].importSettings, { unitScale: 0.01, upAxis: "Z" });
+    const modelSettings = { unitScale: 0.01, upAxis: "Z", meshRatio: 100,
+        lodLevels: [{ ratio: 50, error: 0.015, pixels: 192 }, { ratio: 25, error: 0.04, pixels: 64 }] };
+    assert.deepEqual((await save()).assets3d[0].importSettings, modelSettings);
     await click("Scenes & prefabs");
     await click("Link .vde…");
     await wait('button("Sync now")');
@@ -259,7 +270,7 @@ async function exercise(page) {
     const reduced = await save();
     assert.deepEqual(reduced.nodes.lever.children, [branches[0]]);
     assert.deepEqual(reduced.nodes[id].children, nested.nodes[id].children);
-    assert.equal(reduced.assets3d[0].importSettings.unitScale, 0.01);
+    assert.deepEqual(reduced.assets3d[0].importSettings, modelSettings);
     await click("Place spawn template");
     const prepared = await save();
     const template = prepared.prefabs[0].instances.find(i => i.spawnTemplate);
@@ -313,6 +324,14 @@ async function exercise(page) {
         await act('field("Game title").scrollIntoView({block:"center"})');
         fs.writeFileSync(path.join(process.env.FOGWORKS_SMOKE_ARTIFACTS, "export.png"), (await page.capturePage()).toPNG());
     }
+    await act('field("Automatic game updates").click()');
+    await act('enter(field("HTTPS update folder"), "https://games.example.org/copper/")');
+    await act('[...document.querySelectorAll("button")].find(b => b.textContent === "Create key…").click()');
+    await wait('field("Public verification key").value.length === 60');
+    if (process.env.FOGWORKS_SMOKE_ARTIFACTS) {
+        await act('field("HTTPS update folder").scrollIntoView({block:"center"})');
+        fs.writeFileSync(path.join(process.env.FOGWORKS_SMOKE_ARTIFACTS, "automatic-updates.png"), (await page.capturePage()).toPNG());
+    }
     await act('enter(field("Preset name"), "Handheld")');
     await act('[...document.querySelectorAll("button")].find(b => b.textContent === "Save as new").click()');
     await wait('field("Game export preset").value === "user:Handheld"');
@@ -328,6 +347,8 @@ async function exercise(page) {
             { ratio: 58, error: 0.015, pixels: 192 }, { ratio: 25, error: 0.04, pixels: 48 }
         ] } });
     assert.equal(branding.title, "Copper");
+    assert.equal(branding.updates.url, "https://games.example.org/copper/");
+    assert.equal(branding.updates.publicKey.length, 60);
     assert.match(branding.icon, /^iVBORw0KGgoAAAANSUhEUgAAAQAAAAEA/);
     await act(`document.querySelector('[data-export-desktop="3d"]').click()`);
     await wait("window.desktopOptions");
@@ -340,7 +361,8 @@ async function exercise(page) {
     }
     await act('[...document.querySelectorAll("button")].find(b => b.textContent === "Export game update…").click()');
     await wait("window.updateOptions");
-    assert.deepEqual(await run("window.updateOptions"), { options: { ...settings, branding }, mode: "3d", fromId: "ab".repeat(32), stream: true });
+    assert.deepEqual(await run("window.updateOptions"), { options: { ...settings, branding }, mode: "3d",
+        fromId: "ab".repeat(32), stream: true, incremental: false });
     assert.deepEqual(await run("window.desktopOptions"), { options: { ...settings, branding }, mode: "3d", stream: true, installer: true });
     await act('menu("dev.folders")');
     await act('field("Open Logic editor").click()');

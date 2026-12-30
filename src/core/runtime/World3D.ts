@@ -8,6 +8,7 @@ import { ReadonlyDocument } from "../document/Document";
 import { dropHidden } from "../document/Components";
 import { Collider3D, Transform3D, Vec3 } from "../document/Spatial3D";
 import { colliderCenter3D } from "../geometry/MeshCollision3D";
+import { convexInnerRadius } from "../geometry/ConvexCollider3D";
 import { animateWorld3D } from "./AnimationWorld";
 import { bodyContact3D,bodyGeometry3D,localDisplacement3D,worldDisplacement3D,parentMinimumScale3D } from "./BodyContact3D";
 import { hasAreaEvents3D, materializeGameplay3D, stepRules3D, respawnCheckpoint3D, MAX_RULE_SOUNDS } from "./Gameplay3D";
@@ -78,6 +79,8 @@ function minimumExtent(body: Body3D): number {
     if (!body.collider) return Infinity;
     if (body.collider.kind === "sphere") return body.collider.radius
         * Math.max(Math.abs(scale.x), Math.abs(scale.y), Math.abs(scale.z));
+    if (body.collider.kind === "convex") return convexInnerRadius(body.collider)
+        * Math.min(Math.abs(scale.x), Math.abs(scale.y), Math.abs(scale.z));
     const half = body.collider.halfExtents;
     return Math.min(Math.abs(half.x * scale.x), Math.abs(half.y * scale.y), Math.abs(half.z * scale.z));
 }
@@ -96,12 +99,18 @@ function reach(body: Body3D): number {
     }
     if (!body.collider) return 0;
     if (body.collider.kind === "sphere") return 2 * minimumExtent(body);
+    if (body.collider.kind === "convex") {
+        let maximum = 0;
+        for (const [x,y,z] of body.collider.vertices)
+            maximum = Math.max(maximum, Math.abs(x * scale.x), Math.abs(y * scale.y), Math.abs(z * scale.z));
+        return 2 * maximum;
+    }
     const half = body.collider.halfExtents;
     return 2 * Math.max(Math.abs(half.x * scale.x), Math.abs(half.y * scale.y), Math.abs(half.z * scale.z));
 }
 
 function alignedOn(body: Body3D, axis: keyof Vec3): boolean {
-    if (body.solidParts) return false;
+    if (body.solidParts || body.collider?.kind === "convex") return false;
     if (body.collider?.kind === "sphere") return true;
     const q = body.transform.rotation;
     // A rotation about the tested axis leaves its projection unchanged.
@@ -212,7 +221,13 @@ export function stepWorld3D(doc: ReadonlyDocument, world: World3DState,
     }
     function staticMinimum(worldSpace: boolean) {
         let minimum = Infinity;
-        for (const other of statics) minimum = Math.min(minimum, extent(other, worldSpace));
+        for (const other of statics) {
+            // A fitted sheet can have arbitrarily little thickness. Let the
+            // mover's own extent bound its travel through a convex contact,
+            // so even distant sheets cannot consume the entire step budget.
+            if (other.collider?.kind === "convex") continue;
+            minimum = Math.min(minimum, extent(other, worldSpace));
+        }
         return minimum;
     }
     for (const body of bodies.values()) {
@@ -228,15 +243,18 @@ export function stepWorld3D(doc: ReadonlyDocument, world: World3DState,
         // Rigid contact responses can redirect movement, so recheck after each push.
         const candidates = rigid ? statics : statics.filter(other => mayContact(body, other, true));
         let required = 1;
-        if (rigid || candidates.length) {
+        if (candidates.length) {
             let minimum = extent(body, worldContact);
+            // Primitive axis movement uses the mover's own inscribed radius.
+            // Clamp only the static contribution for rigid movement. Rounding
+            // up the mover's radius can let a thin hull skip another sheet.
             if (worldContact) minimum = Math.min(minimum, worldMinimum ??= staticMinimum(true));
-            else if (rigid) minimum = Math.max(.001, Math.min(minimum, localMinimum ??= staticMinimum(false)));
-            // For primitive axis movement, use the body's own inscribed radius.
-            // A thin static wall must not exhaust the movement budget.
+            else if (rigid) minimum = Math.min(minimum, Math.max(.001, localMinimum ??= staticMinimum(false)));
             const v = worldContact ? worldDisplacement3D(bodies, body, body.velocity) : body.velocity;
             const distance = Math.hypot(v.x, v.y, v.z) * FIXED_STEP_3D;
             required = Math.max(1, Math.ceil(distance * 2 / Math.max(Number.MIN_VALUE, minimum)));
+            // Without a possible first contact, a rigid mover cannot be redirected.
+            if (rigid && required > 64 && !statics.some(other => mayContact(body, other, true))) required = 1;
         }
         if (required > 64) diagnostics.push(`${body.nodeId}: movement limited to 64 collision substeps`);
         if (rigid) {

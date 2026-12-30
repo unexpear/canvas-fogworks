@@ -8,10 +8,20 @@ const path = require("node:path");
 const { setTimeout: pause } = require("node:timers/promises");
 const { app, dialog } = require("electron");
 
-const [gameDir, file, fromGameId, toGameId] = process.argv.slice(2);
+const [gameDir, file, fromGameId, toGameId, data, step] = process.argv.slice(2);
 const mode = JSON.parse(fs.readFileSync(path.join(gameDir, "package.json"), "utf8")).gameMode;
-const data = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "update-smoke-"));
 app.setPath("appData", data);
+const fetched = [];
+// Deliver the actual signed release over an in-memory transport. No external service is needed in CI.
+globalThis.fetch = async (url, options) => {
+    assert.equal(options.redirect, "error");
+    assert.equal(url.origin, "https://updates.example.org");
+    const name = path.basename(url.pathname);
+    assert.equal(url.pathname, "/copper/" + name);
+    fetched.push(name);
+    const target = path.join(path.dirname(file), name);
+    return fs.existsSync(target) ? new Response(fs.readFileSync(target)) : new Response(null, { status: 404 });
+};
 const slots = path.join(data, "canvas-fogworks-game", "player-progress");
 let current, error, confirmed = false;
 app.on("browser-window-created", (_, win) => {
@@ -22,7 +32,7 @@ app.on("browser-window-created", (_, win) => {
         if (menu?.getMenuItemById("install-update")) current = { win, menu };
     };
 });
-dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] });
+dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [mode === "3d" ? file.replace(/\.cfupdate$/, ".cfpatch") : file] });
 dialog.showMessageBox = async (_, options) => {
     if (!options.buttons) error = new Error(options.message + " " + options.detail);
     else confirmed = true;
@@ -52,7 +62,7 @@ async function change(id, version) {
 }
 async function run() {
     await wait(() => current);
-    assert.equal(current.menu.getMenuItemById("rollback").enabled, false);
+    assert.equal(current.menu.getMenuItemById("rollback").enabled, step === "activate");
     const slot = id => path.join(slots, id + ".json");
     const progress = async button => {
         await js(`document.getElementById("progress-note").textContent = ""; document.getElementById("${button}-progress").click()`);
@@ -60,12 +70,23 @@ async function run() {
         assert.equal(await js('document.getElementById("progress-note").textContent'),
             button === "save" ? "Progress saved." : "Progress restored.");
     };
-    if (mode === "2d") {
-        await js('document.getElementById("start").click()');
-        await progress("save");
-        assert.equal(JSON.parse(fs.readFileSync(slot(fromGameId))).gameId, fromGameId);
+    if (step === "download") {
+        if (mode === "2d") {
+            await js('document.getElementById("start").click()');
+            await progress("save");
+            assert.equal(JSON.parse(fs.readFileSync(slot(fromGameId))).gameId, fromGameId);
+        }
+        await wait(() => current.menu.getMenuItemById("check").enabled);
+        assert.match(current.menu.getMenuItemById("update-status").label, /ready for next launch/);
+        assert.deepEqual(fetched, [mode + "-" + fromGameId + ".json", path.basename(file).replace(/\.cfupdate$/, ".cfpatch")]);
+        assert.equal(await js('document.querySelector("header small").textContent'), "v2.1.3");
+        return;
     }
-    await change("install-update", "v2.2.0");
+    if (step === "paused") {
+        assert.equal(current.menu.getMenuItemById("automatic").checked, false);
+        assert.deepEqual(fetched, []);
+        await change("install-update", "v2.2.0");
+    }
     assert.equal(current.win.webContents.getURL(), "fogworks-game://player/game.html");
     if (mode === "2d") {
         await progress("load");
@@ -80,7 +101,7 @@ async function run() {
         await progress("load");
         assert.ok(fs.existsSync(slot(toGameId)));
     } else assert.equal(await js('document.getElementById("game-data").dataset.sha256'), fromGameId);
-    console.log("UPDATE_ROLLBACK_READY " + mode);
+    assert.equal(current.menu.getMenuItemById("automatic").checked, false);
 }
 require(path.join(gameDir, "main.cjs"));
-run().then(() => app.exit(0), e => { console.error(e); app.exit(1); });
+run().then(() => { console.log("UPDATE_ROLLBACK_READY " + mode + " " + step); app.exit(0); }, e => { console.error(e); app.exit(1); });

@@ -4,7 +4,7 @@
  */
 import { constants, promises as fs } from "node:fs";
 import { dirname, join } from "node:path";
-import { desktopIdentity, type GameBranding } from "../core/export/ExportPresets";
+import { desktopIdentity, parseUpdateFeed, type GameBranding } from "../core/export/ExportPresets";
 
 export interface DesktopGame {
     html: string;
@@ -133,7 +133,8 @@ export async function publishDesktopGame(folder: string, input: DesktopGame, run
         await write(join(app, "progressPreload.js"), await fs.readFile(join(bundles, "progressPreload.js")));
         await write(join(app, "game.html"), input.html);
         await write(join(app, "package.json"), JSON.stringify({
-            name, productName, version, gameMode: input.mode, private: true, main: "main.cjs"
+            name, productName, version, gameMode: input.mode, private: true, main: "main.cjs",
+            ...(input.branding?.updates && { updateFeed: parseUpdateFeed(input.branding.updates) })
         }, null, 2));
         if (input.branding?.icon) await write(join(app, "icon.png"), Buffer.from(input.branding.icon, "base64"));
         if (streams.size) {

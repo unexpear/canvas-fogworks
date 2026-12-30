@@ -27,14 +27,17 @@ function verify() {
         const files = JSON.parse(fs.readFileSync(path.join(folder, "players.json"), "utf8"));
         assert.equal(files.length, 2);
         for (const { executable, update, from, to } of files) {
-            assert.equal(path.dirname(path.dirname(executable)), fs.realpathSync.native(folder));
+            assert.equal(path.dirname(path.dirname(executable)), fs.realpathSync.native(path.join(folder, "exports")));
             const output = launch(process.execPath, [path.join(__dirname, "smoke-player-startup.js"), executable], folder);
             assert.match(output, /Packaged player startup passed/);
-            const switched = launch(require("electron"), [path.join(__dirname, "smoke-desktop-update.js"),
-                path.join(path.dirname(executable), "resources", "app"), update, from, to], folder);
-            assert.match(switched, /UPDATE_ROLLBACK_READY/);
+            const data = fs.mkdtempSync(path.join(folder, "isolated-player-"));
+            for (const step of ["download", "activate", "paused"]) {
+                const switched = launch(require("electron"), [path.join(__dirname, "smoke-desktop-update.js"),
+                    path.join(path.dirname(executable), "resources", "app"), update, from, to, data, step], folder);
+                assert.match(switched, /UPDATE_ROLLBACK_READY/);
+            }
         }
-        console.log("Desktop installers, save checks, updates and rollback passed. Launched branded 2D and streamed 3D games, including 2D progress save and restore.");
+        console.log("Desktop installers, save checks, signed automatic updates, incremental patches and rollback passed. Launched branded 2D and streamed 3D games, including 2D progress save and restore.");
     } finally {
         fs.rmSync(folder, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 });
     }
@@ -43,13 +46,19 @@ function verify() {
 function editor() {
     const { app, dialog, ipcMain, Menu } = require("electron");
     const base = process.argv[2];
+    const out = path.join(base, "exports");
+    fs.mkdirSync(out);
+    const key = path.join(base, "private.cfkey");
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath: key });
     const profile = path.join(base, "profile");
     fs.mkdirSync(profile);
     app.setPath("userData", profile);
     app.setPath("sessionData", profile);
     let source, previous;
     dialog.showOpenDialog = async (_, options) => ({
-        canceled: false, filePaths: [options.title === "Open Project" ? source : ["Check save compatibility", "Choose previous game build"].includes(options.title) ? previous : base]
+        canceled: false, filePaths: [options.title === "Open Project" ? source :
+            ["Check save compatibility", "Choose previous game build"].includes(options.title) ? previous :
+                options.title?.startsWith("Sign the update") ? key : out]
     });
     dialog.showErrorBox = (title, text) => { console.error(title, text); app.exit(1); };
     app.once("browser-window-created", (_, window) => {
@@ -66,6 +75,8 @@ function editor() {
         const run = code => window.webContents.executeJavaScript(code);
         const host = process.platform === "win32" ? "windows" : "linux";
         assert.equal(await run("window.electronAPI.desktopTarget"), host);
+        const publicKey = await run('window.electronAPI.gameUpdateKey("create")');
+        assert.ok(fs.existsSync(key));
         for (const file of ["game.vde", "animated-3d.vde", "triangle.gltf", "triangle.bin"]) {
             fs.copyFileSync(path.join(root, "reference-projects", file), path.join(base, file));
         }
@@ -81,6 +92,7 @@ function editor() {
                 canvas.getContext("2d").fillRect(0, 0, 128, 128);
                 const api = window.electronAPI;
                 const options = { cache: true, branding: { title: "Copper & Sky", version: "2.1.3",
+                    updates: { url: "https://updates.example.org/copper/", publicKey: ${JSON.stringify(publicKey)} },
                     icon: canvas.toDataURL().split(",")[1] }, cook: { target: api.desktopTarget,
                     optimize: true, meshRatio: 50, autoLod: true, textureCompression: "bc1", maxTextureSize: 1024 } };
                 const args = [${JSON.stringify(game)}, ${JSON.stringify(source)}, options, "${mode}", [], ${mode === "3d"}];
@@ -90,7 +102,7 @@ function editor() {
                     const changed = JSON.parse(args[0]);
                     changed.document.saveMigrations = [{ fromGameId, versions: [1, 2, 3, 4, 5, 6] }];
                     const next = { ...options, branding: { ...options.branding, version: "2.2.0" } };
-                    return api.exportGameUpdate(folder, JSON.stringify(changed), args[1], next, args[3], "", [], args[5]);
+                    return api.exportGameUpdate(folder, JSON.stringify(changed, null, 2), args[1], next, args[3], "", [], args[5]);
                 };
                 window.installGame = () => api.exportDesktopGame(folder, ...args, true);
                 return api.exportDesktopGame(folder, ...args);
@@ -100,6 +112,7 @@ function editor() {
             assert.equal(metadata.version, "2.1.3");
             assert.equal(metadata.productName, "Copper & Sky");
             assert.equal(metadata.gameMode, mode);
+            assert.equal(metadata.updateFeed.publicKey, publicKey);
             assert.match(fs.readFileSync(path.join(appFolder, "game.html"), "utf8"), /<title>Copper &amp; Sky<\/title>/);
             assert.ok(fs.statSync(path.join(appFolder, "icon.png")).size > 0);
             if (mode === "3d") assert.ok(fs.readdirSync(path.join(appFolder, "streams")).length > 0);
@@ -115,11 +128,14 @@ function editor() {
                 assert.equal(installer.gameId, result.gameId);
                 assert.equal(path.extname(installer.path), host === "linux" ? ".run" : ".exe");
                 assert.ok(fs.statSync(installer.path).size > 1024 * 1024);
-                assert.ok(!fs.readdirSync(base).some(file => file.startsWith(".fogworks-")));
+                assert.ok(!fs.readdirSync(out).some(file => file.startsWith(".fogworks-")));
             }
             const update = await run(`window.makeUpdate("${result.gameId}")`);
             assert.notEqual(update.gameId, result.gameId);
             assert.match(update.update, /Accepts previous saves/);
+            assert.match(update.update, /Incremental patch/);
+            assert.ok(fs.existsSync(path.join(out, mode + "-" + result.gameId + ".json")));
+            assert.ok(!fs.readdirSync(out).some(file => file.endsWith(".cfkey")));
             assert.ok(fs.statSync(update.path).size > 0);
             files.push({ executable: result.path, update: update.path, from: result.gameId, to: update.gameId });
         }

@@ -58,6 +58,31 @@ test("default settings compare equal across aliases, incompatible and unknown se
     expect(assets3DError([{ ...baseModel, importSettings: { unitScale: Infinity } }])).toBeTruthy();
 });
 
+test("model detail overrides survive save and reject invalid recipes and conflicting aliases", () => {
+    const doc = createEmptyDocument();
+    const near = { ratio: 60, pixels: 220, error: 0.01 }, far = { ratio: 25, error: 0.05, pixels: 75 };
+    const settings = { meshRatio: 100 as const, lodLevels: [near, far] };
+    doc.assets3d = [{ ...baseModel, importSettings: settings },
+        { ...baseModel, id: "duplicate", importSettings: { lodLevels: [{ error: 0.01, pixels: 220, ratio: 60 }, far], meshRatio: 100 } },
+        { ...baseModel, id: "hero", source: "hero.glb", importSettings: { lodLevels: false } }];
+    expect(assets3DError(doc.assets3d)).toBeNull();
+    expect(deserializeDocument(serializeDocument(doc)).assets3d).toEqual(doc.assets3d);
+    expect(importSettingsKey(doc.assets3d[0].importSettings)).toEqual(importSettingsKey(doc.assets3d[1].importSettings));
+    expect(importSettingsKey({ meshRatio: 100 })).not.toBe(importSettingsKey());
+    expect(importSettingsKey({ lodLevels: false })).not.toBe(importSettingsKey());
+    expect(assets3DError([baseModel, doc.assets3d[1]])).toMatch(/same import settings/);
+    for (const importSettings of [
+        { meshRatio: "100" }, { meshRatio: 95 }, { meshRatio: null },
+        ...[null, true, [], [far, near], [{ ...near, pixels: 0 }], [near, far, far],
+            [near, { ...far, error: 0 }], [{ ...near, unknown: true }]].map(lodLevels => ({ lodLevels }))
+    ]) {
+        const assets = [{ ...baseModel, importSettings }] as Asset3D[];
+        expect(new SetAssets3DAction(doc, assets).validate()).toBe(false);
+        expect(() => deserializeDocument(serializeDocument({ ...doc, assets3d: assets }))).toThrow(/assets3d/);
+    }
+    expect(assets3DError([{ ...baseSky, importSettings: settings }])).toMatch(/HDR/);
+});
+
 test("the document and both edit paths guard animation bindings when import clips are disabled", () => {
     const doc = gameplayFixture();
     const spatial = { transform: IDENTITY_TRANSFORM_3D, renderable: { meshAssetId: baseModel.id }, animation: { clip: 0 } };

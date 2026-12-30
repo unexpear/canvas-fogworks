@@ -5,6 +5,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { SCHEMA_VERSION } from "../core/document/Document";
 import type { CookOptions } from "../core/export/ExportPresets";
 import { parseGlb, parseGltf, type GltfJson } from "../core/import/Gltf";
 import { buildFrame3D, captureFrame3D, pickCapture3D } from "../renderer/Scene3D";
@@ -274,6 +275,153 @@ test("streamed glTF sidecars reduce identically in warm and cold builds and leav
     } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+function meshScene() {
+    const scene = JSON.parse(readFileSync(join(__dirname, "../../reference-projects/animated-3d.vde"), "utf8"));
+    scene.version = SCHEMA_VERSION;
+    delete scene.document.nodes.triangle.spatial3d.animation;
+    return scene;
+}
+
+test("identical GLB sources can inherit, disable and replace preset LODs independently across cached and CLI builds", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fogworks-override-"));
+    try {
+        const project = join(dir, "scene.vde"), desktop = join(dir, "build");
+        const scene = meshScene(), doc = scene.document;
+        const { json, bin } = grid(), source = glb(json, bin);
+        doc.assets3d[0].source = "inherit.glb";
+        for (const id of ["hero", "trees"]) {
+            const node = JSON.parse(JSON.stringify(doc.nodes.triangle));
+            node.spatial3d.renderable.meshAssetId = id;
+            doc.nodes[id] = { ...node, id };
+            doc.rootNodeUuids.push(id);
+            doc.assets3d.push({ kind: "mesh", id, source: id + ".glb", importSettings: { unitScale: 2 } });
+        }
+        for (const mesh of doc.assets3d) writeFileSync(join(dir, mesh.source), source);
+        writeFileSync(project, JSON.stringify(scene));
+        const original = await collectGamePackage(project, JSON.stringify(scene));
+        const trees = { ratio: 75, error: 0.03, pixels: 202 };
+        Object.assign(doc.assets3d[1].importSettings, { meshRatio: 100, lodLevels: false });
+        Object.assign(doc.assets3d[2].importSettings, { meshRatio: 100, lodLevels: [trees] });
+        const content = JSON.stringify(scene);
+        writeFileSync(project, content);
+        expect(await collectGamePackage(project, content)).toBe(original);
+        const preset = { ...cook, autoLod: true, lodLevels: [{ ratio: 50, error: 0.05, pixels: 123 }] };
+        const build = (cache?: GameBuildCache) => collectGamePackage(project, JSON.stringify(scene), { cook: preset, cache });
+        const cold = await build(new GameBuildCache(dir)), warm = new GameBuildCache(dir);
+        expect(await build(warm)).toBe(cold);
+        expect(await build()).toBe(cold);
+        expect(warm.stats.misses).toBe(0);
+        expect(cold).not.toContain("meshRatio");
+        expect(cold).not.toContain("lodLevels");
+        const runtime = new RuntimeProject(), reader = createPackageReader(cold);
+        expect(await runtime.open(reader, reader.entryKey)).toBe(true);
+        const mesh = (id: string) => runtime.meshes.get(id)!.instances[0].primitive;
+        expect(mesh("triangle-mesh").indices).toHaveLength(192);
+        expect(mesh("triangle-mesh").lodPixels).toEqual([123]);
+        expect(mesh("hero").indices).toHaveLength(384);
+        expect(mesh("hero").lods).toBeUndefined();
+        expect(mesh("trees").indices).toHaveLength(384);
+        expect(mesh("trees").lods?.map(level => level.length)).toEqual([288]);
+        expect(mesh("trees").lodPixels).toEqual([202]);
+        expect(runtime.meshes.get("trees")!.instances[0].matrix[0]).toBe(2);
+        const onCook = jest.fn();
+        await require("../../scripts/package-game").packageGame(project, desktop, { cache: false, cook: preset, onCook });
+        expect(readFileSync(join(desktop, "game.cfgame.json"), "utf8")).toEqual(cold);
+        expect(onCook).toHaveBeenCalledWith(expect.stringMatching(/2 model overrides.*2 mesh LODs/));
+        trees.pixels++;
+        const modified = new GameBuildCache(dir);
+        const next = await build(modified);
+        expect(next).not.toBe(cold);
+        expect(next).toEqual(await build());
+        // Only the changed level and the one model product rebuild. Its
+        // dependency list is identical and the other geometry stays cached.
+        expect(modified.stats.misses).toBe(2);
+        expect(modified.stats.hits).toBeGreaterThan(0);
+        expect(readFileSync(project, "utf8")).toBe(content);
+        for (const mesh of doc.assets3d) expect(readFileSync(join(dir, mesh.source))).toEqual(source);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("linked levels can stream distinct LOD variants of the same glTF and sidecar with preset generation off", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fogworks-variants-"));
+    try {
+        const { json, bin } = grid();
+        json.buffers![0].uri = "triangle.bin";
+        writeFileSync(join(dir, "triangle.gltf"), JSON.stringify(json));
+        writeFileSync(join(dir, "triangle.bin"), bin);
+        const scene = meshScene(), project = join(dir, "entry.vde");
+        scene.document.nodes.triangle.entity = { goal: true, transitionTo: "next.vde" };
+        const content = JSON.stringify(scene);
+        writeFileSync(project, content);
+        scene.document.nodes.triangle.entity.transitionTo = "entry.vde";
+        const next = join(dir, "next.vde");
+        const lod = { ratio: 50, error: 0.02, pixels: 95 };
+        const generate = { meshRatio: 75 as const, lodLevels: [lod] };
+        scene.document.assets3d[0].importSettings = generate;
+        writeFileSync(next, JSON.stringify(scene));
+        const onCook = jest.fn(), preset = { ...cook, meshRatio: 100 as const };
+        const build = (cache?: GameBuildCache) => collectGamePackage(project, content, { cook: preset, cache, onCook });
+        const first = await build(new GameBuildCache(dir)), warm = new GameBuildCache(dir);
+        expect(await build(warm)).toBe(first);
+        expect(warm.stats.misses).toBe(0);
+        expect(onCook).toHaveBeenCalledWith(expect.stringMatching(/1 model override.*1 mesh LOD.*32 triangles removed/));
+        const { serialized, chunks } = externalizePackageStreams(first);
+        expect(chunks).toHaveLength(2);
+        const reader = createPackageReader(serialized, { async read(id) {
+            return new Uint8Array(chunks.find(chunk => chunk.id === id)!.bytes);
+        } });
+        const runtime = new RuntimeProject(), mesh = () => runtime.meshes.get("triangle-mesh")!.instances[0].primitive;
+        expect(await runtime.open(reader, reader.entryKey)).toBe(true);
+        expect(mesh().indices).toHaveLength(384);
+        expect(mesh().lods).toBeUndefined();
+        expect(await runtime.transition(reader, null, "next.vde")).toBe(true);
+        expect(mesh().indices).toHaveLength(288);
+        expect(mesh().lodPixels).toEqual([95]);
+        expect(await runtime.transition(reader, null, "entry.vde")).toBe(true);
+        expect(mesh().indices).toHaveLength(384);
+        expect(mesh().lods).toBeUndefined();
+
+        // Effective matches share both files even with different authoring records.
+        scene.document.assets3d[0].importSettings = { meshRatio: 100, lodLevels: false };
+        writeFileSync(next, JSON.stringify(scene));
+        expect(JSON.parse(await build()).files).toHaveLength(2);
+        scene.document.assets3d[0].importSettings = generate;
+        writeFileSync(next, JSON.stringify(scene));
+        expect(JSON.parse(await collectGamePackage(project, content, { cook: { ...preset, ...generate, autoLod: true } })).files)
+            .toHaveLength(2);
+        expect(readFileSync(join(dir, "triangle.bin"))).toEqual(bin);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("conflicting overrides cannot rewrite a shared binary layout within one level", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fogworks-shared-bin-"));
+    try {
+        const { json, bin } = grid(), project = join(dir, "scene.vde");
+        json.buffers![0].uri = "shared.bin";
+        for (const file of ["triangle.gltf", "copy.gltf"]) writeFileSync(join(dir, file), JSON.stringify(json));
+        writeFileSync(join(dir, "shared.bin"), bin);
+        const scene = meshScene(), doc = scene.document;
+        doc.assets3d.push({ kind: "mesh", id: "copy", source: "copy.gltf", importSettings: { meshRatio: 100, lodLevels: false } });
+        const node = JSON.parse(JSON.stringify(doc.nodes.triangle));
+        node.spatial3d.renderable.meshAssetId = "copy";
+        doc.nodes.copy = { ...node, id: "copy" };
+        doc.rootNodeUuids.push("copy");
+        writeFileSync(project, JSON.stringify(scene));
+        for (const records of [doc.assets3d, [...doc.assets3d].reverse()]) {
+            doc.assets3d = records;
+            const result = await collectGamePackage(project, JSON.stringify(scene), { cook: { ...cook, autoLod: true } });
+            expect(JSON.parse(result).files).toHaveLength(3);
+            const runtime = new RuntimeProject(), reader = createPackageReader(result);
+            expect(await runtime.open(reader, reader.entryKey)).toBe(true);
+            for (const id of ["copy", "triangle-mesh"]) {
+                const mesh = runtime.meshes.get(id)!.instances[0].primitive;
+                expect(mesh.indices).toHaveLength(384);
+                expect(mesh.lods).toBeUndefined();
+            }
+        }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 const exclusions: Record<string, (json: GltfJson, bin: Buffer) => void> = {
     "unknown extensions": j => { j.extensionsUsed = ["CUSTOM_geometry"]; },
     "skin": j => { j.nodes![0].skin = 0; },
@@ -355,6 +503,19 @@ test("aggregate limits roll back LODs and sidecar bytes as one unit", async () =
         expect(binary).toEqual(sidecar);
         expect(cooker.summary()).toContain("2 LODs skipped for size");
     }
+});
+
+test("model overrides can activate the manifest budget even when a preset has no LODs", async () => {
+    const { json, bin } = grid();
+    const input = glb(json, bin);
+    const cooker = new GameAssetCook({ ...cook, meshRatio: 100 });
+    expect(cooker.needsManifestBudget).toBe(false);
+    const mesh = { id: "mesh", kind: "glb" as const, bytes: input.length, data: input.toString("base64") };
+    cooker.setMeshOverride(mesh, cooker.resolveMeshOverride({ lodLevels: [{ ratio: 50, error: 0.04, pixels: 70 }] })!);
+    expect(cooker.needsManifestBudget).toBe(true);
+    await cooker.resources([mesh], 0);
+    expect(Buffer.from(mesh.data, "base64")).toEqual(input);
+    expect(cooker.summary()).toContain("1 LOD skipped for size");
 });
 
 test("a tight manifest keeps mesh LODs if omitting just the mip chain is sufficient", async () => {

@@ -1,5 +1,6 @@
-/** @module ConvexContact3D @description Convex-polyhedron and sphere separating-axis contacts for derived blockout geometry. */
-import {BlockoutPart,Point3D} from "../geometry/Blockout3D";
+/** @module ConvexContact3D @description Convex-polyhedron and sphere separating-axis contacts for blockouts and fitted hulls. */
+import type {Point3D} from "../geometry/Blockout3D";
+import type {ConvexMesh3D} from "../geometry/ConvexCollider3D";
 import type {Contact3D} from "./Collision3D";
 type V=[number,number,number];
 export interface ConvexHull3D {vertices:V[];normals:V[];edges:readonly [V,V][]}
@@ -11,13 +12,15 @@ const unit=(a:Point3D):V|null=>{const size=Math.hypot(...a);return size>0?[a[0]/
 
 /** Takes a validated generator part and an affine world matrix, including reflected/nonuniform
  * transforms. Computing planes from transformed vertices also supports affine parent shear. */
-export function transformedHull3D(part:BlockoutPart,m:readonly number[]):ConvexHull3D{
+export function transformedHull3D(part:ConvexMesh3D,m:readonly number[]):ConvexHull3D{
     if(m.length!==16||m.some(v=>!Number.isFinite(v))||m[3]!==0||m[7]!==0||m[11]!==0||m[15]!==1)throw new Error("Convex contact requires a finite affine matrix.");
     // Normalize columns before the determinant test to avoid underflow at tiny valid scales.
     const columns=[unit([m[0],m[1],m[2]]),unit([m[4],m[5],m[6]]),unit([m[8],m[9],m[10]])];
     if(columns.some(c=>!c)||Math.abs(dot(columns[0]!,cross(columns[1]!,columns[2]!)))<1e-12)throw new Error("Collapsed or numerically singular convex contact transform.");
-    const vertices:V[]=part.vertices.map(p=>[m[0]*p[0]+m[4]*p[1]+m[8]*p[2]+m[12],m[1]*p[0]+m[5]*p[1]+m[9]*p[2]+m[13],m[2]*p[0]+m[6]*p[1]+m[10]*p[2]+m[14]]);
-    if(vertices.some(v=>v.some(c=>!Number.isFinite(c))))throw new Error("Convex contact transform overflow.");
+    // Build the face normals before translation. Rounding at a distant origin
+    // can make two corners of a thin hull coincide in world coordinates.
+    const vertices:V[]=part.vertices.map(p=>[m[0]*p[0]+m[4]*p[1]+m[8]*p[2],m[1]*p[0]+m[5]*p[1]+m[9]*p[2],m[2]*p[0]+m[6]*p[1]+m[10]*p[2]]);
+    if(vertices.some(v=>v.some((c,i)=>!Number.isFinite(c+m[12+i]))))throw new Error("Convex contact transform overflow.");
     const edges:[V,V][]=[],normals:V[]=[],seen=new Set<string>();
     for(const face of part.faces){
         const a=vertices[face[0]],b=vertices[face[1]],c=vertices[face[2]];
@@ -27,6 +30,8 @@ export function transformedHull3D(part:BlockoutPart,m:readonly number[]):ConvexH
             if(!seen.has(key)){seen.add(key);edges.push([vertices[from],vertices[to]]);}
         }
     }
+    // Edges reference the same vertex arrays.
+    for(const p of vertices){p[0]+=m[12];p[1]+=m[13];p[2]+=m[14];}
     return {vertices,normals,edges};
 }
 function projection(hull:ConvexHull3D,axis:V):[number,number]{

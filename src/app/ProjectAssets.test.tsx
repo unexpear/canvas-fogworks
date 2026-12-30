@@ -247,6 +247,48 @@ describe("project assets", () => {
         expect(dispatcher.getDocument().assets3d!.every(a => !a.importSettings)).toBe(true);
     });
 
+    it("validates, persists, overrides and restores model LODs independently of import units", async () => {
+        const doc = dispatcher.getDocument();
+        const model = { ...doc.assets3d![0], source: "castle.gltf", importSettings: { unitScale: 2 } };
+        dispatcher.dispatchAction(new SetAssets3DAction(doc, [model, { ...model, id: "copy" }, doc.assets3d![2]]));
+        const data = readFileSync(join(__dirname, "../core/tests/fixtures/triangle.gltf"));
+        window.electronAPI!.readProject3DFile = jest.fn().mockResolvedValue(data.toString("base64"));
+        await render();
+        await click("Castle");
+        await click("Import settings");
+        expect(button("Apply & reimport").disabled).toBe(true);
+        await change("Near mesh", "100");
+        await change("Mesh LODs", "custom");
+        await change("Model LOD 2 pixels", "165");
+        expect(host.querySelector('[role="alert"]')?.textContent).toMatch(/smaller diameter/);
+        expect(button("Apply & reimport").disabled).toBe(true);
+        await change("Model LOD levels", "1");
+        await change("Model LOD 1 triangles (%)", "65");
+        await change("Model LOD 1 pixels", "105");
+        await change("Model LOD 1 error", "0.015");
+        await click("Apply & reimport");
+        const custom = { unitScale: 2, meshRatio: 100, lodLevels: [{ ratio: 65, error: 0.015, pixels: 105 }] };
+        const settings = () => dispatcher.getDocument().assets3d!.map(a => a.importSettings);
+        expect(settings()).toEqual([custom, custom, undefined]);
+        expect(host.textContent).toContain("Near 100% · LOD 65% at 105px");
+        await click("Import settings");
+        expect(host.querySelector<HTMLInputElement>('[aria-label="Model LOD 1 pixels"]')!.value).toBe("105");
+        await change("Mesh LODs", "off");
+        await change("Near mesh", "");
+        await click("Apply & reimport");
+        expect(settings()[0]).toEqual({ unitScale: 2, lodLevels: false });
+        expect(host.textContent).toContain("LOD generation off");
+        await click("Import settings");
+        await change("Mesh LODs", "inherit");
+        await click("Apply & reimport");
+        expect(settings()[0]).toEqual({ unitScale: 2 });
+        dispatcher.undo();
+        dispatcher.undo();
+        expect(settings()).toEqual([custom, custom, undefined]);
+        dispatcher.redo();
+        expect(settings()[0]).toEqual({ unitScale: 2, lodLevels: false });
+    });
+
     it("ignores failed settings previews and late candidate reads after switching projects", async () => {
         let finish!: (value: string) => void;
         window.electronAPI!.readProjectEnvironmentFile = jest.fn().mockRejectedValueOnce(new Error("No source"))

@@ -146,7 +146,16 @@ async function removeEmptyDirectory(target) {
 async function cleanCopy(root, journal) {
     const stage = path.join(root, journal.stage);
     const stat = await inspect(stage);
-    if (!stat?.isDirectory() || identity(stat) !== journal.stageId) return;
+    if (!stat?.isDirectory()) return;
+    const owner = path.join(stage, ".owner");
+    // Some volumes report the last directory change as its creation time.
+    // Check the directory's device and inode plus a stable private file.
+    // Older journals must still match the entire original directory identity.
+    if (journal.stageId.startsWith("owner:")) {
+        const marker = await inspect(owner);
+        if (!marker?.isFile() || marker.size !== 0n || marker.nlink !== 1n ||
+            journal.stageId !== stageIdentity(stat, marker)) return;
+    } else if (identity(stat) !== journal.stageId) return;
     for (let i = journal.files.length - 1; i >= 0; --i) {
         const staged = path.join(stage, String(i));
         if (!journal.filesSynced) await removeUnchangedLink(root, journal.files[i], staged);
@@ -162,7 +171,12 @@ async function cleanCopy(root, journal) {
             await removeEmptyDirectory(target);
         }
     }
+    if (journal.stageId.startsWith("owner:")) await fs.promises.unlink(owner);
     await removeEmptyDirectory(stage);
+}
+
+function stageIdentity(directory, marker) {
+    return `owner:${directory.dev}:${directory.ino}:${identity(marker)}`;
 }
 
 /** A legacy journal lists planned names only. Preserve them for the normal conflict check. */
@@ -207,9 +221,15 @@ async function copyProjectDependencies(sourceProject, destinationProject, conten
     if (path.resolve(sourceProject) === path.resolve(destinationProject)) return;
     const sameFolder = fs.realpathSync.native(sourceRoot) === fs.realpathSync.native(destinationRoot);
     if (!sameFolder) await rollbackDependencyJournal(destinationRoot);
-    // The opened spelling need not match the directory entry's spelling on Windows.
-    // Resolve identity without lowercasing source paths: case-sensitive folders can contain both.
     const sourceEntry = resolveConfined(sourceRoot, sourceRoot, path.basename(sourceProject), "the source project");
+    async function isSourceEntry(file) {
+        if (file === sourceEntry) return true;
+        // Some case-insensitive volumes preserve the caller's spelling in realpath.
+        // A case-only match is ambiguous until both names identify the same file.
+        if (file.toLowerCase() !== sourceEntry.toLowerCase()) return false;
+        const [entry, target] = await Promise.all([inspect(sourceEntry), inspect(file)]);
+        return entry?.isFile() && target?.isFile() && entry.ino !== 0n && identity(entry) === identity(target);
+    }
     const destinationEntry = resolveConfined(destinationRoot, destinationRoot, path.basename(destinationProject), "the destination project");
     const conflictsWithEntry = confined => confined === destinationEntry || (process.platform === "win32"
         && confined.toLowerCase() === destinationEntry.toLowerCase());
@@ -317,7 +337,7 @@ async function copyProjectDependencies(sourceProject, destinationProject, conten
           // Match the runtime's per-level confinement rather than packaging unreachable levels.
           const targetFile = resolveConfined(base, base, target, "a level project");
           const logical = path.resolve(base, target);
-          if (targetFile === sourceEntry) {
+          if (await isSourceEntry(targetFile)) {
               if (project === path.resolve(sourceProject)) {
                   if (path.basename(sourceProject) !== path.basename(destinationProject)) {
                       throw new Error("A self-linked entry level must retain its filename during Save As.");
@@ -388,14 +408,20 @@ async function copyProjectDependencies(sourceProject, destinationProject, conten
     }
     if (directories.length === 0 && planned.length === 0) return;
     const stage = await fs.promises.mkdtemp(path.join(destinationRoot, ".fogworks-copy-"));
+    const stageStat = await inspect(stage);
     const journal = {
-        version: 2, stage: path.basename(stage), stageId: identity(await inspect(stage)),
+        version: 2, stage: path.basename(stage), stageId: identity(stageStat),
         directories: [], files: planned.map(({ relative, data }) => ({ relative, digest: digest(data) }))
     };
     const created = { files: [], directories: [] };
     const journalFile = journalPath(destinationRoot);
     let published = false;
     try {
+        if (stageStat.ino) {
+            const owner = await fs.promises.open(path.join(stage, ".owner"), "wx", 0o600);
+            try { journal.stageId = stageIdentity(stageStat, await owner.stat({ bigint: true })); }
+            finally { await owner.close(); }
+        }
         await atomic.atomicWrite(journalFile, encodeJournalLog(journal));
         published = true;
         for (const relative of directories) {
@@ -447,7 +473,7 @@ async function copyProjectDependencies(sourceProject, destinationProject, conten
     } catch (error) {
         try {
             if (published) await rollbackDependencyJournal(destinationRoot);
-            else await removeEmptyDirectory(stage);
+            else await cleanCopy(destinationRoot, { ...journal, files: [] });
         }
         catch (rollbackError) {
             error.message += ` Rollback failed: ${rollbackError.message}`;

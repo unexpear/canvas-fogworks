@@ -3,7 +3,14 @@
 > The engine is built in **layers**, where each milestone proves **one new
 > architectural capability** before the next begins. This is the canonical roadmap.
 > Status reconciled **2026-09-05** against the shared animation-controller implementation and the 2026-08-21
-> mutation-battery close-out; engine **v0.0.5**, schema **94**.
+> mutation-battery close-out; engine **v0.0.5**, schema **95**.
+
+**2026-12-30 mesh and delivery tools.** Schema 95 adds [per-model detail
+settings](docs/3D-FOUNDATION.md#per-mesh-lod-overrides) and a convex hull
+option for collision fitting. Desktop games can use a
+[signed HTTPS feed](docs/STANDALONE-PLAYER.md#automatic-game-updates)
+to download incremental content patches and apply them on the next launch
+after checking save compatibility.
 
 **2026-12-26 game maintenance.** Artists can set per-preset LOD targets and
 [fit collision to imported models](docs/3D-FOUNDATION.md#generate-collision-for-imported-3d-models).

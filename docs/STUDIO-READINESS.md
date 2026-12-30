@@ -21,7 +21,7 @@ and remote branch inventory are preserved below as the pre-fix snapshot.
   See [lighting and effects](3D-FOUNDATION.md#lighting-and-effects-in-the-editor).
   The backlog and roadmap entries were reconciled with the base revision and renderer work.
 
-### Asset and scene follow-up on schema 94
+### Asset and scene follow-up through schema 95
 
 The [project library](PRODUCTION-WORK.md#project-library) now tracks users of images,
 models, materials and environment textures, including unplaced templates. Actors can be
@@ -33,7 +33,14 @@ Conflict review covers competing edits, structural changes and shared records.
 The editor stores glTF and HDR import settings. Game exports cache dependency
 analysis, cooked assets and provenance. Portable presets target Web, Windows and
 Linux. The 3D cooker can add BC1, BC3 or ETC1 mipmaps with a PNG fallback and
-generate camera-selected LODs for static indexed meshes. File links currently require sources under the project folder.
+generate camera-selected LODs for static indexed meshes. Models can override
+the preset and use a fitted convex collider. File links currently require
+sources under the project folder.
+
+Desktop games can opt into [signed content delivery](STANDALONE-PLAYER.md#automatic-game-updates)
+with incremental patches, a full download fallback and rollback. Authors
+manage the HTTPS host and private key. Engine upgrades still require a
+full desktop build.
 
 ## Original findings
 

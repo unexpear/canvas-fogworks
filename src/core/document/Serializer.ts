@@ -410,6 +410,9 @@ export function migrateIfNeeded(raw: any, currentSchema: string = SCHEMA_VERSION
     // 93 -> 94: assets without settings keep their original scale, orientation and exposure.
     if (version === "93") { raw = { ...raw, version: "94" }; version = "94"; }
 
+    // 94 -> 95: no generated hull or mesh override is added to existing projects.
+    if (version === "94") { raw = { ...raw, version: "95" }; version = "95"; }
+
     // 4. Fully migrated?
     if (version === currentSchema) {
         return raw as SerializedDocument;

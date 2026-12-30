@@ -22,7 +22,7 @@
      not its readers; API-CONTRACTS carries the reader's surface. -->
 
 
-> 🔒 Frozen contract · schema v94 (app v0.0.5). Includes typed gameplay rules, offline 2D delivery, native mesh playback and opt-in oriented 3D contact resolution.
+> 🔒 Frozen contract · schema v95 (app v0.0.5). Includes typed gameplay rules, offline 2D delivery, native mesh playback and opt-in oriented 3D contact resolution.
 
 The file lifecycle is separate from editor history (`ProjectSession`); runtime event/command execution is shared with the standalone player (`GameplaySession`). Imported skeletal buffers remain transient and derive from confined source files, not document history. [Production workflows](PRODUCTION-WORK.md) records the current limits and measurements.
 
@@ -132,7 +132,21 @@ Everything in the engine — now and in every future milestone — rests on thes
 its instance transforms. A document edit stores the shape. The 3D viewport
 draws the selected shape using the same world transforms as runtime contacts.
 The renderer selects cooked index sets by projected diameter independently
-of physics. See [collision generation](3D-FOUNDATION.md#generate-collision-for-imported-3d-models).
+of physics. The cooker resolves per-source detail overrides against the export
+preset before sharing or caching mesh variants. `ConvexCollider3D` constructs
+and validates a bounded hull. The runtime uses the stored hull for contacts
+and triggers. See [collision generation](3D-FOUNDATION.md#generate-collision-for-imported-3d-models).
+
+### Desktop content delivery
+
+`GameUpdateExport` produces a complete release and can also emit a smaller
+delta from an exact predecessor. An optional HTTPS feed carries a signed
+announcement binding both files to a source and destination. The player main
+process verifies downloads, reconstructs a complete update and stages it
+outside the game installation. On restart, it rechecks the signature, content
+and save compatibility before switching. The renderer has no signing key,
+network access or authority to install updates. See the
+[delivery guide](STANDALONE-PLAYER.md#automatic-game-updates).
 
 ## 3. Data flow (a single edit)
 

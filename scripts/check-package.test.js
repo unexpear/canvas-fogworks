@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { finished } = require("node:stream/promises");
 const asar = require("@electron/asar");
 const { checkPackage, BUNDLES } = require("./check-package");
 
@@ -28,7 +29,10 @@ async function fixture(t, change = () => {}, options = {}) {
         for (const file of BUNDLES) write(base, file, `fixture contents for ${file}`);
     }
     await change({ root, source, write, metadata });
-    await asar.createPackageWithOptions(source, archive, options);
+    // asar 3 resolves with the output stream as soon as end() is called.
+    // Reading before the final writes complete can return a partial package.json.
+    const output = await asar.createPackageWithOptions(source, archive, options);
+    await finished(output);
     return { root, archive };
 }
 

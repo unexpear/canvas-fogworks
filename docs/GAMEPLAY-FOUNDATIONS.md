@@ -70,7 +70,9 @@ the overlap ends. Walking back in starts a new pair of events. For compatibility
 3D `contact` rule in the older gameplay panel still runs on every overlapping step.
 See [behavior graphs](BEHAVIOR-GRAPHS.md) for spawn and update events.
 
-Fast 3D boxes and spheres use smaller steps near static obstacles, even without gravity.
+Fast 3D boxes, spheres and [convex hulls](3D-FOUNDATION.md#generate-collision-for-imported-3d-models)
+use smaller steps near static obstacles, even without gravity. A hull follows
+its body's transform and keeps the same shape across visual LOD changes.
 The solver limits movement to 64 substeps and reports when a move would need more.
 Trigger events still depend on overlap at the sampled position. A thin trigger can be
 crossed between samples.
@@ -198,6 +200,11 @@ remove it; it is **not** the desktop save-file guarantee. See [localStorage limi
 Portable save-file import/export, multiple slots, backups and cloud saves remain future work.
 
 ## Checking save compatibility
+
+The [automatic updater](STANDALONE-PLAYER.md#automatic-game-updates) checks
+the save the incoming build would actually read, including inherited saves.
+If progress might be lost or the restore fails, players must confirm the
+switch. Each build keeps its own slot after rollback.
 
 Before shipping an update, open **Folders → Export → Check save compatibility…**.
 Choose the intended 2D, 3D HTML or 3D desktop export and use the same settings you

@@ -1,5 +1,6 @@
 # PLANNED-FIXES.md — Reconciled (fix-all pass complete)
 
+<!-- Reviewed 2026-12-30. Schema 95 adds optional mesh import overrides and convex collision data. The fix counts below describe the original pass. -->
 <!-- Reviewed 2026-12-26. Schemas 93 and 94 add optional prefab metadata and asset import settings. Conflict choices are transient and export presets are separate files. Optional collider centers preserve the original pivot default. The historical fixes below are unchanged. -->
 
 > **A HISTORICAL RECORD of the fix-all pass completed 2026-07-23**, kept for what it

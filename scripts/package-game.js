@@ -85,7 +85,9 @@ async function writeGame(project, options, native, root, output, exporter) {
     let update;
     const buildData = { mode: "3d", serialized, chunks };
     try {
-        if (options.updateFrom) update = await prepareGameUpdate(buildData, branding, options.updateFrom);
+        if (options.updateFrom) update = await prepareGameUpdate(buildData, branding, options.updateFrom, {
+            signingKey: options.signingKey, incremental: options.incremental
+        });
         for (const previous of options.checkSaves ?? []) {
             const report = await checkSaveFile(buildData, previous);
             console.log(`Checked ${previous} (${report.fromGameId} → ${report.gameId}). ${report.messages.join(" ")}`);
@@ -118,6 +120,7 @@ async function writeGame(project, options, native, root, output, exporter) {
         platform: "node", format: "cjs", target: "node22", external: ["electron"], outfile: path.join(stage, "progressPreload.js") });
     if (branding?.icon) fs.writeFileSync(path.join(stage, "icon.png"), Buffer.from(branding.icon, "base64"), { flag: "wx" });
     fs.writeFileSync(path.join(stage, "package.json"), JSON.stringify({ ...identity, gameMode: "3d",
+        ...(branding?.updates && { updateFeed: branding.updates }),
         private: true, description: "Standalone Canvas Fogworks 3D game", main: "main.cjs" }, null, 2), { flag: "wx" });
     if (native) {
         const { build: pack, Platform } = require("electron-builder");
@@ -143,9 +146,12 @@ async function writeGame(project, options, native, root, output, exporter) {
         }
     }
     if (update) {
-        const file = path.join(output, update.filename);
-        fs.writeFileSync(file, update.bytes, { flag: "wx" });
-        console.log("Game update: " + file + ". " + update.message);
+        for (const { filename, bytes } of update.files) {
+            const file = path.join(output, filename);
+            fs.writeFileSync(file, bytes, { flag: "wx" });
+            console.log("Game update: " + file);
+        }
+        console.log(update.message);
     }
     if (cache) {
         console.log(cache.summary());
@@ -178,6 +184,7 @@ function loadPreset(value) {
 }
 function parsePackageArgs(argv) {
     const checkSaves = [];
+    let signingKey, fullOnly = false;
     let project, destination, installer, updateFrom, desktop = false, stream, fontsDirectory, worldPartition, cache, cacheDirectory, preset;
     for (let index = 0; index < argv.length; index++) {
         const arg = argv[index];
@@ -185,6 +192,12 @@ function parsePackageArgs(argv) {
         else if (arg === "--installer" || arg === "--unpacked") {
             desktop = true;
             installer = arg === "--installer";
+        }
+        else if (arg === "--full-only") fullOnly = true;
+        else if (arg === "--sign-key") {
+            if (signingKey) throw new Error("Choose only one signing key.");
+            signingKey = argv[++index];
+            if (!signingKey || signingKey.startsWith("--")) throw new Error("Missing signing key file.");
         }
         else if (arg === "--update-from") {
             if (updateFrom) throw new Error("Choose only one previous game build per update.");
@@ -224,9 +237,11 @@ function parsePackageArgs(argv) {
         else throw new Error("Too many arguments.");
     }
     if (!project || !destination) throw new Error("Missing project or output directory.");
+    if ((fullOnly || signingKey) && !updateFrom) throw new Error("--sign-key and --full-only require --update-from.");
     installer ??= preset?.installer ?? false;
     return { project, destination, desktop: desktop || installer, ...(installer && { installer }),
-        ...(updateFrom && { updateFrom }), ...(checkSaves.length && { checkSaves }), stream: stream ?? preset?.stream ?? false, fontsDirectory, worldPartition,
+        ...(updateFrom && { updateFrom }), ...(fullOnly && { incremental: false }), ...(signingKey && { signingKey }),
+        ...(checkSaves.length && { checkSaves }), stream: stream ?? preset?.stream ?? false, fontsDirectory, worldPartition,
         cache: cache ?? preset?.cache ?? true, cacheDirectory, ...(preset?.branding && { branding: preset.branding }),
         ...(preset?.cook && { cook: { ...preset.cook } }) };
 }
@@ -235,7 +250,7 @@ if (require.main === module) {
         const options = parsePackageArgs(process.argv.slice(2));
         packageGame(options.project, options.destination, options).catch(error => { console.error(error); process.exitCode = 1; });
     } catch (error) {
-        console.error(`${error.message}\nUsage: npm run package:game -- "entry.vde" "NEW output directory" [--preset source|web|windows|linux|file.json] [--desktop] [--installer|--unpacked] [--check-save file] [--update-from previous-file|game-id] [--stream|--inline] [--fonts directory] [--world-partition declaration.json] [--cache|--no-cache] [--cache-dir directory]`);
+        console.error(`${error.message}\nUsage: npm run package:game -- "entry.vde" "NEW output directory" [--preset source|web|windows|linux|file.json] [--desktop] [--installer|--unpacked] [--check-save file] [--update-from previous-file|game-id [--full-only] [--sign-key private.cfkey]] [--stream|--inline] [--fonts directory] [--world-partition declaration.json] [--cache|--no-cache] [--cache-dir directory]`);
         process.exitCode = 1;
     }
 }

@@ -30,7 +30,8 @@ function geometry(body: CollisionShape3D) {
 }
 /** The normal points from B toward A. Touching alone is not penetration. */
 export function contact3D(a: CollisionShape3D, b: CollisionShape3D): Contact3D | null {
-    if(a.convexParts!==undefined||b.convexParts!==undefined)return compoundContact3D(a,b);
+    if(a.convexParts!==undefined||b.convexParts!==undefined||a.collider?.kind==="convex"||b.collider?.kind==="convex")
+        return compoundContact3D(a,b);
     if (!a.collider || !b.collider) return null;
     const ga = geometry(a), gb = geometry(b), delta = sub(ga.center,gb.center);
     if (a.collider.kind === "sphere" && b.collider.kind === "sphere") {

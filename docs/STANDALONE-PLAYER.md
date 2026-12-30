@@ -6,7 +6,7 @@ player as ordinary authored nodes. The exporter omits the template library and i
 travel with the game. The offline player reconstructs their runtime copies from ordered
 progress records without reading scene source files. The package format is unchanged.
 
-<!-- describes: src/runtime/GameUpdate.ts, src/runtime/GameProvenance.ts, src/electron/GameUpdateExport.ts, src/player3d/DesktopUpdates.ts, scripts/smoke-desktop-update.js, src/electron/GameInstaller.ts, build/gameInstallerTools.cjs, src/electron/SaveCompatibility.ts, src/core/export/PlayerBranding.ts, src/electron/DesktopExport.ts, src/electron/GameBranding.ts, src/electron/GamePackager.ts, src/player, scripts/smoke-desktop.js, src/core/export/ExportPresets.ts, src/app/ExportPresetPanel.tsx, src/electron/GameAssetCook.ts, src/electron/GamePackageExport.ts, src/player3d, src/runtime/PackageProfile.ts, src/app/ElectronAPI.ts, scripts/package-game.js, scripts/playerExeEvidence.js, scripts/check-player-exe-evidence.js, scripts/packageSignature.js, scripts/check-package-signature.js, scripts/check-world-partition.js, scripts/smoke-player.js, scripts/smoke-player-blockout.js, scripts/smoke-player-acceptance.js, scripts/smoke-player-startup.js, package.json -->
+<!-- describes: src/runtime/GameFeed.ts, src/runtime/GamePatch.ts, src/player3d/AutomaticUpdates.ts, src/player3d/PatchSource.ts, src/electron/updateKeys.js, scripts/game-update-key.js, src/runtime/GameUpdate.ts, src/runtime/GameProvenance.ts, src/electron/GameUpdateExport.ts, src/player3d/DesktopUpdates.ts, scripts/smoke-desktop-update.js, src/electron/GameInstaller.ts, build/gameInstallerTools.cjs, src/electron/SaveCompatibility.ts, src/core/export/PlayerBranding.ts, src/electron/DesktopExport.ts, src/electron/GameBranding.ts, src/electron/GamePackager.ts, src/player, scripts/smoke-desktop.js, src/core/export/ExportPresets.ts, src/app/ExportPresetPanel.tsx, src/electron/GameAssetCook.ts, src/electron/GamePackageExport.ts, src/player3d, src/runtime/PackageProfile.ts, src/app/ElectronAPI.ts, scripts/package-game.js, scripts/playerExeEvidence.js, scripts/check-player-exe-evidence.js, scripts/packageSignature.js, scripts/check-package-signature.js, scripts/check-world-partition.js, scripts/smoke-player.js, scripts/smoke-player-blockout.js, scripts/smoke-player-acceptance.js, scripts/smoke-player-startup.js, package.json -->
 <!-- Reviewed 2026-12-19. Version tags now package the editor. Standalone game packaging and its Windows acceptance requirements are unchanged. -->
 <!-- re-read 2026-10-20: the 3D player draws schema 91 fog, particle emitters and light strings through the same buildFrame3D and emitWebGL3D path as the editor. Package version 1 and the EXE evidence gate are unchanged. F1 stays open. -->
 <!-- re-read 2026-10-04: the editor can author save migrations on the document. Provenance stamps null publisher, signature and certificate. check:package-signature fail-closes when any of those are missing. --world-partition attaches a caller-supplied cell table after --stream. The packaged player does not page those cells from the camera. Package version 1 and the EXE evidence gate are unchanged. F1 stays open. -->
@@ -141,16 +141,19 @@ the HTML or manifest with each release for future comparisons.
 
 ## Desktop game updates and rollback
 
-A Windows or Linux game with **Game → Install update…** can apply a local
-`.cfupdate` file. Both 2D and 3D players support this. If the game lacks that
-menu, distribute a new full desktop build first.
+Windows and Linux games can apply a local `.cfupdate` or `.cfpatch` through
+**Game → Install update…**. Both 2D and 3D players can also download
+[signed updates](#automatic-game-updates). Start with a new desktop build to
+enable automatic checks, patch support or new engine features in older games.
+Games without an update feed make no update requests.
 
-The file contains the full game data and assets, including embedded fonts and
+The `.cfupdate` contains the full game data and assets, including embedded fonts and
 3D stream chunks. The installed player supplies the executable, scripts and
 app icon. Ship a new full build for engine changes, new player capabilities
 or changes to that packaging. Updates have a 128 MiB file limit and use the
-existing package and streaming limits. They are unsigned. Get them from a
-trusted source. The checksum detects damage and cannot establish who made a file.
+existing package and streaming limits. Opening a local file bypasses the feed
+signature. Use only local files from a trusted source. Their checksums can
+detect damage but cannot establish who made them.
 
 ### Create an update
 
@@ -167,8 +170,18 @@ trusted source. The checksum detects damage and cannot establish who made a file
 4. In **Folders → Export → Desktop game update** choose the player mode.
    Paste the previous game ID or leave the field blank to select a file.
    Click **Export game update…**, choose the output folder and, if requested,
-   select the previous build. Share the resulting `.cfupdate` with players
-   running that exact build. Make one file per starting ID.
+   select the previous build. Choose the matching private key when the preset
+   has a feed. Make one update per starting ID.
+
+### Incremental patches
+
+Leave **Include incremental patch** on and select the previous HTML with its
+original `streams` folder, or the previous full `.cfupdate`. The exporter
+includes a `.cfpatch` alongside the full file when the patch saves space.
+It reconstructs the complete update using unchanged bytes from the **exact**
+installed build. Retain the full file for recovery and the next export.
+A game ID or 3D manifest alone produces only a full update. If you no longer
+have the previous stream files, clear the patch option or pass `--full-only`.
 
 For a 3D game the CLI adds the update beside the normal build outputs. Supply
 a preset with branding such as the [example above](#share-export-presets).
@@ -177,6 +190,51 @@ a preset with branding such as the [example above](#share-export-presets).
 ```sh
 npm run package:game -- game.vde build-1.2 --preset Fogworks-Compact.json --update-from build-1.1/app/game.html --check-save player-save.json
 ```
+
+### Automatic game updates
+
+1. Before distributing the first desktop build, open **Folders → Export →
+   Preset settings → Custom game branding**. Enable **Automatic game updates**.
+   Give this game its own HTTPS directory, for example
+   `https://downloads.example.org/copper/`. Use direct URLs without credentials,
+   redirects, query strings or fragments.
+2. Choose **Create key…** or **Use existing key…**. Back up the private
+   Ed25519 `.cfkey` outside your source tree and distribution folders. The
+   preset and player carry the public verification key. Save the preset and
+   export the desktop game. Replacing the URL or public key requires a new
+   desktop build. Use a separate feed for preview releases.
+3. For each release, [create an update](#create-an-update) with that same
+   title, URL and key. Put the `.cfupdate` and any `.cfpatch` in the HTTPS
+   directory, keeping their filenames. Publish the signed
+   `<mode>-<previous-game-id>.json` **last**. Keep older files available so
+   players can advance through successive releases. The server should return
+   HTTP 404 for a missing announcement. Never upload a private key.
+4. Start a copy of the previous build. Check the **Game** menu for the
+   ready message, restart and verify the new version and progress. Test a
+   rollback before announcing the release.
+
+For CLI use, create the key once. Copy the printed public value into
+`branding.updates.publicKey` and set `branding.updates.url` in the preset.
+The `public` command prints the same value from an existing key.
+
+```sh
+npm run game:key -- create /private/copper.cfkey
+npm run game:key -- public /private/copper.cfkey
+npm run package:game -- game.vde build-1.2 --preset copper.json --update-from build-1.1/app/game.html --sign-key /private/copper.cfkey
+```
+
+The native player checks once per launch in the background. It verifies the
+announcement for the installed build, then tries the smaller patch first. If
+the patch is missing or invalid, it can fetch the full file from that same
+signed announcement. A failed check leaves the game playable. A successful
+check queues the verified content locally. The running game stays open.
+
+On the next launch, the player rechecks the queued content even offline. If
+it cannot confirm that existing progress will carry over, the current version
+stays active. Use **Game → Install downloaded update…** to review the warning.
+Otherwise, activation waits for the new game's first frame. **Game → Automatic
+updates** pauses background checks and discards pending downloads. **Game →
+Check for updates…** lets players request an update and confirm a switch.
 
 ### Install or roll back
 
@@ -194,11 +252,12 @@ npm run package:game -- game.vde build-1.2 --preset Fogworks-Compact.json --upda
    made in a later version is not copied backwards.
 
 The player stores updates under `game-updates-v1` in its per-user profile.
-Each original release has a separate folder. Normal installs retain one
+Each original release and feed URL/key pair has a separate folder. Normal installs retain one
 previous working version. If the active update is damaged at startup, the
 player tries that fallback and then the bundled original, showing a warning.
 A rollback discards the newer content as a fallback. Keep update files to
-reinstall them later. The player never downloads updates automatically.
+reinstall them later. Rolling back or recovering from a failed launch pauses
+automatic updates. Players can turn them back on from **Game**.
 
 ## Game build cache
 
@@ -344,8 +403,9 @@ Preferences stay local to the browser storage available to the player.
 The host reuses `PlayerSession3D`, shared loaders, the fixed-step solver and WebGL renderer.
 It has no React/editor/Action dependency or editor preload. The desktop window enables sandboxing,
 context isolation and web security, with Node integration disabled. It denies permissions,
-downloads, new windows and navigation. Requests are limited to the game HTML and embedded data/blob
-resources. The HTML CSP also denies network connections. The host checks requests
+downloads, new windows and navigation. Renderer requests are limited to the game HTML and embedded data/blob
+resources. The HTML CSP also denies network connections. Only the native
+host contacts the configured update directory. The host checks requests
 and main-frame IPC against the exact URL it loads. The bundled game uses a
 file URL. Updated content uses `fogworks-game://player/game.html` in an
 isolated, in-memory session with the installed game's HTML template. The preload allows reads and writes to the game's
@@ -356,15 +416,17 @@ digest is in the same HTML: it detects accidental damage, **not authenticity** a
 who can replace both data and digest or replace the player program. The standalone JSON manifest
 does not itself carry a digest. `game.provenance.json` repeats that manifest hash, per-file hashes,
 the app version and an optional source revision. It is release provenance for inspection, not a
-signature or a trusted-update mechanism. Anonymous unsigned distribution is unchanged.
+signature. The optional feed signature covers game content delivered through
+that feed. The executable and installer remain unsigned.
 
 ## Verification and remaining gates
 
 `npm run smoke:desktop` drives the installed editor bundles through the real
 preload and native export handlers. It launches the two resulting games and
 checks 2D progress restore and 3D presentation with streamed assets.
-`smoke-desktop-update.js` drives their native install and rollback commands
-and checks the 2D save slots on both sides of a version switch.
+`smoke-desktop-update.js` serves the signed files in memory, checks patch
+downloads and activation on a fresh launch, exercises manual install and
+rollback and checks 2D save slots on both sides of a switch.
 
 `npm run smoke:player-blockout` exports into a path containing `~`, as found in short Windows
 profile names. The test opens the game, saves progress, reopens it and restores the saved position
@@ -442,7 +504,7 @@ and residency cannot exceed 32 MiB. The packaged player does not pass the camera
 
 Still open: a recorded clean Windows-machine pass of the unpacked EXE,
 portable save files and multiple slots; long-session/GPU/device-loss evidence;
-a real release certificate and publisher, camera-driven world-partition paging, trusted updates and broader platform support. F1 remains partial.
+a real release certificate and publisher, camera-driven world-partition paging, executable updates and broader platform support. F1 remains partial.
 Asset redistribution and attribution remain the game author's responsibility: an ignored pack
 does not become redistributable just because a project references it.
 

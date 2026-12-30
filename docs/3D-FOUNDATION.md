@@ -8,7 +8,7 @@ Use the [project library](PRODUCTION-WORK.md#project-library) to find models and
 environments, reload or relink their sources, and place linked 3D hierarchies. A plain
 parent of 3D nodes receives an identity transform on capture so its offset moves the group.
 
-<!-- describes: src/core/document, src/core/runtime, src/core/import, src/runtime, src/renderer, src/core/geometry/MeshCollision3D.ts, src/app/Asset3DImportWorkflow.ts, src/app/ThreeDInspector.tsx, src/electron/MeshCollisionExport.test.ts -->
+<!-- describes: src/core/document, src/core/runtime, src/core/import, src/runtime, src/renderer, src/core/geometry/MeshCollision3D.ts, src/core/geometry/ConvexCollider3D.ts, src/app/Asset3DImportWorkflow.ts, src/app/ThreeDInspector.tsx, src/app/AssetImportPanel.tsx, src/app/MeshLodFields.tsx, src/electron/GameAssetCook.ts, src/electron/GamePackageExport.ts, src/electron/MeshCollisionExport.test.ts -->
 <!-- Reviewed 2026-12-19. Project switches clear pending camera and gizmo drags. The bitmap cache applies to the 2D renderer. The 3D material and streaming paths are unchanged. -->
 <!-- Reviewed 2026-12-19. Game provenance accepts prerelease app versions. Package format and 3D behavior are unchanged. -->
 <!-- re-read 2026-10-20: schema 91 adds optional Spatial3D fog, particles and lightString. The renderer adds per-pixel clustered point lights, distance and height fog, CPU-evaluated billboard particles and generated light-string geometry with bulb lights. In-fog glow is fake additive sprites. Meshes, collision and import are unchanged. -->
@@ -32,26 +32,27 @@ samples before environment lighting.
 
 ## Generate collision for imported 3D models
 
-Use a box for a crate or floor and a sphere for a ball. Each model placement
-can have its own shape. Fitting leaves the mesh, pivot, child transforms,
-animation and other placements intact.
+Use a box for a crate or floor, a sphere for a ball and a convex hull for
+a ramp, rock or other angular object. Each placement can have its own
+shape. Fitting leaves the mesh, pivot, child transforms, animation and
+other placements intact.
 
 ### Fit a collider
 
 1. Save the project. Under **Folders → Import**, choose **Find glTF/GLB models…**
    and pick a folder.
-2. Set **Generate collision** to **Fit box** or **Fit sphere**, then select a
-   model. One undo removes the whole import. Leave the setting **Off** (the
+2. Set **Generate collision** to **Fit box**, **Fit sphere** or **Fit convex hull**,
+   then select a model. One undo removes the whole import. Leave it **Off** (the
    default) if the model only needs to be visible.
 3. To fit an existing placement, select it in the **3D workspace**. Under
    **Mesh collision**, choose **Shape**, set **Padding** in local units and click
    **Generate collider**. A dashed mint outline in the viewport shows the
-   selected collider while editing. Check the size or radius and local center
-   in the inspector.
+   selected collider while editing. The inspector shows its local center and
+   size, radius or hull vertex and face counts.
 4. Use **Refit collider** after changing the model, import scale or up axis.
    Enter the desired padding each time. Switching shape offers **Replace with
-   box** or **Replace with sphere**. **Remove** clears the shape. These edits
-   support undo and redo.
+   box**, **Replace with sphere** or **Replace with hull**. **Remove** clears
+   the shape. These edits support undo and redo.
 
 The project stores the resulting shape, including any padding. Reloading the
 source preserves that shape until you refit. If a reload fails, fix the source
@@ -66,9 +67,10 @@ entity → Body** to set **dynamic** for a moving actor or **static** for a
 solid obstacle. Leave Body blank on a model with area events to let actors
 enter it. Goal and deadly models use the shape as a trigger.
 
-Boxes follow the placement and parent transforms. A sphere stays round under
-uneven scaling, so the radius uses the largest absolute scale at each level
-of the hierarchy. Both centers follow rotation, translation and signed scale.
+Boxes and hulls follow the placement and parent transforms. A sphere stays
+round under uneven scaling, so the radius uses the largest absolute scale
+at each level of the hierarchy. All centers follow rotation, translation
+and signed scale.
 Try the approach to an obstacle from several directions and check that
 intended passages are still open.
 
@@ -81,6 +83,20 @@ follows those bounds and a sphere reaches the farthest referenced vertex
 from that center. Each box half-extent and sphere radius has a minimum of
 0.01 local units before adding padding. For example, padding of 0.1 adds
 0.2 to the full width of a box and 0.1 to a sphere's radius.
+
+A convex hull follows the outer corners of the model. On a ramp, an actor
+can move above the sloped surface through the empty part of its bounding box.
+The solver uses the hull faces and edges to resolve contact. Padding moves
+the supporting planes out in local units and limits sharp tips with the padded
+coordinate bounds. Flat meshes receive a 0.02-unit thickness along the plane
+normal before padding. A line or point cannot form a hull.
+
+Each hull can have up to 26 faces and 48 vertices. The inspector reports
+**Simplified convex hull** when the shape exceeds the fitting budget, has
+over 16,384 distinct positions or needs a fallback for numerical precision.
+The fit measures all referenced vertices against a bounded set of supporting
+planes. This can leave extra space around curved surfaces. Check the outline
+and try tight passages in Play.
 
 One shape covers the entire model, including gaps between pieces. For
 doorways or other concave objects, fit separate placements or use blockout
@@ -96,7 +112,11 @@ instance creates a local override. Apply the edit to the prefab to share it,
 or keep the override for just that instance. Rebuild the game and check save
 compatibility when changing collision in a released level.
 
-Schema 94 supports an optional local `spatial3d.collider.center`. Shapes without
+Schema 95 stores convex hulls as local vertices and outward-facing polygons.
+The center, vertices and face loops stay together when merging prefab changes.
+Use a matching editor and player for levels with hulls.
+
+Schema 94 introduced an optional local `spatial3d.collider.center`. Shapes without
 it retain the original pivot-centered behavior. Older builds may ignore the
 offset during play or discard it on edit even if they accept the project.
 Keep a backup and use a matching editor and exported player for offset shapes.
@@ -106,8 +126,8 @@ Keep a backup and use a matching editor and exported player for offset shapes.
 [Export presets](PRODUCTION-WORK.md#cook-assets-and-save-export-presets) apply a
 size cap to supported PNG model textures and HDR environments. Color textures use
 linear-light averaging with premultiplied alpha. Material data maps use independent
-channels. The exporter preserves UV coordinates, authored transforms and import
-settings. It can repack disjoint glTF buffer views and narrow eligible indices to
+channels. The exporter preserves UV coordinates, authored transforms and runtime
+import settings. It can repack disjoint glTF buffer views and narrow eligible indices to
 16 bits, or 8 bits on Web and Linux. Overlapping views, sparse data, shared binaries
 and unknown extensions restrict repacking. The cooked package still goes through
 the player reader before publication.
@@ -189,6 +209,38 @@ existing chains. To regenerate them with new settings, export the original sourc
 The extra indices count against file and package limits, including external
 `.bin` files. The export summary reports generated levels and those dropped for
 size. The original project and collision shapes stay unchanged.
+
+### Per-mesh LOD overrides
+
+Open **Library → Assets**, expand a glTF or GLB model and choose **Import
+settings**. Changes apply to every placement and asset record sharing this model
+source in the current project. Use **Apply & reimport** to save them in one
+undoable edit. The asset list shows the active overrides.
+
+| Setting | Effect when cooking |
+| --- | --- |
+| **Near mesh** | Inherit the preset, keep full detail or aim for 75%, 50% or 25% of the original triangles. |
+| **Mesh LODs → Use export preset** | Follow the preset's automatic generation setting and thresholds. |
+| **Mesh LODs → Do not generate** | Skip additional LODs for this model. Existing levels in the source remain intact. |
+| **Mesh LODs → Custom** | Request one or two levels with their own triangle, error and pixel targets, even if the preset has automatic generation off. |
+
+For example, keep a close-up character at **Full detail** with **Do not
+generate**, leave buildings on the preset and give distant trees a custom
+25% level below 90 pixels. Each additional percentage uses the chosen near
+mesh as its base. Geometry eligibility and size limits still apply.
+
+The editor and CLI honor these settings when exporting with a Web, Windows
+or Linux cooking target. **Original assets** bypasses cooking. The viewport
+and collision fitter keep using the imported source. Test the exported game
+at the intended screen size. The cook summary counts model overrides that
+differ from the preset.
+
+Linked levels with different settings for the same file can use separate
+cooked models and binary buffers. Matching settings share the resulting files.
+If several models in one level reference the same external buffer, the cooker
+leaves its layout intact. Use separate buffers to allow independent reduction.
+The exported levels omit these editor overrides. Only changes to the actual
+game data affect the game ID.
 
 ## Lighting and effects in the editor
 

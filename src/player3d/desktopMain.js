@@ -14,11 +14,11 @@ fs.mkdirSync(profile, { recursive: true });
 app.setPath("userData", profile);
 app.setPath("sessionData", profile);
 app.whenReady().then(async () => {
-    const { gameMode, name, productName, version } = JSON.parse(fs.readFileSync(path.join(__dirname, "package.json"), "utf8"));
+    const { gameMode, name, productName, version, updateFeed } = JSON.parse(fs.readFileSync(path.join(__dirname, "package.json"), "utf8"));
     if (process.platform === "win32") app.setAppUserModelId("com.canvasfogworks.game." + name);
     const icon = path.join(__dirname, "icon.png");
     const win = await launchDesktopGame({
-        html: path.join(__dirname, "game.html"), mode: gameMode, title: productName, version, profile,
+        html: path.join(__dirname, "game.html"), mode: gameMode, title: productName, version, profile, updateFeed: smoke ? undefined : updateFeed,
         icon: fs.existsSync(icon) ? icon : undefined, show: !smoke
     });
     launched = true;

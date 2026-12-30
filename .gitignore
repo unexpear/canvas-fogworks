@@ -28,3 +28,6 @@ Thumbs.db
 # Pixelorama and Material Maker are MIT (Material Maker's assets CC0); Tiled is GPLv2 — which is
 # why nothing here is ever copied into src/. Formats are learned by MEASURING files these produce.
 possable tools/
+
+# Private desktop game update signing keys
+*.cfkey

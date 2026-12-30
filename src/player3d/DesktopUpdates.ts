@@ -1,11 +1,14 @@
 /**
  * @module DesktopUpdates
- * @description Transactional per-game update slots for the offline desktop player. A candidate must start before it can become current.
+ * @description Transactional per-game update slots for the desktop player. A candidate must start before it can become current.
  */
 import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
+import { parseUpdateFeed, type UpdateFeed } from "../core/export/ExportPresets";
 import { compareGameVersions, readGameUpdate, UPDATE_LIMIT, type GameUpdate } from "../runtime/GameUpdate";
+import { applyGamePatch, isGamePatch } from "../runtime/GamePatch";
+import type { SaveBuild } from "../electron/SaveCompatibility";
 const { readBounded } = require("../electron/readBounded") as { readBounded(file: string, max: number, message: string): Promise<Buffer> };
 
 export type Release = { gameId: string; version: string };
@@ -37,9 +40,16 @@ export class DesktopUpdates {
     private active: Release;
     private busy = false;
 
-    constructor(profile: string, readonly original: Original) {
+    constructor(profile: string, readonly original: Original, channel?: UpdateFeed) {
         const { title, mode, gameId, version } = original;
-        const id = createHash("sha256").update(JSON.stringify([title, mode, gameId, version])).digest("hex");
+        // Preserve existing offline installs. Separately signed channels must
+        // never inherit each other's installed, queued or rollback releases.
+        const identity = [title, mode, gameId, version];
+        if (channel) {
+            const { url, publicKey } = parseUpdateFeed(channel);
+            identity.push(url, publicKey);
+        }
+        const id = createHash("sha256").update(JSON.stringify(identity)).digest("hex");
         this.parent = join(profile, "game-updates-v1");
         this.directory = join(this.parent, id);
         this.active = original;
@@ -137,6 +147,22 @@ export class DesktopUpdates {
         const slots = await this.slots(true);
         if ((slots[0] ?? 0) !== this.head) throw new Error("Another game window changed the installed version. Restart to continue.");
         return slots;
+    }
+
+    /** Recheck ownership and generation after network waits or a native dialog. */
+    async checkedDirectory() {
+        await this.snapshot();
+        return this.directory;
+    }
+
+    /** Patches are transport files only. Keep complete releases on disk, so
+     * rollback and recovery never require the network or a delta chain. */
+    async expand(input: Buffer, bundled: () => Promise<SaveBuild>) {
+        if (!isGamePatch(input)) return input;
+        await this.snapshot();
+        const { update } = await this.load(this.selected);
+        if ((update ?? this.original).gameId !== this.current.gameId) throw new Error("The installed build changed.");
+        return applyGamePatch(update ? update.build : await bundled(), input);
     }
 
     async install<T extends { destroy(): void }>(bytes: Buffer, open: Open<T>) {

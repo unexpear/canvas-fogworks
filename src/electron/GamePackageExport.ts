@@ -118,6 +118,9 @@ export async function collectGamePackage(project: string, liveContent: string, s
     const manifest: GamePackageManifest = { format: "canvas-fogworks-game", version: 1, entry: "level0",
         requiredCapabilities: ["spatial3d-v1"], levels: [], files: [] };
     const seenLevels = new Map<string, string>(), seenFiles = new Map<string, PackageFile>();
+    // Linked levels may cook one physical model with different detail settings.
+    // Read each source once and share the original bytes until the cook starts.
+    const originals = new Map<string, PackageFile>();
     const neededFonts = new Map<string, { name: string; subject: string }>();
     let assetBytes = 0, textBytes = 0, resources = 0, imageBytes = 0;
     const cache = sources.cache;
@@ -140,11 +143,20 @@ export async function collectGamePackage(project: string, liveContent: string, s
         // Instances are live nodes. The project library stays in the editor.
         delete raw.document.prefabs;
         const owners = new Map(plan.owners);
-        const assets = plan.assets;
-        if (plan.omitted.length) {
-            raw.document.assets3d = assets;
-            sources.onUnusedAssets?.(id, plan.omitted);
-        }
+        const overrides = new Map<string, CookOptions>();
+        // The game and model dependency scan only need runtime settings. Cook
+        // settings belong to the model product's key and affect saves through
+        // the resulting payload, never as extra editor metadata.
+        const assets = plan.assets.map(asset => {
+            const recipe = asset.importSettings;
+            if (recipe?.meshRatio === undefined && recipe?.lodLevels === undefined) return asset;
+            const override = cooker?.resolveMeshOverride(recipe);
+            if (override) overrides.set(asset.source, override);
+            const { meshRatio, lodLevels, ...runtime } = recipe;
+            return { ...asset, importSettings: Object.keys(runtime).length ? runtime : undefined };
+        });
+        if (plan.omitted.length) sources.onUnusedAssets?.(id, plan.omitted);
+        if (plan.omitted.length || assets.some((asset, i) => asset !== plan.assets[i])) raw.document.assets3d = assets;
         const images = new Map<string, string>(); let visited = 0;
         while (pending.length) {
             const value = pending.pop(); if (!value || typeof value !== "object") continue;
@@ -176,24 +188,40 @@ export async function collectGamePackage(project: string, liveContent: string, s
         content = JSON.stringify(raw); textBytes += Buffer.byteLength(content);
         if (Buffer.byteLength(content) > LIMIT.levelBytes || textBytes > LIMIT.jsonBytes) throw new Error("Package exceeds its text limit.");
         const level: PackageLevel = { id, content, links: [], resources: [] }; manifest.levels.push(level);
-        const aliases = new Map<string, PackageFile>();
-        async function resource(key: string, real: string, kind: PackageFileKind, owner: string): Promise<PackageFile> {
-            let payload = seenFiles.get(real);
-            if (payload && payload.kind !== kind) throw new Error("A package file has conflicting resource kinds.");
+        const aliases = new Map<string, { real: string; variant: string; file: PackageFile }>();
+        async function resource(key: string, real: string, kind: PackageFileKind, owner: string, variant = ""): Promise<PackageFile> {
+            const original = originals.get(real);
+            if (original && original.kind !== kind) throw new Error("A package file has conflicting resource kinds.");
+            const alias = aliases.get(key);
+            if (alias) {
+                if (alias.real !== real) throw new Error("Case-aliased package resources conflict.");
+                // Multiple models sharing a buffer within one level must share
+                // its layout. linkBuffer marks it ineligible for rewriting.
+                if (alias.variant !== variant && kind !== "buffer") {
+                    throw new Error(`Use matching mesh detail settings for aliases of "${key}" in one level.`);
+                }
+                return alias.file;
+            }
+            const identity = variant ? real + "\0" + variant : real;
+            let payload = seenFiles.get(identity);
             if (!payload) {
                 if (seenFiles.size >= LIMIT.files) throw new Error("Too many package files.");
-                const bytes = await readBounded(real, Math.min(LIMIT.fileBytes, LIMIT.assetBytes - assetBytes)).catch(error => {
-                    throw new Error(`Node "${owner}" requires "${key}". ${error.message}`);
-                });
-                assetBytes += bytes.length;
-                payload = { id: `file${seenFiles.size}`, kind, bytes: bytes.length, data: bytes.toString("base64") };
-                seenFiles.set(real, payload); manifest.files.push(payload);
+                const id = `file${seenFiles.size}`;
+                if (original) {
+                    if (assetBytes + original.bytes > LIMIT.assetBytes) throw new Error("Model variants exceed the package asset byte limit.");
+                    payload = { ...original, id };
+                } else {
+                    const bytes = await readBounded(real, Math.min(LIMIT.fileBytes, LIMIT.assetBytes - assetBytes)).catch(error => {
+                        throw new Error(`Node "${owner}" requires "${key}". ${error.message}`);
+                    });
+                    payload = { id, kind, bytes: bytes.length, data: bytes.toString("base64") };
+                    originals.set(real, payload);
+                }
+                assetBytes += payload.bytes;
+                seenFiles.set(identity, payload); manifest.files.push(payload);
             }
-            if (aliases.has(key) && aliases.get(key) !== payload) throw new Error("Case-aliased package resources conflict.");
-            if (!aliases.has(key)) {
-                if (++resources > LIMIT.resources) throw new Error("Too many package resources.");
-                aliases.set(key, payload); level.resources.push({ path: key, file: payload.id });
-            }
+            if (++resources > LIMIT.resources) throw new Error("Too many package resources.");
+            aliases.set(key, { real, variant, file: payload }); level.resources.push({ path: key, file: payload.id });
             return payload;
         }
         const models = new Set<string>();
@@ -206,9 +234,12 @@ export async function collectGamePackage(project: string, liveContent: string, s
                 : /\.gltf$/i.test(source) ? "gltf" : /\.glb$/i.test(source) ? "glb" : null;
             if (!kind) throw new Error("Unsupported package asset source.");
             const real = resolveConfined(root, root, source, `a resource for node "${owner}"`);
-            const payload = await resource(key, real, kind, owner);
+            const override = overrides.get(source);
+            const variant = override ? JSON.stringify(override) : "";
+            const payload = await resource(key, real, kind, owner, variant);
             if (kind === "hdr" || models.has(key)) continue;
             models.add(key);
+            if (override) cooker?.setMeshOverride(payload, override);
             const dependencies = cache ? await cache.reuse("model", payload.data,
                 JSON.stringify([kind, settings.get(source)]), () => modelDependencies(payload.data, kind))
                 : modelDependencies(payload.data, kind);
@@ -216,7 +247,8 @@ export async function collectGamePackage(project: string, liveContent: string, s
                 // Keep the virtual path stable for the player, but match the editor's
                 // lookup beside the actual model when an alias crosses a junction.
                 const virtual = packageLocalPath(uri, source.split("/").slice(0, -1), true);
-                const file = await resource(virtual, modelSidecar(root, real, uri), sidecarKind, owner);
+                const file = await resource(virtual, modelSidecar(root, real, uri), sidecarKind, owner,
+                    sidecarKind === "buffer" ? variant : "");
                 if (sidecarKind === "buffer") cooker?.linkBuffer(payload, file);
                 else if (linear) cooker?.linkLinearTexture(file);
             }
@@ -265,8 +297,7 @@ export async function collectGamePackage(project: string, liveContent: string, s
         manifest.fonts = records;
     }
     if (cooker) {
-        const jsonRoom = sources.cook?.autoLod || (sources.cook?.textureCompression && sources.cook.textureCompression !== "none")
-            ? LIMIT.jsonBytes - Buffer.byteLength(JSON.stringify(manifest)) : undefined;
+        const jsonRoom = cooker.needsManifestBudget ? LIMIT.jsonBytes - Buffer.byteLength(JSON.stringify(manifest)) : undefined;
         await cooker.resources(seenFiles.values(), jsonRoom);
     }
     const serialized = JSON.stringify(manifest);

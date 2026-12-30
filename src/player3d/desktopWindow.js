@@ -72,4 +72,9 @@ async function createGameWindow(html, { show = true, mode = "3d", icon, page, ch
     try { await win.loadURL(allowed); return win; }
     catch (error) { win.destroy(); throw error; }
 }
-module.exports = { createGameWindow };
+// Native startup uses the exact slot the old player would read, including
+// a migration source when the player has not saved since the last update.
+function readWindowProgress(win) {
+    return progressWindows.get(win.webContents.id).store.read();
+}
+module.exports = { createGameWindow, readWindowProgress };

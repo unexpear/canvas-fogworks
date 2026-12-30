@@ -11,10 +11,12 @@
  */
 
 import {BlockoutShape,blockoutError} from "../geometry/Blockout3D";
+import { ConvexMesh3D, convexMeshError } from "../geometry/ConvexCollider3D";
 import {SolidTree3D,solidTreeError} from "../geometry/SolidTree3D";
 import { Fog3D, fog3DError, LightString3D, lightString3DError, ParticleEmitter3D, particles3DError } from "./Effects3D";
 import type { ReadonlyNode } from "./SceneGraph";
 import type { ReadonlyDocument } from "./Document";
+import { MESH_RATIOS, type MeshLodLevel, parseLodLevels } from "../export/ExportPresets";
 
 export interface Vec3 { x: number; y: number; z: number }
 /** Quaternion component order matches glTF: x, y, z, w. */
@@ -60,7 +62,8 @@ export interface Renderable3D {
 /** Optional center is in node-local units. Older colliders remain centered at the pivot. */
 export type Collider3D =
     | { kind: "box"; halfExtents: Vec3; center?: Vec3 }
-    | { kind: "sphere"; radius: number; center?: Vec3 };
+    | { kind: "sphere"; radius: number; center?: Vec3 }
+    | ({ kind: "convex"; center?: Vec3 } & ConvexMesh3D);
 
 export interface Spatial3D {
     /** Editable procedural solid; buffers are derived, never stored. Schema 86. */
@@ -87,11 +90,15 @@ export interface Spatial3D {
 
 export type Asset3DKind = "mesh" | "material" | "texture";
 
-/** Schema 94. Recipes belong to a model or HDR source, independent of its placements. */
+/** Recipes belong to a model or HDR source, independent of its placements. */
 export interface AssetImportSettings {
     unitScale?: number;
     upAxis?: "Y" | "Z";
     animations?: boolean;
+    /** Optional cooking overrides (schema 95). Omitted fields inherit the export preset. */
+    meshRatio?: typeof MESH_RATIOS[number];
+    /** False suppresses new LOD generation. A list enables it even when the preset has it off. */
+    lodLevels?: false | readonly MeshLodLevel[];
     exposureEV?: number;
     flipHorizontal?: boolean;
 }
@@ -113,6 +120,9 @@ export function compactImportSettings(settings?: AssetImportSettings): AssetImpo
     if (settings.unitScale !== undefined && settings.unitScale !== 1) result.unitScale = settings.unitScale;
     if (settings.upAxis === "Z") result.upAxis = "Z";
     if (settings.animations === false) result.animations = false;
+    if (settings.meshRatio !== undefined) result.meshRatio = settings.meshRatio;
+    if (settings.lodLevels !== undefined) result.lodLevels = settings.lodLevels === false ? false
+        : settings.lodLevels.map(({ ratio, error, pixels }) => ({ ratio, error, pixels }));
     if (settings.exposureEV !== undefined && settings.exposureEV !== 0) result.exposureEV = settings.exposureEV;
     if (settings.flipHorizontal) result.flipHorizontal = true;
     return Object.keys(result).length ? result : undefined;
@@ -128,7 +138,7 @@ export function importSettingsError(kind: Asset3DKind, source: string, settings?
     if (!settings || typeof settings !== "object" || Array.isArray(settings) ||
         ![Object.prototype, null].includes(Object.getPrototypeOf(settings))) return "Import settings must be an object.";
     if (kind === "mesh" && /\.gl(tf|b)$/i.test(source)) {
-        if (Object.keys(settings).some(k => !["unitScale", "upAxis", "animations"].includes(k))) {
+        if (Object.keys(settings).some(k => !["unitScale", "upAxis", "animations", "meshRatio", "lodLevels"].includes(k))) {
             return "Unknown model import setting.";
         }
         const { unitScale, upAxis, animations } = settings;
@@ -137,6 +147,13 @@ export function importSettingsError(kind: Asset3DKind, source: string, settings?
         }
         if (upAxis !== undefined && upAxis !== "Y" && upAxis !== "Z") return "Source up axis must be Y or Z.";
         if (animations !== undefined && typeof animations !== "boolean") return "Import animations must be a boolean.";
+        if (settings.meshRatio !== undefined && !MESH_RATIOS.includes(settings.meshRatio)) {
+            return "Choose a near mesh percentage of 100, 75, 50 or 25.";
+        }
+        if (settings.lodLevels !== undefined && settings.lodLevels !== false) {
+            try { parseLodLevels(settings.lodLevels); }
+            catch (error) { return error instanceof Error ? error.message : "Invalid mesh LOD settings."; }
+        }
     } else if (kind === "texture" && /\.hdr$/i.test(source)) {
         if (Object.keys(settings).some(k => !["exposureEV", "flipHorizontal"].includes(k))) {
             return "Unknown HDR import setting.";
@@ -266,7 +283,7 @@ export function spatial3DError(spatial: unknown): string | null {
     if(s.blockout!==undefined){
         const error=blockoutError(s.blockout);if(error)return error;
         if(s.renderable||s.composition2d)return "Blockout, imported mesh and 2D composition are mutually exclusive.";
-        if(s.collider)return "Blockout collision must be derived from its solid geometry; authored box/sphere approximations are not supported.";
+        if(s.collider)return "Blockout collision must be derived from its solid geometry.";
     }
     if (s.animation !== undefined) {
         const a = s.animation;
@@ -362,12 +379,16 @@ export function spatial3DError(spatial: unknown): string | null {
 
     if (s.collider !== undefined) {
         const collider = s.collider as Partial<Collider3D>;
-        if (!collider || typeof collider !== "object" || (collider.kind !== "box" && collider.kind !== "sphere")) return "spatial3d.collider.kind must be box or sphere";
+        if (!collider || typeof collider !== "object" || (collider.kind !== "box" && collider.kind !== "sphere" && collider.kind !== "convex"))
+            return "spatial3d.collider.kind must be box, sphere or convex";
         if (collider.center !== undefined) {
             const centerErr = vec3Error("spatial3d.collider.center", collider.center);
             if (centerErr) return centerErr;
         }
-        if (collider.kind === "box") {
+        if (collider.kind === "convex") {
+            const hullErr = convexMeshError(collider, SPATIAL_3D_VALUE_MAX);
+            if (hullErr) return "spatial3d.collider " + hullErr;
+        } else if (collider.kind === "box") {
             const extentsErr = vec3Error("spatial3d.collider.halfExtents", collider.halfExtents, Number.MIN_VALUE);
             if (extentsErr) return extentsErr;
         } else if (finite("spatial3d.collider.radius", (collider as { radius?: unknown }).radius, Number.MIN_VALUE)) {

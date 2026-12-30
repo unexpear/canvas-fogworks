@@ -1,6 +1,6 @@
 # API Contracts
 
-<!-- describes: src/core/actions, src/core/document, src/core/geometry, src/editor, src/renderer, src/electron/preload.js, scripts/build.js -->
+<!-- describes: src/core/actions, src/core/document, src/core/geometry, src/core/export/ExportPresets.ts, src/editor, src/renderer, src/app/ElectronAPI.ts, src/electron/preload.js, src/electron/GameUpdateExport.ts, src/electron/updateKeys.js, src/runtime/GamePatch.ts, src/runtime/GameUpdate.ts, src/runtime/GameFeed.ts, src/player3d/PatchSource.ts, src/player3d/AutomaticUpdates.ts, scripts/build.js -->
 <!-- Reviewed 2026-12-19. CURRENT_VERSION reads the package version in every build. The public type and schema are unchanged. -->
 <!-- re-read 2026-10-20: schema 91 adds Effects3D contracts, Frame3D fog and particles, and the light-string, fog and particle renderer modules. Existing signatures are unchanged. -->
 <!-- re-read 2026-10-04: schema 90 adds optional document saveMigrations and SetSaveMigrationsAction. Existing signatures are unchanged. -->
@@ -18,7 +18,7 @@
      sentence about a grid inheriting an object layer's opacity lived in the code comment, the
      mutant note and ACTION-SYSTEM.md — not here; `TilePlacement` is not part of this surface. -->
 
-> 🔒 Frozen contract · schema v94 (app v0.0.5) · current through gameplay rules, native mesh playback and production workflow seams. The public surface each layer depends on.
+> 🔒 Frozen contract · schema v95 (app v0.0.5) · current through gameplay rules, native mesh playback and production workflow seams. The public surface each layer depends on.
 
 `ProjectSession` owns acknowledged saves and recovery; `stepGameplay` is shared by the editor and offline 2D player. `readGltfMotion`/`sampleGltfMotion` handle bounded imported TRS/skin playback, and `contact3D` supplies oriented collision contacts. Current scope and limits: [Production workflows](PRODUCTION-WORK.md).
 
@@ -2744,24 +2744,34 @@ Passing export options returns a path, [cache summary](STANDALONE-PLAYER.md#game
 For [desktop updates](STANDALONE-PLAYER.md#desktop-game-updates-and-rollback),
 `fromId` is the full previous game ID or the empty string to open a native
 file picker. Cancellation returns `null`. A successful result includes the new
-game ID and an `update` message about declared save migrations.
+game ID, the path to the full update and an `update` message about declared
+save migrations and any companion files. `incremental` defaults to true.
 
-Omitting the options preserves the original path string result.
+`gameUpdateKey` opens a native dialog to create a new Ed25519 signing key
+or select an existing one. It returns the base64 SPKI public key or `null`
+on cancellation. With `branding.updates` set, `exportGameUpdate` prompts
+for the matching private key and signs the announcement in the main process.
+The preset stores only the feed URL and public key for automatic updates.
+
+Omitting options on `exportGame` or `exportGame3D` preserves the original
+path string result.
 
 ```ts
+type MeshLodLevel = { ratio: number; error: number; pixels: number };
 type CookOptions = {
   target: "web" | "windows" | "linux";
   maxTextureSize: 0 | 512 | 1024 | 2048 | 4096;
   optimize: boolean;
   textureCompression?: "none" | "bc1" | "bc3" | "etc1";
   autoLod?: boolean;
-  lodLevels?: readonly { ratio: number; error: number; pixels: number }[];
+  lodLevels?: readonly MeshLodLevel[];
   meshRatio?: 100 | 75 | 50 | 25;
 };
+type UpdateFeed = { url: string; publicKey: string };
 type GameExportOptions = {
   cache: boolean;
   cook?: CookOptions;
-  branding?: { title: string; version: string; icon?: string };
+  branding?: { title: string; version: string; icon?: string; updates?: UpdateFeed };
 };
 type GameExportResult = string | { path: string; cache: string; cook?: string; gameId?: string; update?: string };
 type SaveCheckResult = {
@@ -2773,9 +2783,10 @@ interface ElectronAPI {
   exportDesktopGame(folder: string, content: string, project: string | null, options: GameExportOptions,
                     mode: "2d" | "3d", fonts?: { data: string }[], stream?: boolean,
                     installer?: boolean): Promise<GameExportResult>;
+  gameUpdateKey(action: "create" | "select"): Promise<string | null>;
   exportGameUpdate(folder: string, content: string, project: string | null, options: GameExportOptions,
                    mode: "2d" | "3d", fromId: string,
-                   fonts?: { data: string }[], stream?: boolean): Promise<GameExportResult | null>;
+                   fonts?: { data: string }[], stream?: boolean, incremental?: boolean): Promise<GameExportResult | null>;
   checkGameSave(content: string, project: string | null, options: GameExportOptions, mode: "2d" | "3d",
                 fonts?: { data: string }[], stream?: boolean): Promise<SaveCheckResult | null>;
   exportGame(folder: string, content: string, project: string | null,
@@ -2812,6 +2823,89 @@ before a rename replaces the destination, then the parent directory is synced wh
 allows it. A failed write before that rename leaves the previous file intact. The directory
 sync result is not a power-loss proof. The next replacement removes a stale sibling temporary
 file left by an unclean shutdown.
+
+### Incremental desktop patches
+
+The editor and CLI can emit a `.cfpatch` alongside the full `.cfupdate` when
+given a previous game HTML file or full update. A game ID alone identifies the
+predecessor but supplies no bytes to reuse. The exporter omits a patch that
+would be at least as large as the full update.
+
+```ts
+// Native code only. The game renderer receives no filesystem access.
+function readPatchSource(build: SaveBuild, htmlPath: string): Promise<SaveBuild>;
+function createGamePatch(previous: SaveBuild, updateBytes: Uint8Array): Buffer;
+function applyGamePatch(previous: SaveBuild, patch: Uint8Array): Buffer;
+```
+
+The patch source is the previous 2D game JSON or 3D manifest in UTF-8, followed
+by any 3D stream bytes in manifest order. For a previous HTML export,
+[`readPatchSource`](../src/player3d/PatchSource.ts) loads the declared
+`streams/<id>.bin` siblings and checks their lengths and SHA-256 digests.
+For a previous full update, `readGameUpdate(bytes).build` already contains
+the streams. No executable or HTML template enters this byte sequence.
+
+[`GamePatch`](../src/runtime/GamePatch.ts) version 1 uses little-endian
+integers and raw 32-byte digests.
+
+| Byte offset | Field |
+|---|---|
+| 0 | Seven ASCII bytes `CFPATCH`, then the version byte `0x01` |
+| 8 | SHA-256 of all bytes from offset 40 to the end |
+| 40 | Previous game ID |
+| 72 | SHA-256 of the exact full update to reconstruct |
+| 104 | Unsigned 32-bit output length |
+| 108 | Operations through the end of the file |
+
+Each operation starts with a nonzero signed 32-bit length. A positive length
+introduces that many literal bytes. A negative length introduces an unsigned
+32-bit offset into the immutable source. Copy the absolute length from that
+offset. The decoder checks all ranges and the exact expanded size before
+allocation. Each file is limited to 128 MiB and a patch can contain at most
+262,144 operations.
+
+Application validates the source ID, both checksums, player mode and full
+update contents. The player then runs its regular title, version and activation
+checks. Feed downloads also require the signed announcement to match the
+reconstructed full file. Installed versions store the complete update so that
+rollback works offline even after the patch and its source have been removed.
+
+### Signed desktop update feed
+
+The desktop packager writes the preset's optional `branding.updates` as
+`updateFeed` in the player's `package.json`. The URL must identify an HTTPS
+directory without credentials, query or fragment. The parser normalizes the
+trailing slash. The public key is a base64-encoded Ed25519 SPKI in DER form.
+Changing the directory or key requires a new desktop build.
+
+The player requests `<mode>-<fromGameId>.json` using the active game's
+full 64-character lowercase SHA-256 ID. HTTP 404 means no update. A successful
+response must fit in 8 KiB and contain the following fields.
+
+```ts
+type Download = { name: string; bytes: number; sha256: string };
+type Announcement = {
+  format: "canvas-fogworks-game-feed-v1";
+  url: string;
+  mode: "2d" | "3d";
+  title: string;
+  version: string;
+  fromGameId: string;
+  gameId: string;
+  full: Download;
+  patch?: Download;
+};
+type SignedAnnouncement = { release: Announcement; signature: string };
+```
+
+The base64 signature covers the UTF-8 bytes of `JSON.stringify(release)`.
+Preserve field order. [GameFeed](../src/runtime/GameFeed.ts) checks the signature,
+directory, mode, title, predecessor ID, distinct target ID, increasing version
+and expected filenames. The main process fetches files from the same directory
+without credentials or redirects. It verifies byte counts and SHA-256 digests.
+If a smaller patch fails, the player tries the full download from that same
+announcement. Both paths must produce the exact signed full file. Manual local
+updates use the unsigned file formats and require confirmation.
 
 ## Build (`scripts/build.js`)
 
@@ -3051,11 +3145,20 @@ project-relative import path and is not identity.
 
 ```ts
 interface Transform3D { position: Vec3; rotation: Quaternion; scale: Vec3 }
+interface ConvexMesh3D {
+    vertices: readonly (readonly [number, number, number])[];
+    faces: readonly (readonly number[])[];
+    simplified?: boolean;
+}
 type Collider3D =
     | { kind: "box"; halfExtents: Vec3; center?: Vec3 }
-    | { kind: "sphere"; radius: number; center?: Vec3 };
+    | { kind: "sphere"; radius: number; center?: Vec3 }
+    | ({ kind: "convex"; center?: Vec3 } & ConvexMesh3D);
 interface Spatial3D {
-    animation?: { clip: number; secondaryClip?: number; blend?: number; speed?: number; loop?: boolean };
+    blockout?: BlockoutShape;
+    solidTree?: SolidTree3D;
+    blockoutCollision?: boolean;
+    animation?: { clip: number; secondaryClip?: number; blend?: number; speed?: number; loop?: boolean; fade?: number };
     transform: Transform3D;
     camera?: Camera3D;
     light?: Light3D;
@@ -3063,9 +3166,14 @@ interface Spatial3D {
     collider?: Collider3D;
     environment?: Environment3D;
     composition2d?: { mode: "plane" | "billboard"; pixelsPerUnit: number; lit: boolean };
+    fog?: Fog3D;
+    particles?: ParticleEmitter3D;
+    lightString?: LightString3D;
 }
 interface AssetImportSettings {
     unitScale?: number; upAxis?: "Y" | "Z"; animations?: boolean;
+    meshRatio?: 100 | 75 | 50 | 25;
+    lodLevels?: false | readonly MeshLodLevel[];
     exposureEV?: number; flipHorizontal?: boolean;
 }
 interface Asset3D {
@@ -3075,6 +3183,9 @@ interface Asset3D {
 
 function spatial3DError(value: unknown): string | null;
 function assets3DError(value: unknown): string | null;
+function fitMeshCollider3D(instances: readonly MeshInstance[], kind: Collider3D["kind"],
+                           padding?: number, importTransform?: readonly number[]): Collider3D;
+function convexMeshError(mesh: Partial<ConvexMesh3D>, limit: number): string | null;
 class SetSpatial3DAction extends Action;
 class SetAssets3DAction extends Action;
 ```
@@ -3082,6 +3193,17 @@ class SetAssets3DAction extends Action;
 Rotations use unit quaternions in glTF component order `(x,y,z,w)`. Asset references may
 be temporarily unresolved—the same inert-reference rule used by tilesets—so deleting an
 asset cannot make a project unloadable.
+
+[Mesh overrides](DOCUMENT-SCHEMA.md#mesh-lod-overrides-and-convex-colliders-schema-95)
+apply independently of each other when cooking a glTF or GLB. An omitted
+field inherits the preset. `lodLevels: false` suppresses generation. An array
+enables it and uses the same `parseLodLevels` rules as a preset.
+
+[`fitMeshCollider3D`](../src/core/geometry/MeshCollision3D.ts) uses indexed
+triangles from the imported pose before placement or LOD selection. Padding
+defaults to zero and must be finite and nonnegative. Convex vertices are
+offsets from `center` (the node pivot when omitted). Each face lists the
+indices of one outward-wound polygon. The resulting hull is self-contained.
 
 ### `renderer/Scene3D` and `renderer/emitWebGL3D` (M19 slice 2)
 

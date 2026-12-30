@@ -3,6 +3,7 @@
  * @description Per-export conversion of verified source bytes to portable player assets. Never writes to the project.
  */
 import { parseCookOptions, type CookOptions } from "../core/export/ExportPresets";
+import type { AssetImportSettings } from "../core/document/Spatial3D";
 import type { PackageFile, PackageFileKind } from "../runtime/GamePackage";
 import { GAME_PACKAGE_LIMITS } from "../runtime/GamePackage";
 import type { GameBuildCache } from "./GameBuildCache";
@@ -16,6 +17,7 @@ type Product = CookStats & { data?: string; binary?: string };
 
 export class GameAssetCook {
     private readonly options: CookOptions;
+    private readonly overrides = new Map<PackageFile, CookOptions>();
     private readonly images = new Map<string, string>();
     private artworkBytes = 0;
     private readonly buffers = new Map<PackageFile, PackageFile | null>();
@@ -24,6 +26,36 @@ export class GameAssetCook {
     private readonly stats = { before: 0, after: 0, changed: 0, resized: 0, skipped: 0, indices: 0, pixels: 0, compressed: 0, compressionSkipped: 0, trianglesRemoved: 0, lodLevels: 0, lodSkipped: 0 };
     constructor(options: CookOptions, private readonly cache?: GameBuildCache) {
         this.options = parseCookOptions(options);
+    }
+
+    /** Source settings can change geometry but never override a target's texture or packing policy. */
+    resolveMeshOverride(settings?: AssetImportSettings): CookOptions | undefined {
+        if (settings?.meshRatio === undefined && settings?.lodLevels === undefined) return;
+        const next = { ...this.options };
+        if (settings.meshRatio !== undefined && settings.meshRatio !== (next.meshRatio ?? 100)) {
+            next.meshRatio = settings.meshRatio;
+        }
+        if (settings.lodLevels === false && next.autoLod) {
+            next.autoLod = false;
+            delete next.lodLevels;
+        } else if (settings.lodLevels) {
+            next.autoLod = true;
+            next.lodLevels = settings.lodLevels;
+        }
+        const normalized = parseCookOptions(next);
+        if (JSON.stringify(normalized) !== JSON.stringify(this.options)) return normalized;
+    }
+
+    setMeshOverride(model: PackageFile, options: CookOptions) {
+        this.overrides.set(model, options);
+    }
+
+    private get generatingLods() {
+        return this.options.autoLod || [...this.overrides.values()].some(options => options.autoLod);
+    }
+
+    get needsManifestBudget() {
+        return this.generatingLods || (this.options.textureCompression ?? "none") !== "none";
     }
 
     /** Sprites, tiles and source rectangles use authored pixel coordinates. Never resize these. */
@@ -92,10 +124,11 @@ export class GameAssetCook {
                 file.data = await this.convert(file.kind, original, exclusive, this.linear.has(file), options);
                 file.bytes = Buffer.byteLength(file.data, "base64");
             };
-            await apply(this.options);
+            const selected = this.overrides.get(file) ?? this.options;
+            await apply(selected);
             const fits = () => bytes() - initialSize <= room && encoded() - initialText <= jsonRoom;
             if (!fits()) {
-                const { variants, account } = cookFallbacks(this.options, before, { ...this.stats });
+                const { variants, account } = cookFallbacks(selected, before, { ...this.stats });
                 for (const variant of variants) {
                     if (exclusive && sidecar) Object.assign(exclusive, sidecar);
                     Object.assign(this.stats, before);
@@ -167,11 +200,13 @@ export class GameAssetCook {
         const { before, after, changed, resized, skipped, indices, compressed, trianglesRemoved } = this.stats;
         const format = this.options.textureCompression;
         const name = { windows: "Windows", linux: "Linux", web: "Web" }[this.options.target];
+        const counted = (count: number, noun: string) => count + " " + noun + (count === 1 ? "" : "s");
         return [name + " cook", changed + " changed", resized + " resized",
             ...(format && format !== "none" ? [compressed + " " + format.toUpperCase() + (compressed === 1 ? " texture" : " textures")] : []),
-            ...(this.options.autoLod ? [this.stats.lodLevels + " mesh LODs"] : []),
-            ...(this.stats.lodSkipped ? [this.stats.lodSkipped + " LODs skipped for size"] : []),
-            ...((this.options.meshRatio ?? 100) < 100 ? [trianglesRemoved + " triangles removed"] : []),
+            ...(this.overrides.size ? [counted(this.overrides.size, "model override")] : []),
+            ...(this.generatingLods ? [counted(this.stats.lodLevels, "mesh LOD")] : []),
+            ...(this.stats.lodSkipped ? [counted(this.stats.lodSkipped, "LOD") + " skipped for size"] : []),
+            ...(trianglesRemoved || (this.options.meshRatio ?? 100) < 100 ? [trianglesRemoved + " triangles removed"] : []),
             ...(this.stats.compressionSkipped ? [this.stats.compressionSkipped + " kept as PNG"] : []),
             ...(indices ? [indices + " index buffers packed"] : []),
             ...(skipped ? [skipped + " unsupported images kept"] : []),

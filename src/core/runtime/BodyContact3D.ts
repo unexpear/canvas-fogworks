@@ -76,6 +76,7 @@ function worldShape(bodies:ReadonlyMap<string,Body3D>,body:Body3D):CollisionShap
     const c=body.collider?.center;
     // Keep the actor origin unchanged for children, camera motion and gameplay.
     const m=c?multiplyMat4(world,nodeMatrix({translation:[c.x,c.y,c.z]})):world;
+    if(body.collider?.kind==="convex")return {...body,convexParts:[transformedHull3D(body.collider,m)]};
     if(body.collider?.kind==="box"){
         const h=body.collider.halfExtents,scaled=multiplyMat4(m,nodeMatrix({scale:[h.x,h.y,h.z]}));
         return {...body,convexParts:[transformedHull3D(centeredBox,scaled)]};

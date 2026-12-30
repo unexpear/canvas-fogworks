@@ -2,10 +2,10 @@
  * @module projectDependencies.test
  * @description Exercises relocated glTF sidecars, ignored-pack exclusion, conflicts and confinement using owned temporary fixtures.
  */
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, symlinkSync, readdirSync, promises } from "fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, symlinkSync, linkSync, readdirSync, promises } from "fs";
 import { spawnSync } from "child_process";
 import { tmpdir } from "os";
-import { basename, join } from "path";
+import { basename, dirname, join } from "path";
 const { copyProjectDependencies, rollbackDependencyJournal, readDependencyJournal, DEPENDENCY_JOURNAL_NAME } = require("./projectDependencies");
 
 let dir: string, source: string, dest: string;
@@ -25,9 +25,11 @@ const content = () => JSON.stringify({ document: { assets3d: [{ kind: "mesh", so
 const copy = () => copyProjectDependencies(join(source, "project.vde"), join(dest, "copy.vde"), content());
 const windowsTest = process.platform === "win32" ? test : test.skip;
 
-windowsTest("case-aliased return links target the renamed live entry, never an old disk copy", async () => {
+test("case-aliased return links target the renamed live entry, never an old disk copy", async () => {
     const saved = JSON.stringify({ document: { marker: "old disk version", nodes: {} } });
     writeFileSync(join(source, "entry.vde"), saved);
+    // Exercise aliases even on a case-sensitive host where realpath preserves both spellings.
+    if (!existsSync(join(source, "ENTRY.vde"))) linkSync(join(source, "entry.vde"), join(source, "ENTRY.vde"));
     const second = JSON.stringify({ document: { nodes: { gate: { entity: { transitionTo: "ENTRY.vde" } } } } });
     writeFileSync(join(source, "second.vde"), second);
     const live = JSON.stringify({ document: { marker: "current unsaved version", nodes: {
@@ -40,6 +42,17 @@ windowsTest("case-aliased return links target the renamed live entry, never an o
     }
     expect(readFileSync(join(source, "entry.vde"), "utf8")).toBe(saved);
     expect(readFileSync(join(source, "second.vde"), "utf8")).toBe(second);
+});
+
+test("differently cased levels remain separate on a case-sensitive volume", async () => {
+    const entry = join(source, "entry.vde"), other = join(source, "ENTRY.vde");
+    writeFileSync(entry, JSON.stringify({ document: { nodes: {} } }));
+    if (existsSync(other)) return;
+    const level = JSON.stringify({ document: { marker: "distinct level", nodes: {} } });
+    writeFileSync(other, level);
+    const live = JSON.stringify({ document: { nodes: { gate: { entity: { transitionTo: "ENTRY.vde" } } } } });
+    await copyProjectDependencies(entry, join(dest, "renamed.vde"), live);
+    expect(readFileSync(join(dest, "ENTRY.vde"), "utf8")).toBe(level);
 });
 
 windowsTest("case aliases shared by images and glTF sidecars copy successfully and repeat safely", async () => {
@@ -85,6 +98,38 @@ test("a conflicting file appearing after preflight is never overwritten or accep
     try {
         await expect(copyProjectDependencies(join(source, "entry.vde"), join(dest, "copy.vde"), raw)).rejects.toThrow("Dependency conflict");
         expect(readFileSync(join(dest, "color.png"), "utf8")).toBe("concurrent file");
+    } finally { spy.mockRestore(); }
+});
+
+test("cleanup recognizes a staging directory whose birth time tracks its last modification", async () => {
+    const io = promises as { lstat(file: string, options: { bigint: true }): Promise<import("fs").BigIntStats> };
+    const lstat = io.lstat.bind(io);
+    let reads = 0;
+    const spy = jest.spyOn(io, "lstat").mockImplementation(async (file, options) => {
+        const stat = await lstat(file, options);
+        if (basename(file).startsWith(".fogworks-copy-")) stat.birthtimeNs += BigInt(++reads);
+        return stat;
+    });
+    try {
+        await copy();
+        expect(reads).toBeGreaterThanOrEqual(2);
+        expect(readdirSync(dest).sort()).toEqual(["color.png", "models"]);
+    } finally { spy.mockRestore(); }
+});
+
+test("a changed staging owner prevents cleanup from deleting files in that directory", async () => {
+    let stage = "";
+    const link = promises.link.bind(promises);
+    const spy = jest.spyOn(promises, "link").mockImplementationOnce(async (file, target) => {
+        stage = dirname(String(file));
+        writeFileSync(join(stage, ".owner"), "keep");
+        return link(file, target);
+    });
+    try {
+        await copy();
+        expect(readFileSync(join(stage, ".owner"), "utf8")).toBe("keep");
+        expect(existsSync(join(stage, "0"))).toBe(true);
+        expect(readFileSync(join(dest, "color.png"), "utf8")).toBe("owned texture");
     } finally { spy.mockRestore(); }
 });
 

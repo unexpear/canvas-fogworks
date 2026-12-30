@@ -24,6 +24,14 @@ test("affine shear and tiny valid scale produce usable hulls; collapsed or proje
     expect(()=>hull(nodeMatrix({scale:[1,Number.MAX_VALUE,1]}))).toThrow("overflow");
     const projective=[...identity];projective[3]=.2;expect(()=>hull(projective)).toThrow("affine");
 });
+test("thin fitted faces keep their normals when translation rounds away their thickness",()=>{
+    const sheet={...box,vertices:box.vertices.map(([x,y,z])=>[x,y,z*.01] as const)};
+    const near=transformedHull3D(sheet,nodeMatrix({scale:[1,1,1e-12]}));
+    const far=transformedHull3D(sheet,nodeMatrix({translation:[0,0,1000],scale:[1,1,1e-12]}));
+    expect(far.normals).toEqual(near.normals);
+    expect(sphereConvexContact3D({center:[0,1,1000.1],radius:.25},far)?.depth).toBeCloseTo(.15);
+    expect(sphereConvexContact3D({center:[0,1,1001],radius:.25},far)).toBeNull();
+});
 test("sphere contacts agree with the established box solver around rotated faces, edges and corners",()=>{
     const centered={...box,vertices:box.vertices.map(v=>[v[0],v[1]-1,v[2]] as const)};
     const q={x:Math.sin(.2),y:0,z:0,w:Math.cos(.2)};

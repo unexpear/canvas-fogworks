@@ -2,6 +2,8 @@
 
 import { createEmptyDocument } from "../document/Document";
 import { Node } from "../document/Node";
+import { fitMeshCollider3D } from "../geometry/MeshCollision3D";
+import { nodeMatrix } from "../import/Gltf";
 import { bodyContact3D } from "./BodyContact3D";
 import { controlBehavior } from "./BehaviorRuntime";
 import { advanceWorld3D, applyWorld3D, digestWorld3D, queryCollisions3D, respawnRun3D, restartRun3D, takeWorldSounds } from "./World3D";
@@ -11,6 +13,14 @@ function node(id: string, x: number, dynamic = false): Node {
         style: { fill: "#fff", opacity: 1 }, layout: {}, entity: { body: dynamic ? "dynamic" : "static" },
         spatial3d: { transform: { position: { x, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 },
             scale: { x: 1, y: 1, z: 1 } }, collider: { kind: "box", halfExtents: { x: 0.5, y: 0.5, z: 0.5 } } } };
+}
+
+function thinHull() {
+    // A slightly warped sheet has volume, but its inner radius is less than 0.0001.
+    return fitMeshCollider3D([{ name: "sheet", matrix: nodeMatrix({}), primitive: {
+        positions: new Float32Array([0,-2,-2, 0,2,-2, 0,2,2, .0002,-2,2]),
+        indices: new Uint32Array([0,1,2, 0,2,3]), normals: null, uvs: null, material: null
+    } }], "convex");
 }
 
 describe("3D runtime world", () => {
@@ -54,6 +64,54 @@ describe("3D runtime world", () => {
         wall.spatial3d!.transform.position.y = 3.6;
         const clear = run(6000);
         expect(clear.bodies.get(hero.id)!.transform.position.x).toBe(100);
+        expect(clear.diagnostics).toEqual([]);
+    });
+
+    test.each(["rigid", "nested"] as const)("a thin fitted hull blocks the %s solver only within reach", mode => {
+        const doc = createEmptyDocument(), hero = node("hero", 0, true), wall = node("wall", 1000);
+        wall.spatial3d!.collider = thinHull();
+        doc.nodes.set(hero.id, hero); doc.nodes.set(wall.id, wall);
+        doc.rootNodeUuids = [hero.id, wall.id];
+        if (mode === "rigid") hero.entity!.gravity3d = 9.8;
+        else {
+            const parent = node("parent", 0);
+            delete parent.spatial3d!.collider;
+            parent.children = [wall.id]; wall.parent = parent.id;
+            doc.nodes.set(parent.id, parent); doc.rootNodeUuids = [hero.id, parent.id];
+        }
+        const run = (speed: number) => advanceWorld3D(doc, restartRun3D(doc), 1 / 60,
+            new Map([[hero.id, { x: 1, y: 0, z: 0, speed }]]));
+        const clear = run(4);
+        expect(clear.bodies.get(hero.id)!.transform.position.x).toBeCloseTo(4 / 60, 8);
+        expect(clear.diagnostics).toEqual([]);
+        wall.spatial3d!.transform.position.x = 2;
+        const stopped = run(300);
+        expect(stopped.diagnostics).toEqual([]);
+        const body = stopped.bodies.get(hero.id)!;
+        expect(body.transform.position.x).toBeGreaterThan(1);
+        expect(body.transform.position.x).toBeLessThanOrEqual(1.501);
+        expect(body.velocity.x).toBeCloseTo(0, 3);
+        expect(queryCollisions3D(stopped, hero.id)).toEqual([]);
+    });
+
+    test("a moving thin hull cannot cross another sheet between rigid contact checks", () => {
+        const doc = createEmptyDocument(), hero = node("hero", 0, true), wall = node("wall", .00025);
+        hero.entity!.gravity3d = 0;
+        hero.spatial3d!.collider = thinHull(); wall.spatial3d!.collider = thinHull();
+        doc.nodes.set(hero.id, hero); doc.nodes.set(wall.id, wall);
+        doc.rootNodeUuids = [hero.id, wall.id];
+        const moved = advanceWorld3D(doc, restartRun3D(doc), 1 / 60,
+            new Map([[hero.id, { x: 1, y: 0, z: 0, speed: .03 }]]));
+        const body = moved.bodies.get(hero.id)!;
+        expect(moved.diagnostics).toEqual([]);
+        expect(body.transform.position.x).toBeGreaterThan(0);
+        expect(body.transform.position.x).toBeLessThan(.00025);
+        expect(body.velocity.x).toBeCloseTo(0);
+        expect(queryCollisions3D(moved, hero.id)).toEqual([]);
+        wall.spatial3d!.transform.position.x = 1000;
+        const clear = advanceWorld3D(doc, restartRun3D(doc), 1 / 60,
+            new Map([[hero.id, { x: 1, y: 0, z: 0, speed: 4 }]]));
+        expect(clear.bodies.get(hero.id)!.transform.position.x).toBeCloseTo(4 / 60, 8);
         expect(clear.diagnostics).toEqual([]);
     });
 

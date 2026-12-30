@@ -53,7 +53,7 @@ describe("3D asset import workflow", () => {
         expect(current.nodes.get(plan.modelId)?.spatial3d?.renderable?.materialAssetIds).toEqual(plan.materialIds);
     });
 
-    test("import and collision are one edit including existing source units and axis settings", async () => {
+    test.each(["box", "convex"] as const)("import and %s collision are one edit including existing source units and axis settings", async kind => {
         const settings = { unitScale: 2, upAxis: "Z" as const };
         const doc = createEmptyDocument();
         doc.assets3d = [{ id: "existing", kind: "mesh", source: "triangle.gltf", importSettings: settings }];
@@ -62,12 +62,13 @@ describe("3D asset import workflow", () => {
         const hydrated = await loadAsset3D(reader, "folder", "triangle.gltf", settings);
         let id = 0;
         const plan = asset3DImportActions(doc, "triangle.gltf", "Triangle", () => `model-${++id}`, source.materials,
-            { kind: "box", sourceInstances: source.mesh.instances });
+            { kind, sourceInstances: source.mesh.instances });
         const dispatcher = new ActionDispatcher(doc);
         expect(dispatcher.dispatchAction(new TransactionAction(doc, "import-3d", plan.actions)).success).toBe(true);
         const model = () => dispatcher.getDocument().nodes.get(plan.modelId)?.spatial3d;
-        expect(model()?.collider).toEqual({ kind: "box", center: { x: 3, y: 6, z: -5 }, halfExtents: { x: 1, y: .01, z: 1 } });
-        expect(model()?.collider).toEqual(fitMeshCollider3D(hydrated.mesh.instances, "box"));
+        expect(model()?.collider).toMatchObject({ kind, center: { x: 3, y: 6, z: -5 } });
+        if (kind === "box") expect(model()?.collider).toMatchObject({ halfExtents: { x: 1, y: .01, z: 1 } });
+        expect(model()?.collider).toEqual(fitMeshCollider3D(hydrated.mesh.instances, kind));
         expect(model()?.transform).toEqual(IDENTITY_TRANSFORM_3D);
         expect(source.mesh.instances[0].matrix.slice(12, 15)).toEqual([1, 2, 3]);
         const saved = serializeDocument(dispatcher.getDocument());

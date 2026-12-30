@@ -4,6 +4,8 @@
  */
 import React, { useState } from "react";
 import { AssetImportSettings, compactImportSettings, importSettingsError, importSettingsKey } from "../core/document/Spatial3D";
+import { DEFAULT_LOD_LEVELS, MESH_RATIOS, type MeshLodLevel } from "../core/export/ExportPresets";
+import { MeshLodFields } from "./MeshLodFields";
 import type { ProjectAsset } from "./ProjectAssetIndex";
 
 export function importSummary(settings?: AssetImportSettings): string {
@@ -13,6 +15,9 @@ export function importSummary(settings?: AssetImportSettings): string {
     if (options.unitScale) labels.push(`${options.unitScale}× scale`);
     if (options.upAxis) labels.push(`${options.upAxis} up`);
     if (options.animations === false) labels.push("No animation clips");
+    if (options.meshRatio) labels.push(`Near ${options.meshRatio}%`);
+    if (options.lodLevels === false) labels.push("LOD generation off");
+    if (options.lodLevels) labels.push("LOD " + options.lodLevels.map(level => `${level.ratio}% at ${level.pixels}px`).join(", "));
     if (options.exposureEV) labels.push(`${options.exposureEV > 0 ? "+" : ""}${options.exposureEV} EV`);
     if (options.flipHorizontal) labels.push("Mirrored");
     return labels.join(" · ");
@@ -30,9 +35,13 @@ export function AssetImportPanel({ asset, count, busy, onApply, onCancel }: {
     const [value, setValue] = useState(String(model ? initial?.unitScale ?? 1 : initial?.exposureEV ?? 0));
     const [axis, setAxis] = useState(initial?.upAxis ?? "Y");
     const [animations, setAnimations] = useState(initial?.animations !== false);
+    const [meshRatio, setMeshRatio] = useState(initial?.meshRatio);
+    const [mode, setMode] = useState(initial?.lodLevels === false ? "off" : initial?.lodLevels ? "custom" : "inherit");
+    const [custom, setCustom] = useState<readonly MeshLodLevel[]>(initial?.lodLevels || DEFAULT_LOD_LEVELS);
     const [flip, setFlip] = useState(initial?.flipHorizontal ?? false);
     const number = value.trim() ? Number(value) : NaN;
-    const settings: AssetImportSettings = model ? { unitScale: number, upAxis: axis, animations } :
+    const lodLevels = mode === "custom" ? custom : mode === "off" ? false : undefined;
+    const settings: AssetImportSettings = model ? { unitScale: number, upAxis: axis, animations, meshRatio, lodLevels } :
         { exposureEV: number, flipHorizontal: flip };
     const error = importSettingsError(model ? "mesh" : "texture", asset.source, settings);
     const dirty = importSettingsKey(settings) !== importSettingsKey(initial);
@@ -40,6 +49,9 @@ export function AssetImportPanel({ asset, count, busy, onApply, onCancel }: {
         setValue(model ? "1" : "0");
         setAxis("Y");
         setAnimations(true);
+        setMeshRatio(undefined);
+        setMode("inherit");
+        setCustom(DEFAULT_LOD_LEVELS);
         setFlip(false);
     };
     const label = model ? "Model unit scale" : "HDR exposure (EV)";
@@ -77,6 +89,27 @@ export function AssetImportPanel({ asset, count, busy, onApply, onCancel }: {
         <small>{model
             ? "Use 0.01 for centimeters to meters. Scale and axis affect the model and its animation. Scene transforms and colliders keep their authored values."
             : "Each +1 EV doubles the environment brightness before lighting is calculated. The source file stays unchanged."}</small>
+        {model && <>
+            <div className="cl-row">
+                <label className="cl-row">Near mesh
+                    <select aria-label="Near mesh" disabled={busy} value={meshRatio ?? ""}
+                        onChange={e => setMeshRatio(MESH_RATIOS.find(value => value === Number(e.target.value)))}>
+                        <option value="">Use export preset</option>
+                        {MESH_RATIOS.map(r => <option key={r} value={r}>{r === 100 ? "Full detail" : "Keep about " + r + "%"}</option>)}
+                    </select>
+                </label>
+                <label className="cl-row">Mesh LODs
+                    <select aria-label="Mesh LODs" disabled={busy} value={mode} onChange={e => setMode(e.target.value)}>
+                        <option value="inherit">Use export preset</option>
+                        <option value="off">Do not generate</option>
+                        <option value="custom">Custom</option>
+                    </select>
+                </label>
+            </div>
+            {mode === "custom" && <MeshLodFields levels={custom} onChange={setCustom} disabled={busy} prefix="Model " />}
+            <small>These choices apply to eligible static meshes in Web, Windows and Linux exports.
+                Original assets and the editor preview keep the source geometry.</small>
+        </>}
         {error && <span role="alert" style={{ color: "#ffb19e" }}>{error}</span>}
         <div className="cl-row">
             <button className="cl-mint" disabled={busy || !!error || !dirty}>Apply &amp; reimport</button>

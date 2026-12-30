@@ -27,6 +27,7 @@ const { parseGameExportOptions } = require("../core/export/ExportPresets");
 const { projectSource, projectSourceStamps, selectedProjectScene, readProjectScene, modelSidecar } = require("./projectSources");
 const { linkedLevelPath, readLinkedLevel } = require("./linkedLevel");
 const { prepareGameUpdate } = require("./GameUpdateExport");
+const { createUpdateKey, readUpdateKey, verificationKey } = require("./updateKeys");
 const { collectGameLevels, publishGameHtml, publishGameFile } = require("./GameHtmlExport");
 const { collectGamePackage, externalizePackageStreams, fontPayloadsFromJson, game3DHtml, buildGameProvenance, GameBuildCache } = require("./GamePackageExport");
 const fs = require("fs");
@@ -1011,8 +1012,29 @@ function gameBuild(options) {
     };
 }
 
+const keyFilter = [{ name: "Private game signing key", extensions: ["cfkey"] }];
+async function pickSigningKey(title) {
+    const choice = await dialog.showOpenDialog(mainWindow, { title, properties: ["openFile"], filters: keyFilter });
+    return !choice.canceled && choice.filePaths[0] || null;
+}
+
+ipcMain.handle("game-update-key", async (event, action) => {
+    if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error("Unapproved sender.");
+    if (action === "create") {
+        const choice = await dialog.showSaveDialog(mainWindow, {
+            title: "Save private signing key outside project and export folders", defaultPath: "game.cfkey", filters: keyFilter
+        });
+        if (choice.canceled || !choice.filePath) return null;
+        const file = choice.filePath;
+        return createUpdateKey(/\.cfkey$/i.test(file) ? file : file + ".cfkey");
+    }
+    if (action !== "select") throw new Error("Unknown signing key operation.");
+    const file = await pickSigningKey("Choose the private key for this game");
+    return file ? verificationKey(await readUpdateKey(file)) : null;
+});
+
 async function exportPlayer(event, folder, content, sourceProjectPath, options,
-    { mode, fonts, desktop = false, stream = false, installer = false, review = false, update = false, fromId }) {
+    { mode, fonts, desktop = false, stream = false, installer = false, review = false, update = false, fromId, incremental = true }) {
     if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error("Unapproved game export sender.");
     if (!review && !approvedExportFolders.has(folder)) throw new Error("Choose an export folder first.");
     if (sourceProjectPath && !approvedSavePaths.has(sourceProjectPath)) throw new Error("Unapproved game project path.");
@@ -1027,6 +1049,7 @@ async function exportPlayer(event, folder, content, sourceProjectPath, options,
     }
     let previous;
     if (update) {
+        if (typeof incremental !== "boolean") throw new Error("Invalid game patch option.");
         if (!branding) throw new Error("Set a game title and version before exporting an update.");
         if (typeof fromId !== "string" || (fromId && !/^[a-f0-9]{64}$/.test(fromId))) throw new Error("Invalid previous game ID.");
         previous = fromId;
@@ -1041,10 +1064,20 @@ async function exportPlayer(event, folder, content, sourceProjectPath, options,
         previous = selection.filePaths[0];
     }
     const publishUpdate = async build => {
-        const prepared = await prepareGameUpdate(build, branding, previous);
-        const destination = resolveInsideFolder(folder, prepared.filename);
-        const file = await publishGameFile(destination, prepared.bytes);
-        return { ...result(file, prepared.gameId), update: prepared.message };
+        const signingKey = branding.updates ? await pickSigningKey("Sign the update for " + branding.title + " " + branding.version) : undefined;
+        if (signingKey === null) return null;
+        if (signingKey) {
+            const relative = path.relative(await fs.promises.realpath(folder), await fs.promises.realpath(signingKey));
+            if (!path.isAbsolute(relative) && !relative.startsWith(".." + path.sep)) {
+                throw new Error("Keep your private signing key outside the export folder.");
+            }
+        }
+        const prepared = await prepareGameUpdate(build, branding, previous, { signingKey, incremental });
+        const files = prepared.files.map(part => resolveInsideFolder(folder, part.filename));
+        if (files.some(file => fs.existsSync(file))) throw new Error("An update file already exists. Choose an empty export folder.");
+        // Publish the announcement only after all referenced downloads are in place.
+        for (const [i, file] of files.entries()) await publishGameFile(file, prepared.files[i].bytes);
+        return { ...result(files[0], prepared.gameId), update: prepared.message };
     };
     let html, chunks, gameId;
     if (mode === "2d") {
@@ -1080,8 +1113,8 @@ ipcMain.handle("export-game-3d", (event, folder, content, project, fonts, option
     exportPlayer(event, folder, content, project, options, { mode: "3d", fonts }));
 ipcMain.handle("export-desktop-game", (event, folder, content, project, options, mode, fonts, stream, installer) =>
     exportPlayer(event, folder, content, project, options, { mode, fonts, desktop: true, stream, installer }));
-ipcMain.handle("export-game-update", (event, folder, content, project, options, mode, fromId, fonts, stream) =>
-    exportPlayer(event, folder, content, project, options, { mode, fonts, stream, update: true, fromId }));
+ipcMain.handle("export-game-update", (event, folder, content, project, options, mode, fromId, fonts, stream, incremental) =>
+    exportPlayer(event, folder, content, project, options, { mode, fonts, stream, update: true, fromId, incremental }));
 ipcMain.handle("check-game-save", (event, content, project, options, mode, fonts, stream) =>
     exportPlayer(event, null, content, project, options, { mode, fonts, stream, review: true }));
 

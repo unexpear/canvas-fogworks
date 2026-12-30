@@ -27,6 +27,7 @@
     "smoke:player-acceptance": "electron scripts/smoke-player-acceptance.js",
     "smoke:player-startup": "node scripts/smoke-player-startup.js",
     "package:game": "node scripts/package-game.js",
+    "game:key": "node scripts/game-update-key.js",
     "smoke:authoring": "electron scripts/smoke-authoring.js",
     "smoke:desktop": "node scripts/smoke-desktop.js",
     "smoke:library": "electron scripts/smoke-library.js",

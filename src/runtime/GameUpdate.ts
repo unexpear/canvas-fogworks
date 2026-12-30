@@ -73,7 +73,7 @@ function prepare2D(game: GamePackage) {
 }
 
 /** A package reader normally verifies chunks on demand. An update must verify even unvisited levels now. */
-function spatial(serialized: string) {
+export function inspectSpatialUpdate(serialized: string) {
     const reader = createPackageReader(serialized, { async read() { throw new Error("Update inspection cannot read external files."); } });
     const manifest: { files: PackagePayloadFile[] } = JSON.parse(serialized);
     const streams = manifest.files.filter((file): file is PackageStreamFile => "sha256" in file);
@@ -83,32 +83,38 @@ function spatial(serialized: string) {
     return { streams, migrations: reader.saveMigrations };
 }
 
-function checkChunk(file: PackageStreamFile, bytes?: Uint8Array): Uint8Array {
+export function checkUpdateChunk(file: PackageStreamFile, bytes?: Uint8Array): Uint8Array {
     if (!(bytes instanceof Uint8Array) || bytes.length !== file.bytes || sha(bytes).toString("hex") !== file.sha256) {
         throw new Error("Missing or damaged game update stream.");
     }
     return bytes;
 }
 
-export function createGameUpdate({ title, version, fromGameId, build }: UpdateSource): Buffer {
+/** Canonical content shared by full updates and the read-only source of an incremental patch. */
+export function gameUpdatePayload(build: SaveBuild) {
     const serialized = build.mode === "2d" ? JSON.stringify(prepare2D(build.game)) : build.serialized;
     if (typeof serialized !== "string" || Buffer.byteLength(serialized) > LIMIT.jsonBytes) throw new Error("Invalid update package size.");
     const data = Buffer.from(serialized);
     const gameId = sha(data).toString("hex");
-    const meta = header({ title, version, fromGameId, mode: build.mode, gameId, bytes: data.length });
-    const parts: Uint8Array[] = [data];
+    const payloads: Uint8Array[] = [];
     if (build.mode === "3d") {
-        const { streams, migrations } = spatial(serialized);
+        const { streams, migrations } = inspectSpatialUpdate(serialized);
         saveMigrationTable(migrations, gameId);
         const chunks = build.chunks ?? [];
         if (!Array.isArray(chunks) || chunks.length !== streams.length) throw new Error("Invalid game update stream count.");
         const byId = new Map(chunks.map(chunk => [chunk.id, chunk.bytes]));
-        for (const file of streams) parts.push(checkChunk(file, byId.get(file.id)));
+        for (const file of streams) payloads.push(checkUpdateChunk(file, byId.get(file.id)));
     } else saveMigrationTable(build.game.saveMigrations, gameId);
+    return { gameId, data, payloads };
+}
+
+export function createGameUpdate({ title, version, fromGameId, build }: UpdateSource): Buffer {
+    const { gameId, data, payloads } = gameUpdatePayload(build);
+    const meta = header({ title, version, fromGameId, mode: build.mode, gameId, bytes: data.length });
     const prefix = Buffer.alloc(OFFSET + 4);
     MAGIC.copy(prefix);
     prefix.writeUInt32LE(meta.length, OFFSET);
-    const update = Buffer.concat([prefix, meta, ...parts]);
+    const update = Buffer.concat([prefix, meta, data, ...payloads]);
     sha(update.subarray(OFFSET)).copy(update, MAGIC.length);
     return update;
 }
@@ -140,12 +146,12 @@ export function readGameUpdate(bytes: Uint8Array): GameUpdate {
         build = { mode, game };
         migrations = saveMigrationTable(game.saveMigrations, gameId);
     } else {
-        const checked = spatial(serialized);
+        const checked = inspectSpatialUpdate(serialized);
         migrations = saveMigrationTable(checked.migrations, gameId);
         const chunks = checked.streams.map(file => {
             const bytes = input.subarray(position, position + file.bytes);
             position += file.bytes;
-            return { id: file.id, bytes: Buffer.from(checkChunk(file, bytes)) };
+            return { id: file.id, bytes: Buffer.from(checkUpdateChunk(file, bytes)) };
         });
         build = { mode, serialized, chunks };
     }
@@ -192,7 +198,7 @@ export function readBundledGame(html: string, mode: Mode): { gameId: string; bui
     const provenance = JSON.parse(section(html, PROVENANCE).content);
     if (provenance?.manifestSha256 !== gameId) throw new Error("3D provenance and game package digest disagree.");
     const serialized = decoder.decode(bytes);
-    saveMigrationTable(spatial(serialized).migrations, gameId);
+    saveMigrationTable(inspectSpatialUpdate(serialized).migrations, gameId);
     return { gameId, build: { mode, serialized } };
 }
 

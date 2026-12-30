@@ -54,7 +54,7 @@ test("refuses invalid or unbounded fits and malformed serialized centers", () =>
     }
 });
 
-test.each(["box", "sphere"] as const)("a %s follows reflected scale and rotation around an unchanged pivot", kind => {
+test.each(["box", "sphere", "convex"] as const)("a %s follows reflected scale and rotation around an unchanged pivot", kind => {
     const doc = gameplayFixture();
     const node = doc.nodes.get("lever")!;
     node.spatial3d!.collider = fitMeshCollider3D([patch(5)], kind);
@@ -68,7 +68,7 @@ test.each(["box", "sphere"] as const)("a %s follows reflected scale and rotation
     expect(queryCollisions3D(world3DFrom(doc), "player")).toEqual([]);
 });
 
-test.each(["box", "sphere"] as const)("nested %s offsets work in trigger checks and against compound solids", kind => {
+test.each(["box", "sphere", "convex"] as const)("nested %s offsets work in trigger checks and against compound solids", kind => {
     const doc = gameplayFixture(), parent = doc.nodes.get("camera")!, node = doc.nodes.get("lever")!;
     parent.spatial3d!.transform.position = { x: -9, y: 0, z: 0 };
     parent.spatial3d!.transform.scale.x = 3;

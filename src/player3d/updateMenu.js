@@ -5,8 +5,10 @@
 const fs = require("node:fs");
 const { clipboard, dialog, Menu } = require("electron");
 const { readBundledGame, renderGameUpdate } = require("../runtime/GameUpdate");
-const { createGameWindow } = require("./desktopWindow");
+const { createGameWindow, readWindowProgress } = require("./desktopWindow");
 const { DesktopUpdates, readUpdateFile } = require("./DesktopUpdates");
+const { AutomaticUpdates, needsSaveConfirmation } = require("./AutomaticUpdates");
+const { readPatchSource } = require("./PatchSource");
 
 async function firstFrame(win) {
     win.webContents.setBackgroundThrottling(false);
@@ -31,11 +33,13 @@ async function firstFrame(win) {
     }
 }
 
-async function launchDesktopGame({ html, title, version, mode, profile, icon, show = true, progressPreload }) {
+async function launchDesktopGame({ html, title, version, mode, profile, icon, show = true, progressPreload, updateFeed }) {
     const trusted = fs.readFileSync(html, "utf8");
-    const { gameId } = readBundledGame(trusted, mode);
-    const store = new DesktopUpdates(profile, { title, version, mode, gameId });
-    let busy = false;
+    const { gameId, build } = readBundledGame(trusted, mode);
+    const store = new DesktopUpdates(profile, { title, version, mode, gameId }, updateFeed);
+    const base = () => readPatchSource(build, html);
+    const online = updateFeed && new AutomaticUpdates(store, updateFeed, base);
+    let busy = false, automatic = false, request, queued = false, status = "";
 
     async function open(update) {
         const page = update ? renderGameUpdate(trusted, update) : undefined;
@@ -48,30 +52,112 @@ async function launchDesktopGame({ html, title, version, mode, profile, icon, sh
         } catch (error) { win.destroy(); throw error; }
     }
 
-    async function change(win, action) {
+    // The active window remains playable during downloads. Nothing can replace
+    // that window until the player confirms or starts the game again.
+    async function check(win, background) {
+        if (!online || request || busy || win.isDestroyed()) return;
+        const controller = request = new AbortController();
+        const cancel = () => controller.abort();
+        win.once("closed", cancel);
+        status = "Checking for updates…";
+        menu(win);
+        let found;
+        try {
+            found = await online.download(controller.signal);
+            if (controller.signal.aborted) return;
+            if (!found) status = "Up to date";
+            else if (background) {
+                await online.stage(found, controller.signal);
+                queued = true;
+                status = `v${found.update.version} ready for next launch`;
+            } else status = "Update available";
+        } catch (error) {
+            if (!controller.signal.aborted) {
+                status = "Update check failed";
+                if (!background && !win.isDestroyed()) await dialog.showMessageBox(win, {
+                    type: "error", message: status, detail: error.message
+                });
+            }
+            return;
+        } finally {
+            win.removeListener("closed", cancel);
+            if (request === controller) {
+                request = undefined;
+                if (!win.isDestroyed()) menu(win);
+            }
+        }
+        if (!background && !win.isDestroyed()) {
+            if (found) await change(win, "online", found);
+            else await dialog.showMessageBox(win, { type: "info", message: "No newer game update is available." });
+        }
+    }
+
+    function cancelCheck() {
+        request?.abort();
+        request = undefined;
+        status = "";
+    }
+
+    async function change(win, action, delivery) {
         if (busy || win.isDestroyed()) return;
         busy = true;
+        cancelCheck();
         try {
+            if (action === "toggle") {
+                await online.setEnabled(!automatic);
+                automatic = !automatic;
+                queued = false;
+                return;
+            }
             let install, button, target, detail;
-            if (action === "install") {
-                const choice = await dialog.showOpenDialog(win, {
-                    title: "Install game update", properties: ["openFile"],
-                    filters: [{ name: "Fogworks game update", extensions: ["cfupdate"] }]
-                });
-                if (choice.canceled || !choice.filePaths.length) return;
-                const bytes = await readUpdateFile(choice.filePaths[0]);
+            if (action === "install" || action === "online") {
+                let bytes;
+                if (action === "install") {
+                    const choice = await dialog.showOpenDialog(win, {
+                        title: "Install game update", properties: ["openFile"],
+                        filters: [{ name: "Fogworks game update or incremental patch", extensions: ["cfupdate", "cfpatch"] }]
+                    });
+                    if (choice.canceled || !choice.filePaths.length) return;
+                    bytes = await store.expand(await readUpdateFile(choice.filePaths[0]), base);
+                    detail = "Only install local files from a source you trust. This file is unsigned.";
+                } else {
+                    if (!delivery) {
+                        try {
+                            delivery = await online.queued();
+                            if (!delivery) throw new Error("No update is ready. Check for updates again.");
+                        } catch (error) {
+                            queued = false;
+                            await online.discard().catch(() => {});
+                            throw error;
+                        }
+                    }
+                    bytes = delivery.bytes;
+                    detail = "Verified the publisher's signature and the downloaded content.";
+                }
                 target = store.inspect(bytes);
                 const migration = target.migrations.find(item => item.fromGameId === store.current.gameId);
-                detail = "Only install updates from a source you trust. This file is unsigned.\n\n" + (migration
-                    ? "This update accepts saves from the current build for save versions " + migration.versions.join(", ") + "."
-                    : "No save migration from this build is declared. Your previous saves will remain available after rollback.");
+                if (await needsSaveConfirmation(profile, target, () => readWindowProgress(win))) {
+                    detail += "\n\nCould not confirm that your saved progress will load in this version. " +
+                        "You may need to start over. Roll back to use your previous save.";
+                } else if (migration) {
+                    detail += "\n\nThis update supports migration from this build for save versions " + migration.versions.join(", ") + ".";
+                } else {
+                    detail += "\n\nNo save migration from this build is declared. Your previous saves will remain available after rollback.";
+                }
                 button = "Install update";
                 install = () => store.install(bytes, open);
             } else {
                 target = action === "original" ? store.original : await store.previous();
                 detail = "The earlier version will use its own save slot. Your current saves will be kept.";
+                if (online) detail += " Automatic updates will be paused until you turn them back on.";
                 button = "Roll back";
-                install = () => store.rollback(target, open);
+                install = async () => {
+                    if (online) {
+                        await online.setEnabled(false);
+                        automatic = queued = false;
+                    }
+                    return store.rollback(target, open);
+                };
             }
             if (win.isDestroyed()) return;
             const confirmation = await dialog.showMessageBox(win, {
@@ -81,39 +167,77 @@ async function launchDesktopGame({ html, title, version, mode, profile, icon, sh
             });
             if (confirmation.response !== 1 || win.isDestroyed()) return;
             const next = await install();
-            present(next);
+            if (online) await online.discard().catch(() => {});
+            queued = false;
+            menu(next);
+            if (show) next.show();
             win.destroy();
         } catch (error) {
             if (!win.isDestroyed()) await dialog.showMessageBox(win, {
                 type: "error", message: "Could not switch game versions.", detail: error.message
             });
-        } finally { busy = false; }
+        } finally {
+            busy = false;
+            if (!win.isDestroyed()) {
+                menu(win);
+                if (action === "toggle" && automatic) void check(win, true);
+            }
+        }
     }
 
-    function present(win) {
+    function menu(win) {
         const current = store.current;
         const updated = current.version !== version;
-        const menu = Menu.buildFromTemplate([{ label: "Game", submenu: [
+        const items = [
             { label: "Version " + current.version, enabled: false },
             { label: "Copy game ID", click: () => clipboard.writeText(current.gameId) },
-            { type: "separator" },
+            { type: "separator" }
+        ];
+        if (online) {
+            if (status) items.push({ id: "update-status", label: status, enabled: false });
+            items.push({ id: "automatic", label: "Automatic updates", type: "checkbox", checked: automatic, click: () => change(win, "toggle") });
+            items.push({ id: "check", label: queued ? "Install downloaded update…" : "Check for updates…",
+                enabled: !request, click: () => queued ? change(win, "online") : check(win, false) });
+        }
+        items.push(
             { id: "install-update", label: "Install update…", click: () => change(win, "install") },
             { id: "rollback", label: "Roll back…", enabled: updated, click: () => change(win, "rollback") },
             { id: "original", label: "Restore bundled version " + version + "…", enabled: updated, click: () => change(win, "original") },
             { type: "separator" }, { role: "close" }
-        ] }]);
-        win.setMenu(menu);
+        );
+        win.setMenu(Menu.buildFromTemplate([{ label: "Game", submenu: items }]));
         win.setAutoHideMenuBar(false);
         win.setMenuBarVisibility(true);
-        if (show) win.show();
     }
 
-    const { player, warnings } = await store.start(open);
-    present(player);
+    let { player, warnings } = await store.start(open);
+    if (online) {
+        try {
+            if (warnings.length) await online.setEnabled(false);
+            automatic = await online.enabled();
+            const ready = automatic && await online.queued();
+            if (ready && await needsSaveConfirmation(profile, ready.update, () => readWindowProgress(player))) {
+                queued = true;
+                status = "Review save compatibility before installing";
+            } else if (ready) {
+                const next = await store.install(ready.bytes, open);
+                player.destroy();
+                player = next;
+                await online.discard();
+            }
+        } catch (error) {
+            automatic = false;
+            await online.setEnabled(false).catch(() => {});
+            warnings.push("Automatic updates paused. " + error.message);
+        }
+    }
+    menu(player);
+    if (show) player.show();
     if (warnings.length) await dialog.showMessageBox(player, {
         type: "warning", message: "An update could not start. Running version " + store.current.version + ".",
         detail: warnings.join("\n")
     });
+    if (automatic && !queued) void check(player, true);
     return player;
 }
 module.exports = { launchDesktopGame };

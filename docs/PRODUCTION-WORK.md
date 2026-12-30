@@ -18,9 +18,9 @@ images. An oversized edit stays in memory and leaves the last readable save and 
 recovery intact. Reduce the image data before closing. This limit is separate from
 the game packaging and linked-level budgets.
 
-**Project format 94** saves model and HDR import settings alongside the asset records. Opening an older project does not
+**Project format 95** adds per-mesh detail settings and convex colliders. Opening an older project does not
 rewrite it. The first in-place desktop upgrade offers a copy or **Back Up and Upgrade**.
-Upgrading `level.vde` saves the exact old file as `level.vde.pre-v94.bak` beside it,
+Upgrading `level.vde` saves the exact old file as `level.vde.pre-v95.bak` beside it,
 adding a number if needed. To reopen that version with an older editor, copy the backup
 to a fresh `.vde` name in the same folder. Keep its assets with it. A backup of the
 project file does not include external dependencies.
@@ -269,7 +269,10 @@ the current settings. Use **Import JSON…** on another machine.
   Adjust the percentage of triangles, allowed error and screen diameter for each
   level. The default thresholds are 160 and 64 pixels. Check silhouettes near each
   switch. See [LOD settings and a preset example](3D-FOUNDATION.md#asset-cooking-for-games).
-  A [fitted box or sphere](3D-FOUNDATION.md#generate-collision-for-imported-3d-models)
+  Set [per-mesh overrides](3D-FOUNDATION.md#per-mesh-lod-overrides) in **Library →
+  Assets → Import settings** to keep a hero model at full detail or simplify
+  a distant prop more aggressively. A
+  [fitted box, sphere or convex hull](3D-FOUNDATION.md#generate-collision-for-imported-3d-models)
   stays the same across all levels.
 
 These settings start off. They work independently of **Optimize assets**.
@@ -278,6 +281,9 @@ save identity, so test save migrations before shipping.
 
 To update an existing desktop game, keep the original title, increase the
 version and follow [Desktop game updates and rollback](STANDALONE-PLAYER.md#desktop-game-updates-and-rollback).
+To [deliver patches automatically](STANDALONE-PLAYER.md#automatic-game-updates),
+configure the HTTPS directory and public key before shipping the desktop
+build. Archive the game HTML and streams for the next patch.
 
 ### Brand and export a desktop game
 
@@ -352,7 +358,7 @@ All five tracks have implementation; this is a bounded production baseline, not 
 
 Portability is limited to 32 levels, 4096 dependency files, 64 MiB per dependency and 256 MiB per copy batch; linked project files retain the runtime's 20 MB limit. Nested level paths obey the same per-level directory confinement as playback. Return links from sibling levels are rewritten to the new entry filename. A self-linked entry must keep its filename during cross-folder Save As; the operation refuses a rename rather than writing stale references. External URLs and absolute paths are not downloaded/copied. Project relocation does not copy custom fonts; standalone 3D export packages referenced faces separately. Existing conflicting assets are never overwritten. The entry project is committed only after copying succeeds.
 
-**Interrupted Save As.** The editor writes each asset to a private staging folder in the destination, then creates the final name exclusively. On a retry, it reads `.fogworks-dependency-journal.json`. It removes an unfinished copy only if the destination still shares the staged file's identity and its bytes match the original digest. It removes only empty directories whose recorded identities still match. Restored files and in-place edits survive. A different asset at the same path causes a conflict. Keep that folder intact and retry in a fresh folder if you need both versions.
+**Interrupted Save As.** The editor writes each asset to a private staging folder in the destination, then creates the final name exclusively. On a retry, it reads `.fogworks-dependency-journal.json`. On volumes with file IDs, a private ownership marker lets recovery recognize its staging directory even if adding files changes the reported creation time. A missing or modified marker prevents cleanup. It removes an unfinished copy only if the destination still shares the staged file's identity and its bytes match the original digest. It removes only empty directories whose recorded identities still match. Restored files and in-place edits survive. A different asset at the same path causes a conflict. Keep that folder intact and retry in a fresh folder if you need both versions.
 
 Older journals record only names. On volumes without hard links, Save As uses an exclusive copy and an interruption can leave partial bytes. In either case, recovery preserves files whose ownership it cannot verify. After the payload files are flushed and directory flushes are attempted, the editor appends and flushes a `filesSynced` record. Recovery keeps those destination files and cleans up staging links and the journal.
 
@@ -360,7 +366,7 @@ The same replacement helper fsyncs a project or recovery file's parent directory
 
 Relative image embedding observes the schema's 4,000,000-character image limit, a 32 MiB unique-image batch and a 64 MiB expanded-project limit. Images remain embedded in subsequent saves; source image files are unchanged. Network images retain their existing Open behavior but are refused by cross-folder portability.
 
-Verification follow-up: entry-level comparisons now use the confined filesystem-resolved path, so differently capitalized Windows return links cannot copy an older entry from disk. Exclusive dependency writes accept an existing alias only when its bytes match; differing contents are still refused. Distinct logical placements (including internal junction paths) remain intact. Windows destination entry names are conservatively reserved case-insensitively, even in a case-sensitive directory, to prevent a dependency occupying the project filename. Regression tests cover these cases and a conflicting file appearing after preflight; the Electron level smoke includes case-aliased return links and shared image/texture references. This follows [Node realpath behavior](https://nodejs.org/api/fs.html#fsrealpathsyncnativepath-options) while respecting [Windows per-directory case sensitivity](https://learn.microsoft.com/en-us/windows/wsl/case-sensitivity).
+Save As compares the confined paths of return links with the project entry. When only the capitalization differs, it checks file identity before redirecting a link to the renamed project. This preserves distinct levels on case-sensitive volumes and prevents copying a stale entry through a case alias. Exclusive dependency writes accept an existing alias only when its bytes match; differing contents are still refused. Distinct logical placements (including internal junction paths) remain intact. Windows destination entry names are conservatively reserved case-insensitively, even in a case-sensitive directory, to prevent a dependency occupying the project filename. Regression tests cover these cases and a conflicting file appearing after preflight; the Electron level smoke includes case-aliased return links and shared image/texture references. This follows [Node realpath behavior](https://nodejs.org/api/fs.html#fsrealpathsyncnativepath-options) while respecting [Windows per-directory case sensitivity](https://learn.microsoft.com/en-us/windows/wsl/case-sensitivity).
 
 `test:recovery` kills a real isolated Node writer using the production `ProjectSession` and `atomicWrite`, then deserializes and restores in another process. Before rename, the previous save survives byte-for-byte. The complete new save survives immediately after rename and again after the parent-directory fsync attempt, including on platforms that refuse it. The latest completed recovery checkpoint survives all six kill points. A separate case kills during a partial write and checks that the next replacement removes the leftover temporary file. The same run interrupts a dependency copy before the first write, during staging, after linking a file, after flushing the commit record and around journal removal. It retries after a user restores or edits an asset and verifies that recovery preserves those bytes. A separate case restores the actual flushed journal after unlink to check that committed copies survive. `smoke:crash-relaunch` repeats the checkpoint in the built Electron app, kills that process, and relaunches into the same profile. Restore shows the unsaved timeline and leaves the project file byte-for-byte unchanged. Discard leaves both the project file and the recovery snapshot. The relaunch answers the production recovery dialog by its Restore and Cancel results; it does not click the operating-system window. This verifies process failure, not unplugging the drive or OS failure.
 

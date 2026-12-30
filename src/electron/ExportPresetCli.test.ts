@@ -146,3 +146,35 @@ test("CLI exports a standalone update from the final streamed manifest and check
     expect((await checkSaveFile(update.build, published)).compatible).toBe(true);
     expect((await checkSaveFile(update.build, prior)).compatible).toBe(false);
 }, 60000);
+
+test("signed CLI updates include a smaller streamed patch and never package key material", async () => {
+    const { createUpdateKey } = require("./updateKeys");
+    const key = join(dir, "game.cfkey");
+    const updates = { url: "https://example.org/river/", publicKey: await createUpdateKey(key) };
+    const branding = { title: "River", version: "1.0.0", updates };
+    const before = join(dir, "before");
+    await packageGame(project, before, { branding, stream: true });
+    const from = join(before, "app", "game.html");
+    const id = JSON.parse(readFileSync(join(before, "game.provenance.json"), "utf8")).manifestSha256;
+    const args = (...flags: string[]) => parsePackageArgs([project, output, "--preset", file, ...flags]);
+    writeFileSync(file, JSON.stringify({ ...BUILTIN_PRESETS.linux, cache: false, stream: true,
+        branding: { ...branding, version: "1.1.0" } }));
+    expect(() => args("--sign-key", key)).toThrow(/require --update-from/);
+    expect(() => args("--sign-key")).toThrow(/Missing signing key/);
+    expect(() => args("--full-only")).toThrow(/require --update-from/);
+    expect(args("--update-from", from, "--full-only").incremental).toBe(false);
+    await expect(packageGame(project, output, args("--update-from", from))).rejects.toThrow(/signing key/);
+    await packageGame(project, output, args("--sign-key", key, "--update-from", from));
+    const metadata = readFileSync(join(output, "app", "package.json"), "utf8");
+    expect(JSON.parse(metadata).updateFeed).toEqual(updates);
+    expect(metadata).not.toContain(dir);
+    const manifest = JSON.parse(readFileSync(join(output, "3d-" + id + ".json"), "utf8"));
+    expect(manifest.release.patch.bytes).toBeLessThan(manifest.release.full.bytes);
+    expect(manifest.release.fromGameId).toBe(id);
+    expect(manifest.signature.length).toBe(88);
+    for (const entry of [manifest.release.patch, manifest.release.full]) {
+        const bytes = readFileSync(join(output, entry.name));
+        expect(bytes.length).toBe(entry.bytes);
+        expect(bytes.includes(readFileSync(key))).toBe(false);
+    }
+}, 60000);

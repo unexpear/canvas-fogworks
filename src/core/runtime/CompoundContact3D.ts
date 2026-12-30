@@ -26,8 +26,9 @@ function parts(shape:CollisionShape3D):Part[]{
         const radius=collider.radius*Math.max(Math.abs(s.x),Math.abs(s.y),Math.abs(s.z)),center:V=[p.x,p.y,p.z];
         return [{sphere:{center,radius},bounds:{min:center.map(v=>v-radius) as V,max:center.map(v=>v+radius) as V}}];
     }
-    const half=collider.halfExtents;
-    const hull=transformedHull3D(centeredBox,nodeMatrix({translation:[p.x,p.y,p.z],rotation:[q.x,q.y,q.z,q.w],scale:[s.x*half.x,s.y*half.y,s.z*half.z]}));
+    const half=collider.kind==="box"?collider.halfExtents:{x:1,y:1,z:1};
+    const hull=transformedHull3D(collider.kind==="convex"?collider:centeredBox,
+        nodeMatrix({translation:[p.x,p.y,p.z],rotation:[q.x,q.y,q.z,q.w],scale:[s.x*half.x,s.y*half.y,s.z*half.z]}));
     return [{hull,bounds:bounds(hull)}];
 }
 /** Returns the deepest individual part contact, not a claimed global separating vector for

@@ -19,8 +19,9 @@ export interface ElectronAPI {
     desktopTarget: "linux" | "windows" | null;
     exportDesktopGame: (folder: string, content: string, sourceProjectPath: string | null, options: GameExportOptions,
         mode: "2d" | "3d", fonts?: { data: string }[], stream?: boolean, installer?: boolean) => Promise<GameExportResult>;
+    gameUpdateKey: (action: "create" | "select") => Promise<string | null>;
     exportGameUpdate: (folder: string, content: string, project: string | null, options: GameExportOptions,
-        mode: "2d" | "3d", fromId: string, fonts?: { data: string }[], stream?: boolean) => Promise<GameExportResult | null>;
+        mode: "2d" | "3d", fromId: string, fonts?: { data: string }[], stream?: boolean, incremental?: boolean) => Promise<GameExportResult | null>;
     checkGameSave: (content: string, project: string | null, options: GameExportOptions, mode: "2d" | "3d",
         fonts?: { data: string }[], stream?: boolean) => Promise<import("../electron/SaveCompatibility").SaveCheckResult | null>;
     exportGame: (folder: string, content: string, sourceProjectPath: string | null, options?: GameExportOptions) => Promise<GameExportResult>;

@@ -1,0 +1,63 @@
+/**
+ * @module GameFeed
+ * @description Verify a signed, single-hop game release announcement against the installed game's trust settings.
+ */
+import { createHash, createPublicKey, verify } from "node:crypto";
+import { desktopIdentity, parseUpdateFeed, type UpdateFeed } from "../core/export/ExportPresets";
+import { compareGameVersions, UPDATE_LIMIT } from "./GameUpdate";
+
+export type GameIdentity = { mode: "2d" | "3d"; title: string; version: string; gameId: string };
+export type Download = { name: string; bytes: number; sha256: string };
+export interface Announcement extends GameIdentity {
+    format: "canvas-fogworks-game-feed-v1";
+    url: string;
+    fromGameId: string;
+    full: Download;
+    patch?: Download;
+}
+
+export const ANNOUNCEMENT_LIMIT = 8192;
+const id = /^[a-f0-9]{64}$/;
+export function announcementFile(mode: GameIdentity["mode"], from: string) {
+    if (!id.test(from) || (mode !== "2d" && mode !== "3d")) throw new Error("Invalid game update source.");
+    return mode + "-" + from + ".json";
+}
+
+export function downloadName({ mode, title, version, fromGameId }: GameIdentity & { fromGameId: string }) {
+    return desktopIdentity({ title, version }).name + "-" + mode + "-" + version + "-from-" + fromGameId.slice(0, 12);
+}
+
+export function describeDownload(name: string, data: Uint8Array): Download {
+    return { name, bytes: data.byteLength, sha256: createHash("sha256").update(data).digest("hex") };
+}
+
+export function verifyDownload(data: Buffer, expected: Download) {
+    if (data.length !== expected.bytes || describeDownload(expected.name, data).sha256 !== expected.sha256) {
+        throw new Error("Downloaded game data does not match the signed release.");
+    }
+}
+
+/** A feed is fixed at packaging time. Neither a manifest nor a content update can replace its key or select another URL. */
+export function verifyAnnouncement(bytes: Buffer, config: UpdateFeed, current: GameIdentity): Announcement {
+    const feed = parseUpdateFeed(config);
+    if (bytes.length > ANNOUNCEMENT_LIMIT) throw new Error("Oversized game release announcement.");
+    const { release, signature } = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    if (!release || typeof signature !== "string" || !/^[A-Za-z0-9+/]{86}==$/.test(signature) ||
+        !verify(null, Buffer.from(JSON.stringify(release)), createPublicKey({
+            key: Buffer.from(feed.publicKey, "base64"), format: "der", type: "spki"
+        }), Buffer.from(signature, "base64"))) throw new Error("Invalid game release signature.");
+    if (release.format !== "canvas-fogworks-game-feed-v1" || release.url !== feed.url ||
+        release.mode !== current.mode || release.title !== current.title || release.fromGameId !== current.gameId ||
+        typeof release.gameId !== "string" || !id.test(release.gameId) || release.gameId === current.gameId ||
+        compareGameVersions(release.version, current.version) <= 0) throw new Error("This release does not update the installed game.");
+    const basename = downloadName(release);
+    function check(item: Download, suffix: string) {
+        if (!item || item.name !== basename + suffix || !Number.isSafeInteger(item.bytes) || item.bytes < 1 ||
+            item.bytes > UPDATE_LIMIT || typeof item.sha256 !== "string" || !id.test(item.sha256)) {
+            throw new Error("Invalid game release file.");
+        }
+    }
+    check(release.full, ".cfupdate");
+    if (release.patch !== undefined) check(release.patch, ".cfpatch");
+    return release;
+}

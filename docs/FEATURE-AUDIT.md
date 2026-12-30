@@ -16,9 +16,10 @@ These are player preferences. Exporting a map as TMX leaves them out.
 Game export can recompress supported PNGs losslessly through
 [export presets](PRODUCTION-WORK.md#cook-assets-and-save-export-presets).
 The texture cap and BC1, BC3 and ETC1 options leave sprite sheets and tile dimensions intact.
-The [3D cooker](3D-FOUNDATION.md#asset-cooking-for-games) uses preset LOD targets for static indexed meshes.
-Imported models support [box and sphere fitting](3D-FOUNDATION.md#generate-collision-for-imported-3d-models).
-Both game modes can ship [desktop content updates](STANDALONE-PLAYER.md#desktop-game-updates-and-rollback).
+The [3D cooker](3D-FOUNDATION.md#asset-cooking-for-games) uses preset LOD targets
+and [per-model overrides](3D-FOUNDATION.md#per-mesh-lod-overrides) for static indexed meshes.
+Imported models support [box, sphere and convex hull fitting](3D-FOUNDATION.md#generate-collision-for-imported-3d-models).
+Both game modes can ship [signed desktop updates and incremental patches](STANDALONE-PLAYER.md#automatic-game-updates).
 The export drawer checks saves and creates per-user installers for both game modes.
 Playable 2D maps can ship as [branded desktop games](PRODUCTION-WORK.md#brand-and-export-a-desktop-game). Editing and
 Tiled interchange continue to use the original images.

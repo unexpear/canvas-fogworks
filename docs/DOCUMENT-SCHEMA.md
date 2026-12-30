@@ -1,6 +1,6 @@
 # Document Schema
 
-<!-- describes: src/core/document -->
+<!-- describes: src/core/document, src/core/geometry/ConvexCollider3D.ts, src/core/export/ExportPresets.ts -->
 <!-- re-read 2026-10-20: schema 91 adds optional Spatial3D fog, particles and lightString. Older documents stay without them. -->
 <!-- re-read 2026-10-04: schema 90 adds optional document saveMigrations. Older documents stay without a list. -->
 <!-- re-read 2026-09-03 for the Canvas Fogworks rename: persisted schema and compatibility
@@ -21,15 +21,15 @@
 <!-- re-read 2026-08-10 for schema 64: `Node.className` and `Node.userData` are documented
      below. The earlier note stands — the rectangle gesture added no field. -->
 
-> 🔒 Frozen contract · schema v94 (app v0.0.5). Types are in `src/core/document/`.
+> 🔒 Frozen contract · schema v95 (app v0.0.5). Types are in `src/core/document/`.
 
 Schema 86 adds optional `Node.spatial3d.blockout`: editable box/wall/ramp dimensions, stair
 count, or room thickness/ceiling. Geometry buffers are derived, not persisted. Dimensions are
 0.001–10000 and stairs are limited to 256. Imported renderables, 2D composition and explicit
-box/sphere colliders cannot coexist with blockout. Migration 85→86 preserves existing documents unchanged.
+colliders cannot coexist with blockout. Migration 85→86 preserves existing documents unchanged.
 Schema 87 adds optional boolean `spatial3d.blockoutCollision`, initially valid only with a blockout.
 Absent/false means visual-only; true derives convex parts for runtime collision. Migration 86→87
-does not enable collision implicitly. Generated hulls are never serialized into documents or progress.
+does not enable collision implicitly. Derived blockout hulls stay outside documents and progress.
 
 Schema 88 adds optional `spatial3d.solidTree`, mutually exclusive with `blockout`, `renderable`,
 `composition2d` and explicit `collider`. The existing `blockoutCollision` opt-in also applies to
@@ -130,6 +130,36 @@ Asset `source` values are bounded, normalized project-relative paths. They are p
 reimport, not identity; scene references use `Asset3D.id`. References are allowed to be unresolved
 so an asset removal leaves an inert component rather than a document that cannot be opened.
 
+### Mesh LOD overrides and convex colliders (schema 95)
+
+Migration from 94 changes only the version. Existing projects keep their collider
+shapes and inherit all mesh detail settings from the export preset. Use a schema
+95 editor and player for projects with these new fields.
+
+For glTF and GLB meshes, `Asset3D.importSettings` accepts two independent
+[overrides](3D-FOUNDATION.md#per-mesh-lod-overrides). Omit either to inherit
+that setting. Only exports with a cooking target apply them.
+
+| Field | Accepted values |
+| --- | --- |
+| `meshRatio` | 100, 75, 50 or 25 percent of the original triangles for the near mesh |
+| `lodLevels` | `false` suppresses generation. An array of one or two `{ ratio, error, pixels }` objects requests generation even if the preset disables it. |
+
+Each level targets an integer `ratio` of 1–99 percent of the near mesh. The
+normalized error limit is 0–1 and the maximum projected diameter is an integer
+from 1 to 16,384 pixels. The second level must have a smaller ratio and diameter
+and an equal or greater error limit. Models sharing a source in one project
+share these settings. Generated index buffers stay outside the project.
+
+A fitted `spatial3d.collider` of kind `"convex"` stores a closed hull in the
+imported pose. Its 4–48 distinct `vertices` are finite `[x, y, z]` offsets
+from the optional local `center`. Its 4–26 `faces` are outward loops of zero-based
+vertex indices. Each edge has exactly two opposite uses. The
+[validator](../src/core/geometry/ConvexCollider3D.ts) requires planar convex
+faces enclosing one convex volume. An optional `simplified: true` marks a fit
+that used a bounded set of supporting directions. Refit after source changes
+to replace the stored shape. Animation and render LOD changes leave it intact.
+
 ### Local collider center (schema 94)
 
 Both box and sphere shapes accept a finite `spatial3d.collider.center` vector
@@ -137,8 +167,7 @@ in node-local units. Omitting it places the center at the pivot. [Fitting a
 mesh](3D-FOUNDATION.md#generate-collision-for-imported-3d-models) stores dimensions
 including padding and the center. The project keeps these values across source
 reloads. Refit to change them. Older readers may ignore an offset or discard it
-when editing. Export with a matching player. LOD targets live in export presets
-and installed content updates live in the desktop player's profile.
+when editing. Export with a matching player.
 
 ### Import settings (schema 94)
 
@@ -217,7 +246,10 @@ Conflict decisions, ignored disk revisions and preview trees are transient.
 Resolving a conflict updates ordinary nodes, bindings, dependency tables and the
 accepted source digest as applicable. A detached copy keeps its node IDs. Export
 presets use a [separate versioned JSON file](STANDALONE-PLAYER.md#share-export-presets).
-The document remains compatible with schema 94.
+Optional `branding.updates` in a preset supplies an HTTPS directory URL and
+public verification key for the desktop build. The private signing key stays
+with the publisher. Installed updates and rollback state live in the desktop
+player's profile. None of these settings or files enter the project document.
 
 ## Node
 

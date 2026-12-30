@@ -31,11 +31,15 @@ export type CookOptions = {
     meshRatio?: typeof MESH_RATIOS[number];
 };
 
+export type UpdateFeed = { url: string; publicKey: string };
+
 export interface GameBranding {
     title: string;
     version: string;
     /** Portable 256×256 PNG, base64 without the data URL prefix. */
     icon?: string;
+    /** Desktop-only HTTPS directory and Ed25519 verification key. */
+    updates?: UpdateFeed;
 }
 
 export interface GameExportOptions {
@@ -79,7 +83,8 @@ function fields(value: unknown, allowed: string[], label: string): Record<string
     return Object.assign(Object.create(null), value);
 }
 
-function parseLodLevels(value: unknown): MeshLodLevel[] {
+/** Shared by portable presets and source-specific overrides in project files. */
+export function parseLodLevels(value: unknown): MeshLodLevel[] {
     if (!Array.isArray(value) || value.length < 1 || value.length > DEFAULT_LOD_LEVELS.length) {
         throw new Error("Choose one or two mesh LOD levels.");
     }
@@ -135,8 +140,24 @@ export function parseCookOptions(value: unknown): CookOptions {
 }
 
 const reserved = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]|conin\$|conout\$) *(?:\.|$)/i;
+export function parseUpdateFeed(value: unknown): UpdateFeed {
+    const { url, publicKey } = fields(value, ["url", "publicKey"], "automatic updates");
+    const bad = () => new Error("Use a public HTTPS folder URL without credentials, query or fragment.");
+    if (typeof url !== "string" || url.length > 1024 || !/^https:\/\//i.test(url) ||
+        /[?#@\\\s\u0000-\u001f]/.test(url)) throw bad();
+    let base;
+    try { base = new URL(url); } catch { throw bad(); }
+    if (base.username || base.password || base.protocol !== "https:" || !base.hostname) throw bad();
+    if (!base.pathname.endsWith("/")) base.pathname += "/";
+    if (base.href.length > 1024) throw bad();
+    if (typeof publicKey !== "string" || !/^MCowBQYDK2VwAyEA[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$/.test(publicKey)) {
+        throw new Error("Choose the public key for this game's automatic updates.");
+    }
+    return { url: base.href, publicKey };
+}
+
 export function parseGameBranding(value: unknown): GameBranding {
-    const { title, version, icon } = fields(value, ["title", "version", "icon"], "game branding");
+    const { title, version, icon, updates } = fields(value, ["title", "version", "icon", "updates"], "game branding");
     // The product name doubles as a portable filename and must never form a path.
     if (typeof title !== "string" || !title.trim() || title.length > 64 ||
         /[<>:"/\\|?*\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069\ud800-\udfff]/u.test(title) ||
@@ -148,6 +169,7 @@ export function parseGameBranding(value: unknown): GameBranding {
         throw new Error("Enter a game version like 1.0.0 with each number between 0 and 65535.");
     }
     const branding: GameBranding = { title: title.trim(), version };
+    if (updates !== undefined) branding.updates = parseUpdateFeed(updates);
     if (icon !== undefined) {
         if (typeof icon !== "string" || icon.length > ICON_LIMIT || icon.length % 4 !== 0 ||
             !/^iVBORw0KGgoAAAANSUhEUgAAAQAAAAEA[A-Za-z0-9+/]+=*$/.test(icon) || icon.endsWith("===")) {

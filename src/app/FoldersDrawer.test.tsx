@@ -187,6 +187,11 @@ describe("SHELL-001 extracted folders drawer", () => {
             await importModel();
             expect(onImport3D).toHaveBeenLastCalledWith("model", "triangle", expect.any(Object), "sphere");
             expect(host.textContent).toContain("Fitted sphere collider");
+            await choose("Generate collision", "convex");
+            expect(host.textContent).toContain("One hull spans gaps");
+            await importModel();
+            expect(onImport3D).toHaveBeenLastCalledWith("model", "triangle", expect.any(Object), "convex");
+            expect(host.textContent).toContain("Fitted convex hull");
         } finally { globalThis.TextDecoder = decoder; }
     });
 
@@ -352,7 +357,7 @@ describe("SHELL-001 extracted folders drawer", () => {
         expect(exportButton().disabled).toBe(true);
         await act(async () => setValue(control("Game title"), "Copper"));
         await click(exportButton());
-        expect(api.exportGameUpdate.mock.calls[0].slice(4)).toEqual(["2d", "", undefined, false]);
+        expect(api.exportGameUpdate.mock.calls[0].slice(4)).toEqual(["2d", "", undefined, false, true]);
         expect(host.querySelector('[role="status"]')).toBeNull();
         await click(control("Stream 3D assets in desktop and CLI"));
         await choose("Game update target", "3d");
@@ -361,7 +366,8 @@ describe("SHELL-001 extracted folders drawer", () => {
         const id = "af".repeat(32);
         await act(async () => setValue(control("Previous game ID"), id));
         await click(exportButton());
-        expect(api.exportGameUpdate.mock.calls[1].slice(4)).toEqual(["3d", id, [], true]);
+        expect(api.exportGameUpdate.mock.calls[1].slice(4)).toEqual(["3d", id, [], true, false]);
+        expect(control("Include incremental patch").hasAttribute("disabled")).toBe(true);
         expect(host.querySelector('[role="status"]')?.textContent).toContain("Existing saves stay");
         await choose("Game update target", "2d");
         expect(control<HTMLInputElement>("Previous game ID").value).toBe("");

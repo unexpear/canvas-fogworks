@@ -189,7 +189,11 @@ if (process.argv[2] === "--child") {
                 const beforeWrite = phase === "dep-before-write";
                 const userBytes = beforeWrite ? "restored texture" : "edited pixels";
                 if (beforeWrite) {
-                    assert.deepEqual(fs.readdirSync(stage), []);
+                    // The ownership marker precedes every asset write. No staged
+                    // payload can authorize deleting the player's restored file.
+                    const marked = parsed.stageId.startsWith("owner:");
+                    assert.deepEqual(fs.readdirSync(stage), marked ? [".owner"] : []);
+                    if (marked) assert.equal(fs.statSync(path.join(stage, ".owner")).size, 0);
                     fs.writeFileSync(texture, userBytes, { flag: "wx" });
                 } else {
                     assert.equal(fs.readFileSync(texture, "utf8"), "owned texture");

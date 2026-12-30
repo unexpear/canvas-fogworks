@@ -83,7 +83,9 @@ function MeshCollision({ spatial, mesh, failure, onChange }: {
     const button = { ...selectStyle, padding: "4px 2px", marginBottom: 0 };
     return <Section title="Mesh collision">
         {current && <div role="status" style={{ color: colors.text, overflowWrap: "anywhere" }}>
-            {current.kind === "box" ? "Box size " + vector(current.halfExtents, 2) : "Sphere radius " + format(current.radius)}
+            {current.kind === "box" ? "Box size " + vector(current.halfExtents, 2)
+                : current.kind === "sphere" ? "Sphere radius " + format(current.radius)
+                : <>{current.simplified ? "Simplified convex hull" : "Convex hull"} · {current.vertices.length} vertices · {current.faces.length} faces</>}
             <div>{current.center ? "Local center " + vector(current.center) : "Centered on pivot"}</div>
         </div>}
         <div style={gridStyle}>
@@ -92,6 +94,7 @@ function MeshCollision({ spatial, mesh, failure, onChange }: {
                     onChange={e => { setKind(e.target.value as Collider3D["kind"]); setError(""); }}>
                     <option value="box">Box</option>
                     <option value="sphere">Sphere</option>
+                    <option value="convex">Convex hull</option>
                 </select>
             </label>
             <label style={labelStyle}>Padding
@@ -101,13 +104,15 @@ function MeshCollision({ spatial, mesh, failure, onChange }: {
         </div>
         <div style={{ ...gridStyle, gridTemplateColumns: current ? "2fr 1fr" : "1fr" }}>
             <button type="button" style={button} disabled={!mesh || !!failure || !valid} onClick={fit}>
-                {!current ? "Generate collider" : current.kind === kind ? "Refit collider" : "Replace with " + kind}
+                {!current ? "Generate collider" : current.kind === kind ? "Refit collider"
+                    : kind === "convex" ? "Replace with hull" : "Replace with " + kind}
             </button>
             {current && <button type="button" style={button} aria-label="Remove mesh collider" onClick={() => write()}>Remove</button>}
         </div>
         <div style={{ marginTop: 4, color: "#aaa", lineHeight: 1.4 }}>
             {failure ? "Reload the model before fitting. " + failure : !mesh ? "Load the model to generate collision."
                 : "Fits the imported pose. Refit after model or unit changes. Animation and LOD switches leave the shape fixed."}
+            {kind === "convex" && <div>One hull encloses the model, including gaps. Complex shapes use up to 26 supporting planes.</div>}
         </div>
         {(!valid || error) && <div role="alert" style={{ color: "#ffc298" }}>{!valid ? "Enter nonnegative padding." : error}</div>}
     </Section>;
