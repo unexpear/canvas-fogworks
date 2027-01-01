@@ -10,7 +10,7 @@ import { nodeMatrix } from "../import/Gltf";
 import { interact3D } from "../runtime/Gameplay3D";
 import { queryCollisions3D, stepWorld3D, world3DFrom } from "../runtime/World3D";
 import { gameplayFixture } from "../tests/fixtures/GameplayFixture";
-import { BoneCollider3D, boneSampler3D, DEFAULT_RAGDOLL } from "./BoneCollision3D";
+import { BoneCollider3D, boneSampler3D, DEFAULT_RAGDOLL, DEFAULT_RAGDOLL_DRIVE, nearestEnabledJoint } from "./BoneCollision3D";
 import { convexInnerRadius, convexMeshError } from "./ConvexCollider3D";
 import { fitMeshCollider3D } from "./MeshCollision3D";
 import { buildFrame3D } from "../../renderer/Scene3D";
@@ -194,6 +194,62 @@ test("ragdoll contacts opt in separately and reject non-boolean settings on load
             expect(() => deserializeDocument(JSON.stringify(saved))).toThrow(/ragdoll/i);
         }
     }
+});
+
+test("joint limits and active motors survive serialization and copy independently", () => {
+    const { doc, spatial } = level();
+    const collider = fit(rig());
+    spatial.collider = collider;
+    collider.ragdoll = { ...DEFAULT_RAGDOLL, drive: { stiffness:400, damping:60, maxAcceleration:500 } };
+    collider.bones[1].jointLimit = { axis:"z", swingDegrees:180, twistMinDegrees:-180, twistMaxDegrees:180 };
+    collider.bones[1].driveWeight = 0;
+    const reopened = deserializeDocument(serializeDocument(doc));
+    expect(reopened.nodes.get("lever")!.spatial3d!.collider).toEqual(collider);
+    const copy = copySpatial3D(spatial).collider as BoneCollider3D;
+    expect(copy).toEqual(collider);
+    expect(copy.ragdoll!.drive).not.toBe(collider.ragdoll.drive);
+    expect(copy.bones[1].jointLimit).not.toBe(collider.bones[1].jointLimit);
+    collider.ragdoll.drive = { stiffness:0, damping:0, maxAcceleration:0 };
+    collider.bones[1].jointLimit = { axis:"y", swingDegrees:0, twistMinDegrees:0, twistMaxDegrees:0 };
+    collider.bones[1].driveWeight = 1;
+    expect(spatial3DError(spatial)).toBeNull();
+});
+
+test("joint labels skip disabled ancestors and stop on broken replacement hierarchies", () => {
+    const { motion } = rig();
+    motion.parents[1] = 0;
+    expect(nearestEnabledJoint(2,motion,new Set([0,2]))).toBe(0);
+    motion.parents[0] = 1;
+    expect(nearestEnabledJoint(2,motion,new Set([2]))).toBeNull();
+    motion.parents[2] = 2;
+    expect(nearestEnabledJoint(2,motion,new Set([2]))).toBeNull();
+});
+
+test("invalid angular controls fail both editor validation and document loading", () => {
+    const { doc, spatial } = level();
+    const collider = spatial.collider as BoneCollider3D;
+    collider.ragdoll = { ...DEFAULT_RAGDOLL };
+    const valid = serializeDocument(doc);
+    const check = (patch: object) => {
+        const saved = JSON.parse(valid), actor = saved.document.nodes.lever.spatial3d;
+        Object.assign(actor.collider,patch);
+        expect(spatial3DError(actor)).toMatch(/bone|ragdoll/i);
+        expect(() => deserializeDocument(JSON.stringify(saved))).toThrow(/bone|ragdoll/i);
+    };
+    const drive = DEFAULT_RAGDOLL_DRIVE;
+    for (const bad of [null, false, [], {}, { stiffness:0, damping:0 }, { ...drive, power:1 },
+        { ...drive, stiffness:-1 }, { ...drive, stiffness:401 }, { ...drive, damping:NaN },
+        { ...drive, damping:61 }, { ...drive, maxAcceleration:-1 }, { ...drive, maxAcceleration:501 }]) {
+        check({ ragdoll: { ...DEFAULT_RAGDOLL, drive:bad } });
+    }
+    const limit = { axis:"x", swingDegrees:60, twistMinDegrees:-90, twistMaxDegrees:30 };
+    for (const bad of [null, [], "hinge", {axis:"y"}, { ...limit, axis:"X" }, { ...limit, extra:0 },
+        { ...limit, swingDegrees:-1 }, { ...limit, swingDegrees:181 }, { ...limit, twistMinDegrees:1 },
+        { ...limit, twistMinDegrees:-181 }, { ...limit, twistMaxDegrees:-1 }, { ...limit, twistMaxDegrees:181 }]) {
+        check({ bones: [{ ...collider.bones[0], jointLimit:bad }] });
+    }
+    for (const bad of [null, false, "1", -0.01, 1.01, Infinity])
+        check({ bones: [{ ...collider.bones[0], driveWeight:bad }] });
 });
 
 test("prefab override and copy keep joint bindings together with fitted coordinates", () => {

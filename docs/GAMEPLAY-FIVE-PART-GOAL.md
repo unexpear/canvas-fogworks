@@ -215,7 +215,9 @@ Acceptance:
 
 Player-progress v6 stores visited levels and game-scoped values. 3D saves use
 v7 when any saved level contains a ragdoll, preserving its activation state,
-pose and velocities. Test a mid-fall restore against the packaged rig.
+pose and velocities. A level with a driven rig also records its simulation
+time. Test a mid-fall restore and a [powered hinge](3D-FOUNDATION.md#set-limits-for-individual-joints)
+against the packaged rig.
 An explicit migration list can adopt those saves onto a later content hash. `npm run test:progress-crash`
 kills the progress writer at partial-write, flush, pre-rename, post-rename and directory-fsync, then
 reads the last committed slot in a fresh process. That is not a power-loss proof or an Electron

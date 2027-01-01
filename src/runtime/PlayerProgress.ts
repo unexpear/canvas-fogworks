@@ -31,6 +31,8 @@ export interface PlayerProgress {
     campaign?: { shared: SavedGameplayData["game"]; levels: PlayerProgress[] };
     /** Only present on 3D v7 records. Never persist geometry, rig data or sampled meshes. */
     ragdolls?: SavedRagdoll[];
+    /** Level clock in seconds for live animation targets on driven 3D rigs. */
+    ragdollTime?: number;
 }
 function fields(value: any, names: string[]) {
     if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== names.length
@@ -47,7 +49,8 @@ export function parseProgress(text: string, gameId: string, profile: "2d" | "3d"
     const hasCampaign = value?.version === 6 || (value?.version === 7 && value.campaign !== undefined);
     fields(value, ["format","version","profile","gameId","level","playerId","position","spawns","despawned","tallies","power","cells",
         ...(value?.version>=2?["behaviors"]:[]),...(value?.version>=3?["lifecycle"]:[]),...(value?.version>=4?["data"]:[]),
-        ...(hasCampaign ? ["campaign"] : []), ...(value?.version === 7 ? ["ragdolls"] : [])]);
+        ...(hasCampaign ? ["campaign"] : []), ...(value?.version === 7 ? ["ragdolls"] : []),
+        ...(value?.version === 7 && value.ragdollTime !== undefined ? ["ragdollTime"] : [])]);
     if (value.format !== "canvas-fogworks-progress" || ![1,2,3,4,5,6,7].includes(value.version) || value.profile !== profile) throw new Error("Unsupported player save format/version/profile.");
     if (!/^[a-f0-9]{64}$/.test(gameId) || value.gameId !== gameId) throw new Error("This save belongs to a different game build.");
     if (!validId(value.level) || !validId(value.playerId)) throw new Error("Invalid saved level/player ID.");
@@ -91,6 +94,8 @@ export function parseProgress(text: string, gameId: string, profile: "2d" | "3d"
             (!value.ragdolls.length && !value.campaign?.levels.some((level: PlayerProgress) => level.version === 7))) {
             throw new Error("Invalid saved ragdoll table.");
         }
+        if (value.ragdollTime !== undefined && (!value.ragdolls.length || !Number.isFinite(value.ragdollTime) ||
+            value.ragdollTime < 0 || value.ragdollTime > 1e9)) throw new Error("Invalid saved ragdoll time.");
         const unavailable = new Set(value.despawned);
         for (const actor of value.ragdolls) {
             fields(actor, ["id", "position", "velocity", "state"]);
@@ -133,6 +138,7 @@ export function captureProgress3D(world: World3DState, gameId: string, level: st
     for (const [id, actor] of world.bodies) {
         if (!actor.ragdoll) continue;
         progress.version = 7;
+        if (actor.collider?.kind === "bones" && actor.collider.ragdoll?.drive) progress.ragdollTime = world.time;
         (progress.ragdolls ??= []).push({ id, state: readRagdoll3D(actor.ragdoll, actor.collider)!,
             position: { ...actor.transform.position }, velocity: { ...actor.velocity } });
     }
@@ -167,7 +173,7 @@ export function restoreProgress3D(doc: ReadonlyDocument, fresh: World3DState, pr
     const bodies = new Map(fresh.bodies);
     spawnBodies3D(all, progress.spawns, bodies);
     for (const id of progress.despawned) bodies.delete(id);
-    // A resumed level must not fire start rules again and duplicate already-saved spawns/counters.
+    // Legacy saves have no clock. Skip their start rules to avoid duplicate spawns or counters.
     world.time = FIXED_STEP_3D;
     // The player may have fallen away from a checkpoint. Move the camera to
     // the current root position, retaining the checkpoint for a later respawn.
@@ -184,6 +190,9 @@ export function restoreProgress3D(doc: ReadonlyDocument, fresh: World3DState, pr
         if (!actor || !ragdoll || !ragdollMatchesRig(ragdoll, actor.collider, motion)) {
             throw new Error("Saved ragdoll needs a matching rig and collider.");
         }
+        // Restore time before posing or rebasing behavior delays. Zero is a save before the first tick.
+        if (progress.ragdollTime !== undefined && actor.collider?.kind === "bones" && actor.collider.ragdoll?.drive)
+            world.time = progress.ragdollTime;
         // An armed player still follows ordinary checkpoint rules until physics takes control.
         const atCheckpoint = id === progress.playerId && !ragdoll.links;
         resumed.set(id, { ...actor, ragdoll,

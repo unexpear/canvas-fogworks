@@ -186,6 +186,7 @@ export const CURRENT_VERSION: string = version;
  *   "97" — per-model skeletal detail levels and generated bone colliders.
  *   "98" — optional per-joint LOD overrides and simulated ragdoll settings.
  *   "99" — optional ragdoll self-collision and dynamic contacts.
+ *   "100" — optional swing and twist limits, active ragdoll drives and per-bone weights.
  */
 import type { TimelineSettings } from "./Timeline";
 import type { Light } from "./Light";
@@ -193,7 +194,7 @@ import type { Tileset } from "./Tileset";
 import type { Asset3D } from "./Spatial3D";
 import type { DocumentSaveMigration } from "./SaveMigrations";
 
-export const SCHEMA_VERSION = "99";
+export const SCHEMA_VERSION = "100";
 
 /**
  * Recursively strips mutability. `Date` is left intact (it is a value here, and

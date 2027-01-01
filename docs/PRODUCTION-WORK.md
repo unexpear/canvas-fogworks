@@ -20,7 +20,7 @@ the game packaging and linked-level budgets.
 
 **Project format 95** adds per-mesh detail settings and convex colliders. Opening an older project does not
 rewrite it. The first in-place desktop upgrade offers a copy or **Back Up and Upgrade**.
-Upgrading `level.vde` saves the exact old file as `level.vde.pre-v99.bak` beside it,
+Upgrading `level.vde` saves the exact old file as `level.vde.pre-v100.bak` beside it,
 adding a number if needed. To reopen that version with an older editor, copy the backup
 to a fresh `.vde` name in the same folder. Keep its assets with it. A backup of the
 project file does not include external dependencies.
@@ -281,7 +281,9 @@ the current settings. Use **Import JSON…** on another machine.
   disable unwanted ones and check contacts in Play before shipping.
   [Keep or collapse a joint](3D-FOUNDATION.md#override-individual-bones)
   at a specific level. Enable [ragdoll physics](3D-FOUNDATION.md#ragdoll-physics)
-  on a character to let the boxes drive the pose.
+  on a character to let the boxes drive the pose. Choose a forearm to
+  [set a hinge](3D-FOUNDATION.md#set-limits-for-individual-joints) or
+  [follow animation with motors](3D-FOUNDATION.md#follow-animation-with-active-ragdolls).
 
 These settings start off. They work independently of **Optimize assets**.
 Select a cooking target to see them. Changing the cooked payload can change the

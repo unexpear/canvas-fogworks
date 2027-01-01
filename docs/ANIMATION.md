@@ -22,7 +22,9 @@ throughout a clip. For a moving hit area, choose **Per-bone boxes** on a
 skinned model. These boxes follow the full joint animation and stay rigid
 through morphs. Scrub extreme poses and test the fit in Play.
 [Ragdoll physics](3D-FOUNDATION.md#ragdoll-physics) takes over from the current
-pose. Active ragdolls use the full skeleton at all distances.
+pose. Simulated ragdolls use the full skeleton at all distances.
+[Active ragdoll motors](3D-FOUNDATION.md#follow-animation-with-active-ragdolls)
+follow blended joint rotations while the actor responds to contacts.
 After changing a clip, repeat the [save check](GAMEPLAY-FOUNDATIONS.md#checking-save-compatibility)
 against the edited revision before shipping it.
 

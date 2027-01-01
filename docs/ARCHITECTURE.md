@@ -22,7 +22,7 @@
      not its readers; API-CONTRACTS carries the reader's surface. -->
 
 
-> 🔒 Frozen contract · schema v99 (app v0.0.5). Includes typed gameplay rules, offline 2D delivery, native mesh playback and opt-in oriented 3D contact resolution.
+> 🔒 Frozen contract · schema v100 (app v0.0.5). Includes typed gameplay rules, offline 2D delivery, native mesh playback and opt-in oriented 3D contact resolution.
 
 The file lifecycle is separate from editor history (`ProjectSession`); runtime event/command execution is shared with the standalone player (`GameplaySession`). Imported skeletal buffers remain transient and derive from confined source files, not document history. [Production workflows](PRODUCTION-WORK.md) records the current limits and measurements.
 
@@ -140,7 +140,12 @@ meshes, the renderer can reduce both triangle count and joint count.
 `SkeletalLod` merges compatible weights onto ancestors and retains the source
 rig. Each level can protect or collapse specific joints.
 `Ragdoll3D` captures the activation pose and `RagdollSolver3D` advances the
-links in world space. Nearby movers and active rigs that can collide share
+links in world space. `RagdollJoint3D` recovers the activation axes from
+the saved turn and joint basis. It clamps the target to the configured
+swing and twist stops. Each substep applies capped, opposing angular
+impulses before the solver projects pivots, limits and contacts.
+The motor samples the animated skeleton separately from the physical pose.
+Nearby movers and active rigs that can collide share
 a bounded set of substeps. Self-collision excludes direct joint neighbors.
 The solver reports impacts to gameplay rules after separating the bodies.
 Rendering, collision and checkpoints share the per-actor

@@ -322,7 +322,9 @@ are implemented; see [Behavior graphs](BEHAVIOR-GRAPHS.md). Full runtime program
 - **Expansion:** dynamic-pair impulses, friction, angular motion, sleeping, joints, continuous
   detection, convex/static-mesh colliders, scalable broad phase and physics debugging.
   [Ragdoll self-collision and dynamic contacts](3D-FOUNDATION.md#ragdoll-physics)
-  are available. Ordinary bodies still lack rotation and general dynamic-pair
+  are available, along with [per-joint limits](3D-FOUNDATION.md#set-limits-for-individual-joints)
+  and animation drives. Balance and getting back up after a fall remain
+  future work. Ordinary bodies still lack rotation and general dynamic-pair
   simulation. Vehicles, cloth, fracture and fluids remain future work.
 - **Depends:** ENG-03 lifecycle, ENG-02 collider products, ENG-16 measurements; ENG-14 before
   claiming networked physics. No specific physics dependency is selected in this document.

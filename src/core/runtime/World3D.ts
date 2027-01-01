@@ -219,7 +219,7 @@ export function stepWorld3D(doc: ReadonlyDocument, world: World3DState,
     for (const [id, source] of world.bodies) bodies.set(id, { ...source, transform: copyTransform(source.transform),
         velocity: { ...source.velocity } });
     const clock = { time: world.time + FIXED_STEP_3D, collisionMeshes: world.collisionMeshes, motionFades: world.motionFades };
-    poseBoneBodies3D(doc, bodies, clock, undefined, diagnostics, FIXED_STEP_3D);
+    const motorTargets = poseBoneBodies3D(doc, bodies, clock, undefined, diagnostics, FIXED_STEP_3D);
     const statics: Body3D[] = [], triggers: Body3D[] = [];
     let active = false, coupled = false;
     for (const body of bodies.values()) {
@@ -277,6 +277,7 @@ export function stepWorld3D(doc: ReadonlyDocument, world: World3DState,
             const renderable = node?.spatial3d?.renderable;
             const mesh = renderable && world.collisionMeshes?.get(renderable.meshAssetId);
             actors.push({ body, restitution:entity?.restitution3d ?? 0, imported:mesh?.motion?.importTransform,
+                target:motorTargets?.get(body.nodeId),
                 extent:body.ragdoll?.links ? undefined : extent(body,true),
                 trigger:!!(entity?.goal || entity?.deadly || (!entity?.body && hasAreaEvents3D(doc,entity))) });
         }

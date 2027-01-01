@@ -3,7 +3,13 @@
 > The engine is built in **layers**, where each milestone proves **one new
 > architectural capability** before the next begins. This is the canonical roadmap.
 > Status reconciled **2026-09-05** against the shared animation-controller implementation and the 2026-08-21
-> mutation-battery close-out; engine **v0.0.5**, schema **99**.
+> mutation-battery close-out; engine **v0.0.5**, schema **100**.
+
+**2027-01-01 active ragdolls and editor release recovery.** Schema 100 adds
+[per-joint limits](docs/3D-FOUNDATION.md#set-limits-for-individual-joints) and
+[animation motors](docs/3D-FOUNDATION.md#follow-animation-with-active-ragdolls).
+The [GitHub publisher](docs/RELEASING.md#recover-a-failed-release) retries
+transient failures and resumes verified drafts.
 
 **2026-12-30 ragdoll interactions and fleet recovery.** Schema 99 adds
 [self-collision and two-way dynamic contacts](docs/3D-FOUNDATION.md#ragdoll-physics).

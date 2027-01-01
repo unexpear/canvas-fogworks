@@ -235,6 +235,10 @@ for supported inputs and the limits of build-only reports.
 3D progress v7 preserves ragdoll activation, poses and velocities even in
 visited levels. Restoring an active pose requires matching enabled joints
 and parent links. An incompatible pose fails before the session switches.
+For a level with a driven rig, `ragdollTime` restores the simulation clock
+before the player samples motor targets and rebases behavior delays.
+Older v7 saves still work without this field. A save does not retain an
+in-progress clip transition or a fraction of a physics tick.
 
 ## Verification and next work
 

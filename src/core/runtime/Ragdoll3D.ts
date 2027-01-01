@@ -3,7 +3,7 @@
  * @description Per-actor pose, activation and bounded checkpoint state for articulated skinned bodies.
  */
 import type { Collider3D, Vec3 } from "../document/Spatial3D";
-import { MAX_BONE_BOXES, jointName, type BoneCollider3D } from "../geometry/BoneCollision3D";
+import { MAX_BONE_BOXES, jointName, nearestEnabledJoint, type BoneCollider3D } from "../geometry/BoneCollision3D";
 import type { GltfMotion, GltfPose } from "../import/GltfMotion";
 
 export type V3 = [number, number, number];
@@ -92,13 +92,6 @@ export function readRagdoll3D(value: unknown, collider?: Collider3D | null): Rag
     return { remaining: 0, waiting: false, links };
 }
 
-function nearest(joint: number, motion: GltfMotion, enabled: ReadonlySet<number>): number | null {
-    for (let id = motion.parents[joint]; id !== -1; id = motion.parents[id]) {
-        if (enabled.has(id)) return id;
-    }
-    return null;
-}
-
 export function ragdollMatchesRig(state: RagdollState3D, collider: Collider3D | null, motion?: GltfMotion): boolean {
     if (collider?.kind !== "bones" || !collider.ragdoll || !motion) return false;
     const boxes = collider.bones.filter(box => !box.disabled);
@@ -106,14 +99,14 @@ export function ragdollMatchesRig(state: RagdollState3D, collider: Collider3D | 
     const joints = new Set(motion.skins.flatMap(skin => skin.joints));
     return (!state.links || state.links.length === boxes.length) && boxes.every(({ joint, name }, i) =>
         joints.has(joint) && jointName(motion,joint) === name && (!state.links ||
-            (state.links[i].joint === joint && state.links[i].parent === nearest(joint,motion,enabled))));
+            (state.links[i].joint === joint && state.links[i].parent === nearestEnabledJoint(joint,motion,enabled))));
 }
 
 /** Activate at the current animation pose, skipping disabled and unweighted ancestors. */
 export function startRagdoll3D(collider: BoneCollider3D, motion: GltfMotion, pose: GltfPose, v: Vec3): RagdollState3D {
     const enabled = new Set(collider.bones.filter(b => !b.disabled).map(b => b.joint));
     const links = Array.from(enabled, (joint): RagdollLink3D => {
-        const matrix = pose.world(joint), parent = nearest(joint, motion, enabled);
+        const matrix = pose.world(joint), parent = nearestEnabledJoint(joint, motion, enabled);
         const anchor: V3 = [0,0,0];
         if (parent !== null) {
             const m = ragdollInverse(pose.world(parent));

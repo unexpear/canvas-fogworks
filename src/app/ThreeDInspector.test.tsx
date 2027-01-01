@@ -185,7 +185,7 @@ describe("SHELL-001 extracted 3D inspector DOM", () => {
         expect(host.querySelector<HTMLSelectElement>('[aria-label="Mesh collider shape"]')!.value).toBe("box");
     });
 
-    it("fits a skinned mesh and edits each local box as an undoable change", async () => {
+    async function skinnedInspector() {
         const asset = animatedTriangle(), doc = gameReference();
         const { motion, instances } = asset;
         motion.nodes[1].name = "Upper";
@@ -212,6 +212,11 @@ describe("SHELL-001 extracted 3D inspector DOM", () => {
         await act(async () => render());
         await choose("Mesh collider shape", "bones");
         await act(async () => button("Generate collider").click());
+        return { motion, dispatcher, actor, render, button, field, choose };
+    }
+
+    it("fits a skinned mesh and edits each local box as an undoable change", async () => {
+        const { dispatcher, actor, render, button, field, choose } = await skinnedInspector();
         expect(host.textContent).toContain("2 of 2 active");
         expect(field("Collision bone").textContent).toContain("Lower");
         await act(async () => field("Enable bone box").click());
@@ -277,6 +282,86 @@ describe("SHELL-001 extracted 3D inspector DOM", () => {
         expect(actor().spatial3d!.collider).toMatchObject({ ragdoll });
         dispatcher.redo();
         expect(actor().spatial3d!.collider).not.toHaveProperty("ragdoll");
+    });
+
+    it("edits joint limits and active motors with independent drafts, undo and safe refits", async () => {
+        const { motion, dispatcher, actor, render, button, field, choose } = await skinnedInspector();
+        const input = (name: string, value: string) => act(async () => setInputValue(field(name),value));
+        const click = (name: string) => act(async () => button(name).click());
+        const collider = () => {
+            const c = actor().spatial3d!.collider;
+            if (c?.kind !== "bones") throw new Error("Missing collider.");
+            return c;
+        };
+        await act(async () => field("Ragdoll physics").click());
+        expect(host.textContent).toContain("Root bone");
+        expect(field("Active ragdoll").checked).toBe(false);
+        await act(async () => field("Active ragdoll").click());
+        expect(field("Ragdoll Stiffness (1/s²)").value).toBe("100");
+        await input("Ragdoll Stiffness (1/s²)","401");
+        expect(button("Apply ragdoll settings").disabled).toBe(true);
+        await input("Ragdoll Stiffness (1/s²)","200");
+        await input("Ragdoll Drive damping (1/s)","24");
+        await input("Ragdoll Max acceleration (rad/s²)","150");
+        await choose("Collision bone","1");
+        expect(host.textContent).toContain("Linked to Upper");
+        await choose("Joint limits","swing");
+        await choose("Twist axis","z");
+        await input("Ragdoll Swing (°)","65");
+        await input("Ragdoll Min twist (°)","1");
+        expect(button("Apply joint settings").disabled).toBe(true);
+        await input("Ragdoll Min twist (°)","-15");
+        await input("Ragdoll Max twist (°)","120");
+        await input("Ragdoll Drive weight","");
+        expect(button("Apply joint settings").disabled).toBe(true);
+        await input("Ragdoll Drive weight","0.35");
+        await input("Bone center y","2");
+        expect(collider().ragdoll?.drive).toBeUndefined();
+        expect(collider().bones[1].jointLimit).toBeUndefined();
+        await click("Apply joint settings");
+        const jointLimit = { axis:"z", swingDegrees:65, twistMinDegrees:-15, twistMaxDegrees:120 };
+        const drive = { stiffness:200, damping:24, maxAcceleration:150 };
+        expect(collider().bones[0]).not.toHaveProperty("jointLimit");
+        expect(collider().bones[1]).toMatchObject({ jointLimit, driveWeight:.35 });
+        expect(field("Bone center y").value).toBe("2");
+        expect(field("Ragdoll Drive damping (1/s)").value).toBe("24");
+        await choose("Joint limits","hinge");
+        await click("Apply bone box");
+        await click("Apply ragdoll settings");
+        expect(collider().bones[1].center.y).toBe(2);
+        expect(collider().ragdoll?.drive).toEqual(drive);
+        expect(field("Joint limits").value).toBe("hinge");
+        expect(field("Ragdoll Swing (°)")).toBeNull();
+        await click("Apply joint settings");
+        expect(collider().bones[1].jointLimit).toEqual({ ...jointLimit, swingDegrees:0 });
+        await choose("Joint limits","locked");
+        await input("Ragdoll Drive weight","0");
+        await click("Apply joint settings");
+        expect(collider().bones[1]).toMatchObject({ driveWeight:0,
+            jointLimit:{ axis:"z", swingDegrees:0, twistMinDegrees:0, twistMaxDegrees:0 } });
+        dispatcher.undo();
+        await act(async () => render());
+        expect(field("Joint limits").value).toBe("hinge");
+        expect(field("Ragdoll Drive weight").value).toBe("0.35");
+        await click("Reset joint");
+        await click("Apply joint settings");
+        expect(collider().bones[1]).not.toHaveProperty("jointLimit");
+        expect(collider().bones[1]).not.toHaveProperty("driveWeight");
+        dispatcher.undo();
+        await act(async () => render());
+        await click("Refit collider");
+        expect(collider().bones[1]).toMatchObject({ driveWeight:.35, jointLimit:{ ...jointLimit,swingDegrees:0 } });
+        expect(collider().bones[1].center.y).not.toBe(2);
+        const reopened = deserializeDocument(serializeDocument(dispatcher.getDocument()));
+        expect(reopened.nodes.get("player")!.spatial3d!.collider).toEqual(collider());
+        motion.nodes[2].name = "Different bone";
+        await click("Refit collider");
+        expect(collider().bones[1]).not.toHaveProperty("jointLimit");
+        expect(collider().bones[1]).not.toHaveProperty("driveWeight");
+        expect(collider().ragdoll?.drive).toEqual(drive);
+        await act(async () => field("Active ragdoll").click());
+        await click("Apply ragdoll settings");
+        expect(collider().ragdoll).not.toHaveProperty("drive");
     });
 
     it("shows the current collision wireframe behind the gizmo and clears it on the next frame", () => {

@@ -419,6 +419,8 @@ export function migrateIfNeeded(raw: any, currentSchema: string = SCHEMA_VERSION
     // 97 -> 98: old skeletons retain automatic reduction and animation-driven collision.
     if (version === "97") { raw = { ...raw, version: "98" }; version = "98"; }
     if (version === "98") { raw = { ...raw, version: "99" }; version = "99"; }
+    // 99 -> 100: older ragdolls keep the shared joint limit and remain passive.
+    if (version === "99") { raw = { ...raw, version: "100" }; version = "100"; }
 
     // 4. Fully migrated?
     if (version === currentSchema) {

@@ -10,6 +10,23 @@ import type { Point3D } from "./Blockout3D";
 import { ConvexMesh3D, convexInnerRadius } from "./ConvexCollider3D";
 
 export const MAX_BONE_BOXES = 128;
+export interface RagdollJointLimit {
+    /** Child-local axis at activation. Swing and signed twist replace the actor's single angle. */
+    axis: "x" | "y" | "z";
+    swingDegrees: number;
+    twistMinDegrees: number;
+    twistMaxDegrees: number;
+}
+export interface RagdollDrive {
+    /** Angular spring and damping gains, in inverse seconds squared and inverse seconds. */
+    stiffness: number;
+    damping: number;
+    /** Maximum relative angular acceleration, in radians per second squared. */
+    maxAcceleration: number;
+}
+export const DEFAULT_RAGDOLL_DRIVE: RagdollDrive = { stiffness: 100, damping: 20, maxAcceleration: 80 };
+export const RAGDOLL_DRIVE_MAX: Readonly<RagdollDrive> = { stiffness: 400, damping: 60, maxAcceleration: 500 };
+
 export interface RagdollSettings {
     /** Seconds after creation, or after the first authored velocity command. */
     delay: number;
@@ -23,12 +40,14 @@ export interface RagdollSettings {
     selfCollision?: boolean;
     /** Exchange impulses with dynamic bodies and other participating ragdolls. */
     dynamicContacts?: boolean;
+    /** When present, drive joint rotations toward the current animation. */
+    drive?: RagdollDrive;
 }
 export const DEFAULT_RAGDOLL: RagdollSettings = { delay: 0, gravity: 9.81, damping: 1, limitDegrees: 90 };
 
 export function ragdollSettingsError(value: unknown): string | null {
     if (!value || typeof value !== "object" || Array.isArray(value) ||
-        Object.keys(value).some(k => !["delay","gravity","damping","limitDegrees","onVelocity","selfCollision","dynamicContacts"].includes(k)))
+        Object.keys(value).some(k => !["delay","gravity","damping","limitDegrees","onVelocity","selfCollision","dynamicContacts","drive"].includes(k)))
         return "Invalid ragdoll settings.";
     const settings = value as RagdollSettings;
     if (settings.onVelocity !== undefined && typeof settings.onVelocity !== "boolean") return "Invalid ragdoll trigger.";
@@ -39,6 +58,17 @@ export function ragdollSettingsError(value: unknown): string | null {
     ] as const) {
         const n = settings[key];
         if (!Number.isFinite(n) || n < 0 || n > max) return label + " must be between 0 and " + max + ".";
+    }
+    const drive = settings.drive;
+    if (drive !== undefined) {
+        if (!drive || typeof drive !== "object" || Array.isArray(drive) ||
+            Object.keys(drive).some(k => !Object.prototype.hasOwnProperty.call(RAGDOLL_DRIVE_MAX, k)))
+            return "Invalid ragdoll drive.";
+        for (const [key, label] of [["stiffness","stiffness"], ["damping","damping"], ["maxAcceleration","acceleration"]] as const) {
+            const max = RAGDOLL_DRIVE_MAX[key];
+            if (!Number.isFinite(drive[key]) || drive[key] < 0 || drive[key] > max)
+                return "Ragdoll drive " + label + " must be between 0 and " + max + ".";
+        }
     }
     return null;
 }
@@ -53,6 +83,10 @@ export interface BoneBox3D {
     /** Joint to imported model in the rest pose, also available without decoded assets. */
     rest: readonly number[];
     disabled?: boolean;
+    /** Overrides apply between this joint and its closest enabled ancestor. */
+    jointLimit?: RagdollJointLimit;
+    /** 0 leaves this joint passive, 1 (default) uses the full actor drive. */
+    driveWeight?: number;
 }
 export interface BoneCollider3D {
     kind: "bones";
@@ -77,6 +111,32 @@ function imported(world: number[], transform?: readonly number[]) {
 export function jointName(motion: GltfMotion, id: number) {
     const label = motion.nodes[id]?.name;
     return typeof label === "string" ? label.trim().slice(0, 256) || undefined : undefined;
+}
+
+/** Unweighted and disabled joints are transparent to the physical hierarchy. */
+export function nearestEnabledJoint(joint: number, motion: GltfMotion, enabled: ReadonlySet<number>): number | null {
+    let remaining = motion.nodes.length;
+    for (let id = motion.parents[joint]; id >= 0 && id !== joint && remaining-- > 0; id = motion.parents[id]) {
+        if (enabled.has(id)) return id;
+    }
+    return null;
+}
+
+export function jointSettingsError({ jointLimit, driveWeight }: Pick<BoneBox3D, "jointLimit" | "driveWeight">): string | null {
+    if (driveWeight !== undefined && (!Number.isFinite(driveWeight) || driveWeight < 0 || driveWeight > 1))
+        return "Bone drive weight must be between 0 and 1.";
+    if (jointLimit === undefined) return null;
+    if (!jointLimit || typeof jointLimit !== "object" || Array.isArray(jointLimit) ||
+        Object.keys(jointLimit).some(k => !["axis","swingDegrees","twistMinDegrees","twistMaxDegrees"].includes(k)) ||
+        !axes.includes(jointLimit.axis)) return "Invalid bone joint limit or twist axis.";
+    for (const [key, label, min, max] of [
+        ["swingDegrees","swing",0,180], ["twistMinDegrees","minimum twist",-180,0], ["twistMaxDegrees","maximum twist",0,180]
+    ] as const) {
+        const n = jointLimit[key];
+        if (!Number.isFinite(n) || n < min || n > max)
+            return "Bone " + label + " must be between " + min + "° and " + max + "°.";
+    }
+    return null;
 }
 
 /** Recompute the determinant on the actual edges. Near a distant origin an extremely
@@ -106,11 +166,13 @@ export function boneColliderError(value: Partial<BoneCollider3D>, limit: number)
     let enabled = false;
     for (const b of value.bones) {
         if (!b || typeof b !== "object" || Array.isArray(b) ||
-            Object.keys(b).some(k => !["joint","name","center","halfExtents","rest","disabled"].includes(k)) ||
+            Object.keys(b).some(k => !["joint","name","center","halfExtents","rest","disabled","jointLimit","driveWeight"].includes(k)) ||
             !Number.isInteger(b.joint) || b.joint < 0 || b.joint >= 4096 || seen.has(b.joint) ||
             (b.name !== undefined && (typeof b.name !== "string" || !b.name.trim() || b.name.length > 256)) ||
             (b.disabled !== undefined && typeof b.disabled !== "boolean"))
             return "Invalid or repeated bone joint.";
+        const error = jointSettingsError(b);
+        if (error) return error;
         seen.add(b.joint);
         enabled ||= !b.disabled;
         for (const v of [b.center, b.halfExtents]) {

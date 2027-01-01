@@ -7,10 +7,11 @@ import {applyMotionFades,stepMotionFades} from "./AnimationPlayback";
 import {generateBlockout} from "../geometry/Blockout3D";
 import {solidTreeGeometry3D} from "../geometry/SolidTree3D";
 import {nodeMatrix,multiplyMat4} from "../import/Gltf";
+import {sampleGltfPose, type GltfPose} from "../import/GltfMotion";
 import {transformedHull3D} from "./ConvexContact3D";
 import {CollisionShape3D,contact3D} from "./Collision3D";
 import {contactMeshes3D} from "./CompoundContact3D";
-import { ragdollPose3D, startRagdoll3D } from "./Ragdoll3D";
+import { ragdollMatchesRig, ragdollPose3D, startRagdoll3D } from "./Ragdoll3D";
 
 const identity=nodeMatrix({});
 const unitBox=generateBlockout({kind:"box",width:2,height:2,depth:2}).parts[0];
@@ -21,19 +22,37 @@ export function poseBoneBodies3D(doc: ReadonlyDocument, bodies: Map<string, Body
     clock: Pick<World3DState, "time" | "collisionMeshes" | "motionFades">, ids: Iterable<string> = bodies.keys(),
     diagnostics?: string[], elapsed = 0, requireRagdollPose = false) {
     let sample: ReturnType<typeof boneSampler3D> | undefined;
+    let targets: Map<string, GltfPose> | undefined;
     for (const id of ids) {
         const body = bodies.get(id);
         if (body?.collider?.kind !== "bones") continue;
         // The solver updates simulated geometry directly. On save restoration
         // elapsed is zero and we still need to rebuild the previous frame.
-        if (elapsed > 0 && body.ragdoll?.links && body.boneParts) continue;
+        const simulated = elapsed > 0 && body.ragdoll?.links && body.boneParts;
+        const settings = body.collider.ragdoll;
+        if (simulated && !settings?.drive) continue;
         if (!sample) {
             sample = boneSampler3D(clock.time, SPATIAL_3D_VALUE_MAX);
             doc = applyMotionFades(doc, stepMotionFades(doc, clock.motionFades, clock.time), clock.time);
         }
         const spatial = doc.nodes.get(id)?.spatial3d;
         const mesh = spatial?.renderable && clock.collisionMeshes?.get(spatial.renderable.meshAssetId);
-        const settings = body.collider.ragdoll;
+        if (simulated) {
+            // Motors need the full unmodified animation, never the simulated pose
+            // fed back through the renderer. Keep physical collision geometry.
+            try {
+                if (mesh?.motion && ragdollMatchesRig(body.ragdoll!,body.collider,mesh.motion)) {
+                    (targets ??= new Map()).set(id,sampleGltfPose(mesh.motion,clock.time,spatial?.animation));
+                    continue;
+                }
+            } catch {
+                // A malformed replacement mesh cannot take down an already simulated actor.
+            }
+            if (diagnostics && diagnostics.length < 32) {
+                diagnostics.push(id + ": unavailable ragdoll drive rig, using passive physics.");
+            }
+            continue;
+        }
         let ragdoll = body.ragdoll;
         if (settings && !ragdoll) ragdoll = { waiting: !!settings.onVelocity, remaining: settings.delay };
         const transforms = ragdoll && ragdollPose3D(ragdoll);
@@ -54,6 +73,7 @@ export function poseBoneBodies3D(doc: ReadonlyDocument, bodies: Map<string, Body
             diagnostics.push(id + ": unavailable bone pose, using saved rest boxes. Check the rig and refit.");
         bodies.set(id, { ...body, boneParts: parts, ...(ragdoll && { ragdoll }) });
     }
+    return targets;
 }
 function matrix(t:Transform3D):number[]{
     const {position:p,rotation:q,scale:s}=t;

@@ -1,5 +1,7 @@
 # Publishing Canvas Fogworks
 
+<!-- describes: scripts/release.js, scripts/publish-release.js, build/release-notes.md -->
+
 Push a new version tag on a commit that includes [the release workflow](../.github/workflows/release.yml). For example, to publish 0.0.6 from the current commit, run
 
 ```sh
@@ -21,4 +23,33 @@ The Windows job runs the full CI suite, builds the unsigned x64 NSIS installer a
 
 The verification job requires all five downloads with the requested version and creates `SHA256SUMS` and the release notes. Only a newly pushed tag can start the job with write access. The job checks that the tag still points at the tested commit and that all hashes match, then publishes the downloads and `SHA256SUMS` to [GitHub Releases](https://github.com/unexpear/canvas-fogworks/releases).
 
-For a transient build failure, rerun the failed jobs in Actions. If an upload was interrupted, check GitHub Releases for a partial draft before retrying. The workflow does not overwrite published releases. If source changes are needed, commit the fix and push a fresh version tag.
+## Recover a failed release
+
+Open the original **Actions → Release** run for the tag. If **Publish or
+resume the verified release** fails, check its last message before
+retrying. Keep the tag and draft in place.
+
+- The [publisher](../scripts/publish-release.js) gets five attempts for
+  transient API failures. It waits 2, 4, 8 and 16 seconds between attempts,
+  respecting longer server delays. A delay over two minutes ends the job.
+  It checks GitHub again after a lost response, including an HTTP 500
+  while publishing.
+- After a longer outage, use **Re-run failed jobs** on that same tag run
+  while its artifacts are available. This reuses the successful jobs'
+  tested downloads. A manual **Run workflow** is a test build only.
+- The publisher checks the original commit, release author, title, notes
+  and prerelease flag. It reuses matching files, uploads missing ones and
+  can clear a [zero-byte starter](https://docs.github.com/en/rest/releases/assets#upload-a-release-asset)
+  left by the bot in a draft. It compares the size and SHA-256 digest
+  of all five packages and the manifest, then checks the tag again.
+  If GitHub already published the matching release, verification succeeds
+  without writing anything.
+- A moved tag, extra file, differing digest or conflicting draft stops the
+  job. Inspect the conflict before taking further action. The publisher
+  leaves completed uploads and public releases intact. For a source fix or
+  expired build artifacts, create a fresh version tag on the intended commit.
+
+**Re-run failed jobs** also works for failed build or test steps. Those
+steps report their own errors and do not enter the publishing retry loop.
+The recovery logic applies to tags that include this workflow. Earlier
+runs retain the workflow from their original commit.

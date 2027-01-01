@@ -100,7 +100,9 @@ after changing the rig, especially when reordering unnamed joints.
 
 1. Fit **Per-bone boxes** and enable **Ragdoll physics** on the placement.
    This starts physics immediately in Play, even on a stationary actor.
-   **Refit collider** keeps the ragdoll settings.
+   **Refit collider** keeps actor settings and transfers joint settings
+   when the glTF index and name still match. Check unnamed bones after
+   changing a rig.
 2. Set **Delay** (0–3,600 seconds) to let the animation run before the fall.
    The countdown starts at spawn. To trigger the fall on a hit, check
    **Wait for velocity command** and have the hit event set the actor's
@@ -138,9 +140,53 @@ the simulation.
 
 Saving with a waiting, delayed or active ragdoll in the current level
 or a visited level uses progress format 7. It preserves the countdown,
-joint poses and velocities. Large crowds can reach the 2 MiB save limit.
+joint poses and velocities. A level with a driven rig also saves its
+simulation time. Large crowds can reach the 2 MiB save limit.
 Check save compatibility before changing the rig, enabled boxes or joint
 hierarchy in a shipped game.
+
+#### Set limits for individual joints
+
+Choose a **Bone** with an enabled parent. The inspector shows which
+ancestor carries the joint. The relative pose at the instant physics
+starts defines zero, including any animation played during **Delay**.
+
+| Joint limits | Motion |
+| --- | --- |
+| **Use actor limit** | Keep the shared **Joint limit**. This is the default for existing projects. |
+| **Hinge** | Rotate about the selected local X, Y or Z axis of the child bone. Set **Min twist** and **Max twist** on either side of zero. |
+| **Swing and twist** | Also let the twist axis move inside a cone. **Swing** is the angle from the center of the cone to its edge. |
+| **Locked** | Hold the relative orientation at activation. The pair can still tumble together. |
+
+For an elbow, select the forearm, choose **Hinge** and try a range of
+0° to 120° on its bend axis. If it bends backwards, try −120° to 0°.
+Click **Apply joint settings** before switching bones. **Reset joint**
+followed by **Apply joint settings** restores the shared angle and full
+drive weight. A root has no parent joint. Disabling a box can change the
+effective parent of its children.
+
+#### Follow animation with active ragdolls
+
+Enable **Active ragdoll** and click **Apply ragdoll settings**. Play a
+clip and try a collision. Each motor turns a child toward the animated
+orientation relative to its parent, within the joint limits. It follows
+clip blends and targets the rest pose when no clip is playing. The root
+remains free. Gravity and impacts can topple the character. The motors
+provide no balance controller or root travel from animation.
+
+| Setting | Default | Adjustment |
+| --- | --- | --- |
+| **Stiffness** | 100 s⁻² | Increase it for a quicker return toward the target. |
+| **Drive damping** | 20 s⁻¹ | Increase it to reduce oscillation between linked bones. Actor **Damping** slows the entire rig. |
+| **Max acceleration** | 80 rad/s² | Reduce the cap to let impacts move a limb farther before it recovers. |
+| **Drive weight** | 1 | Select a bone and use **Apply joint settings**. Try 0.25 for a weak arm or 0 for a passive limb. The limits still apply. |
+
+A missing rig leaves a simulated actor passive. A collapsed target skips
+the affected motor for that tick. Check Play diagnostics for the actor
+name. After eight solver passes, the runtime corrects remaining angular
+errors from parent to child. It can take four more passes to reposition
+boxes without changing those angles. Test long chains for brief gaps
+between joint pivots under heavy impacts.
 
 ### What a fixed shape covers
 
@@ -195,13 +241,14 @@ instance creates a local override. Apply the edit to the prefab to share it,
 or keep the override for just that instance. Rebuild the game and check save
 compatibility when changing collision in a released level.
 
+Schema 100 adds [joint limits and active ragdolls](DOCUMENT-SCHEMA.md#joint-limits-and-active-ragdolls-schema-100).
 Schema 99 adds optional `selfCollision` and `dynamicContacts` booleans.
 Earlier projects retain their original static contact behavior.
 Schema 98 introduced optional ragdoll settings on `bones` colliders.
 Schema 97 introduced `bones` colliders. Each box stores its glTF node index,
 optional name, center, half-extents, rest transform and optional disabled
-flag. Loading a checkpoint rebuilds the boxes at the resumed level's first
-simulation step. The progress file does not store an animation playhead.
+flag. Loading progress rebuilds the boxes from the saved pose or the
+resumed level clock. Individual clip transitions remain transient.
 
 Schema 96 introduced compound colliders. Each stores the fitted hulls around one
 local center and the chosen hull budget. Schema 95 introduced single convex

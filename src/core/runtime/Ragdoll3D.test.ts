@@ -5,13 +5,13 @@
 import { deserializeDocument, serializeDocument } from "../document/Serializer";
 import { spatial3DError } from "../document/Spatial3D";
 import { animatedTriangle } from "../examples/AnimatedTriangle";
-import { DEFAULT_RAGDOLL, type BoneBox3D, type BoneCollider3D } from "../geometry/BoneCollision3D";
-import { nodeMatrix } from "../import/Gltf";
+import { DEFAULT_RAGDOLL, DEFAULT_RAGDOLL_DRIVE, type BoneBox3D, type BoneCollider3D } from "../geometry/BoneCollision3D";
+import { multiplyMat4, nodeMatrix } from "../import/Gltf";
 import { gameplayFixture } from "../tests/fixtures/GameplayFixture";
 import { bodyWorldMatrix3D } from "./BodyContact3D";
 import { convexContact3D, transformedHull3D } from "./ConvexContact3D";
 import { applyRules3D, interact3D } from "./Gameplay3D";
-import { ragdollMatchesRig, readRagdoll3D, simulatedJoints } from "./Ragdoll3D";
+import { ragdollInverse, ragdollMatchesRig, readRagdoll3D, simulatedJoints, type V3 } from "./Ragdoll3D";
 import { advanceWorld3D, applyWorld3D, digestWorld3D, FIXED_STEP_3D, queryCollisions3D,
     restartRun3D, stepWorld3D, world3DFrom, type World3DState } from "./World3D";
 
@@ -341,4 +341,167 @@ test("momentum transfer to a dynamic body respects its rotated and mirrored pare
     expect(projected.velocity.y).toBeCloseTo(1.5);
     expect(world.bodies.get("lever")!.velocity.x).toBeCloseTo(-3);
     expect(bodyWorldMatrix3D(world.bodies,projected)[12]).toBeCloseTo(-.325);
+});
+
+/** Coaxial links isolate angular constraints from leverage and gravity. */
+function elbow() {
+    const scene = level(), { bones, collider, asset } = scene;
+    for (const b of bones) b.center = {x:0,y:0,z:0};
+    asset.motion.nodes[2].translation = [0,0,0];
+    collider.ragdoll = { ...DEFAULT_RAGDOLL,gravity:0,damping:0,limitDegrees:0 };
+    const hand = bones[1];
+    hand.jointLimit = {axis:"z",swingDegrees:0,twistMinDegrees:-12,twistMaxDegrees:35};
+    const links = (world: World3DState) => world.bodies.get("lever")!.ragdoll!.links!;
+    function angle(world: World3DState,axis = 2) {
+        const [parent,child] = links(world);
+        const relative = multiplyMat4(ragdollInverse(parent.matrix),child.matrix);
+        const i = (axis+1)%3, j = (axis+2)%3;
+        return Math.atan2(relative[4*i+j],relative[4*i+i])*180/Math.PI;
+    }
+    function spin(vector: V3,steps = 12) {
+        const start = scene.start();
+        links(start)[1].spin = vector;
+        return scene.run(steps,start);
+    }
+    return { ...scene,hand,links,angle,spin };
+}
+
+test("a child hinge replaces the global lock, with independent signed stops, swing and a full lock", () => {
+    const { hand,spin,angle } = elbow();
+    expect(angle(spin([0,0,6]))).toBeCloseTo(35);
+    expect(angle(spin([0,0,-6]))).toBeCloseTo(-12);
+    expect(angle(spin([6,0,0]),0)).toBeCloseTo(0);
+    hand.jointLimit!.swingDegrees = 20;
+    expect(angle(spin([0,6,0]),1)).toBeCloseTo(20);
+    hand.jointLimit = {axis:"x",swingDegrees:0,twistMinDegrees:0,twistMaxDegrees:0};
+    const locked = spin([6,-3,1]);
+    for (const axis of [0,1,2]) expect(angle(locked,axis)).toBeCloseTo(0);
+});
+
+test("twist stops follow the rotated child activation frame and survive a mirrored import", () => {
+    const { hand,spin,asset,angle } = elbow();
+    hand.jointLimit!.axis = "x";
+    // The child's local X points up. Reflection reverses positive twist about Y.
+    asset.motion.nodes[2].rotation = [0,0,Math.SQRT1_2,Math.SQRT1_2];
+    asset.motion.importTransform = nodeMatrix({scale:[-1,1,1]});
+    const initial = nodeMatrix({rotation:asset.motion.nodes[2].rotation});
+    const world = spin([0,-6,0]);
+    const [arm,palm] = world.bodies.get("lever")!.ragdoll!.links!;
+    const local = multiplyMat4(ragdollInverse(multiplyMat4(arm.matrix,initial)),palm.matrix);
+    expect(Math.atan2(local[6],local[5])*180/Math.PI).toBeCloseTo(35);
+    expect(angle(world)).toBeCloseTo(90);
+});
+
+function animatedElbow() {
+    const scene = elbow(), { collider, asset, spatial } = scene;
+    collider.ragdoll!.drive = { ...DEFAULT_RAGDOLL_DRIVE };
+    spatial.animation = {clip:0,loop:false};
+    for (const [i,clip] of asset.motion.clips.entries()) {
+        // Original root translation remains in the clip. Motors must ignore it.
+        clip.channels.push({node:2,path:"rotation",interpolation:"LINEAR",width:4,
+            times:Float64Array.of(0,1),values:Float64Array.of(0,0,0,1,0,0,i ? -Math.SQRT1_2 : Math.SQRT1_2,Math.SQRT1_2)});
+    }
+    return scene;
+}
+
+test("active drive changes relative spin with equal opposite impulses, acceleration cap and link weight", () => {
+    const { hand,collider,run,links } = animatedElbow();
+    collider.ragdoll!.drive!.maxAcceleration = 1;
+    for (const weight of [1,.25,0]) {
+        hand.driveWeight = weight;
+        const [parent,child] = links(run(1));
+        expect(parent.spin[2]).toBeCloseTo(-child.spin[2],10);
+        expect(child.spin[2]-parent.spin[2]).toBeCloseTo(FIXED_STEP_3D*weight,10);
+    }
+});
+
+test("active motors follow clips and fades up to the stops, ignore root translation and replay after a pose restore", () => {
+    const { spatial,collider,angle,run } = animatedElbow();
+    spatial.animation!.fade = .5;
+    const positive = run(120);
+    expect(angle(positive)).toBeCloseTo(35);
+    expect(positive.bodies.get("lever")!.transform.position).toEqual(spatial.transform.position);
+    spatial.animation!.clip = 1;
+    const blending = run(5,positive);
+    expect(angle(blending)).toBeCloseTo(35);
+    const middle = run(20,blending);
+    expect(angle(middle)).toBeLessThan(35);
+    const bodies = new Map(middle.bodies);
+    const arm = bodies.get("lever")!;
+    const restored = readRagdoll3D(JSON.parse(JSON.stringify(arm.ragdoll)),collider);
+    bodies.set("lever",{...arm,ragdoll:restored});
+    const negative = run(120,middle);
+    expect(angle(negative)).toBeCloseTo(-12);
+    expect(digestWorld3D(run(120,{...middle,bodies}))).toBe(digestWorld3D(negative));
+});
+
+test("activation delay offsets motor stops and a manual clip blend drives a mirrored actor", () => {
+    const { collider,spatial,run,angle } = animatedElbow();
+    spatial.animation = {clip:0,secondaryClip:1,blend:.25,loop:false};
+    spatial.transform.scale.x = -1;
+    // 45 degrees/second blended clip. At handoff the target is already at 9°.
+    collider.ragdoll!.delay = .2;
+    expect(angle(run(12))).toBeCloseTo(9);
+    expect(angle(run(150))).toBeCloseTo(44);
+});
+
+test("unavailable or collapsed drive targets degrade to passive physics and report the affected actor", () => {
+    const { collider,asset,run,start } = animatedElbow();
+    collider.ragdoll!.gravity = 9;
+    asset.motion.clips[0].channels.push({node:2,path:"scale",interpolation:"LINEAR",width:3,
+        times:Float64Array.of(0,FIXED_STEP_3D),values:Float64Array.of(1,1,1,0,0,0)});
+    const fresh = start();
+    const invalid = run(1,fresh);
+    expect(invalid.diagnostics?.join()).toMatch(/lever: skipped invalid ragdoll drive/);
+    expect(invalid.bodies.get("lever")!.velocity.y).toBeCloseTo(-9*FIXED_STEP_3D);
+    const missing = run(1,{ ...fresh,collisionMeshes:undefined });
+    expect(missing.diagnostics?.join()).toMatch(/lever: unavailable ragdoll drive/);
+    expect(digestWorld3D(missing)).toEqual(digestWorld3D(invalid));
+    asset.motion.parents[2] = 2;
+    expect(run(1,fresh).diagnostics?.join()).toMatch(/unavailable ragdoll drive/);
+});
+
+test("an active arm still collides and responds to the floor while tracking its rest pose", () => {
+    const { collider,run } = level();
+    collider.ragdoll!.drive = { stiffness:400, damping:20, maxAcceleration:500 };
+    const landed = run(180);
+    expect(landed.diagnostics).toEqual([]);
+    expect(lowest(landed)).toBeCloseTo(0,2);
+    const [arm,hand] = landed.bodies.get("lever")!.ragdoll!.links!;
+    const angle = Math.acos(Math.min(1,Math.abs(arm.turn.reduce((s,n,i)=>s+n*hand.turn[i],0))))*360/Math.PI;
+    expect(angle).toBeLessThan(15);
+});
+
+test.each([4,128])("a %i-link driven chain respects alternating hinges and locks through floor impacts", count => {
+    const { collider,bones,run,spatial,asset,floor } = level(count);
+    floor.spatial3d!.collider = { kind:"box",halfExtents:{x:100,y:1,z:20} };
+    collider.ragdoll!.drive = { stiffness:400,damping:20,maxAcceleration:500 };
+    spatial.transform.position.y = .5*count + (count===4 ? .5 : .01);
+    spatial.animation = { clip:0,loop:false };
+    for (const bone of bones.slice(1)) {
+        bone.jointLimit = { axis:"z",swingDegrees:0,twistMinDegrees:bone.joint%2 ? -5:0,twistMaxDegrees:bone.joint%2 ? 15:0 };
+        asset.motion.clips[0].channels.push({node:bone.joint,path:"rotation",interpolation:"LINEAR",width:4,
+            times:Float64Array.of(0,1),values:Float64Array.of(0,0,0,1,0,0,Math.SQRT1_2,Math.SQRT1_2)});
+    }
+    // Children can precede their parent in the serialized collider array.
+    collider.bones = [...bones].reverse();
+    let world = run(0), worstAngle = 0, worstGap = 0, lowestPoint = Infinity;
+    for (let i=0; i<(count===4 ? 90 : 6); i++) {
+        world = run(1,world);
+        expect(world.diagnostics).toEqual([]);
+        lowestPoint = Math.min(lowestPoint,lowest(world));
+        const links = world.bodies.get("lever")!.ragdoll!.links!;
+        for (const [index,link] of links.entries()) {
+            if (link.parent===null) continue;
+            const relative = multiplyMat4(ragdollInverse(links[index+1].matrix),link.matrix);
+            const twist = Math.atan2(relative[1],relative[0])*180/Math.PI;
+            const swing = Math.acos(Math.min(1,Math.max(-1,relative[10])))*180/Math.PI;
+            const limits = bones[link.joint-1].jointLimit!;
+            worstAngle = Math.max(worstAngle,swing,twist-limits.twistMaxDegrees,limits.twistMinDegrees-twist);
+            worstGap = Math.max(worstGap,Math.hypot(...link.anchor.map((v,k)=>v-relative[12+k])));
+        }
+    }
+    expect(lowestPoint).toBeCloseTo(0,5);
+    expect(worstAngle).toBeLessThan(.001);
+    expect(worstGap).toBeLessThan(.03);
 });

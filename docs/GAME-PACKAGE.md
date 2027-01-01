@@ -48,7 +48,9 @@ for the entry and the command line reports it for each affected level.
 Schema 98 levels carry [per-bone LOD overrides](3D-FOUNDATION.md#override-individual-bones)
 and [ragdoll settings](3D-FOUNDATION.md#ragdoll-physics) inside level content.
 Schema 99 also stores the choices for self-collision and dynamic contacts.
-The package stays at version 1. Runtime joint poses belong to 3D progress v7.
+Schema 100 stores joint limits, motor settings and per-bone drive weights.
+The package stays at version 1. Runtime joint poses and the optional clock
+for driven levels belong to 3D progress v7.
 Use a player that supports the packaged schema and
 [check representative saves](GAMEPLAY-FOUNDATIONS.md#checking-save-compatibility)
 before updating a shipped rig.

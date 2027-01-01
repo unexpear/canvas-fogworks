@@ -21,7 +21,7 @@
 <!-- re-read 2026-08-10 for schema 64: `Node.className` and `Node.userData` are documented
      below. The earlier note stands — the rectangle gesture added no field. -->
 
-> 🔒 Frozen contract · schema v99 (app v0.0.5). Types are in `src/core/document/`.
+> 🔒 Frozen contract · schema v100 (app v0.0.5). Types are in `src/core/document/`.
 
 Schema 86 adds optional `Node.spatial3d.blockout`: editable box/wall/ramp dimensions, stair
 count, or room thickness/ceiling. Geometry buffers are derived, not persisted. Dimensions are
@@ -129,6 +129,28 @@ from the established 2D transform and deformation mesh contracts.
 Asset `source` values are bounded, normalized project-relative paths. They are provenance for
 reimport, not identity; scene references use `Asset3D.id`. References are allowed to be unresolved
 so an asset removal leaves an inert component rather than a document that cannot be opened.
+
+### Joint limits and active ragdolls (schema 100)
+
+Migrating schema 99 changes only the version. Existing ragdolls remain passive
+and keep their shared `limitDegrees` setting.
+
+- A bone box can override the shared limit with
+  `jointLimit: { axis, swingDegrees, twistMinDegrees, twistMaxDegrees }`.
+  Choose the child's local `x`, `y` or `z` axis at activation. The limits
+  apply relative to the closest enabled ancestor. Set swing to 0–180°,
+  minimum twist to −180–0° and maximum twist to 0–180°. Zero swing makes
+  a hinge. Setting all three angles to zero locks the joint.
+- The optional `collider.ragdoll.drive` follows the current animation.
+  It stores `stiffness` from 0 to 400 s⁻², `damping` from 0 to 60 s⁻¹ and
+  `maxAcceleration` from 0 to 500 rad/s². Each box can set `driveWeight`
+  from 0 (passive) to 1 (full strength, the default). Root boxes have no
+  parent joint to constrain or drive.
+
+Player-progress v7 can store `ragdollTime` for a level with a driven actor.
+This is the simulation clock in seconds, bounded from 0 to 10⁹. A matching
+drive resumes at that time so its animation target stays in phase. Older
+saves still load. See [ragdoll physics](3D-FOUNDATION.md#ragdoll-physics).
 
 ### Ragdoll contacts (schema 99)
 

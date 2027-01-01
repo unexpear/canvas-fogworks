@@ -38,7 +38,8 @@ can override the preset and use a single hull or automatic convex decomposition.
 Skinned models can reduce joint counts at a distance and use per-bone boxes.
 [Joint overrides and ragdolls](DOCUMENT-SCHEMA.md#bone-overrides-and-ragdolls-schema-98) are optional.
 [Ragdoll contacts](3D-FOUNDATION.md#ragdoll-physics) support self-collision
-and two-way dynamic impacts. File links currently require
+and two-way dynamic impacts. [Active ragdolls](3D-FOUNDATION.md#follow-animation-with-active-ragdolls)
+can follow clips with limited joint motion. File links currently require
 sources under the project folder.
 
 Desktop games can opt into [signed content delivery](STANDALONE-PLAYER.md#automatic-game-updates)

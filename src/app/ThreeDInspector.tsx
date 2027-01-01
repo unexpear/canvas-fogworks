@@ -7,7 +7,10 @@
 import React from "react";
 import { Node } from "../core/document/Node";
 import { Asset3D, Collider3D, Light3D, Spatial3D, SPATIAL_3D_VALUE_MAX, Vec3 } from "../core/document/Spatial3D";
-import { BoneCollider3D, boneColliderError, DEFAULT_RAGDOLL, ragdollSettingsError, RagdollSettings } from "../core/geometry/BoneCollision3D";
+import {
+    BoneBox3D, BoneCollider3D, boneColliderError, DEFAULT_RAGDOLL, DEFAULT_RAGDOLL_DRIVE, RAGDOLL_DRIVE_MAX,
+    jointSettingsError, nearestEnabledJoint, ragdollSettingsError, RagdollJointLimit, RagdollSettings
+} from "../core/geometry/BoneCollision3D";
 import { fitMeshCollider3D } from "../core/geometry/MeshCollision3D";
 import { DEFAULT_CONVEX_PARTS, MAX_CONVEX_PARTS } from "../core/geometry/ConvexDecomposition3D";
 import { copySpatial3D } from "../renderer/Gizmo3D";
@@ -66,10 +69,29 @@ const ragdollContacts = [
     ["dynamicContacts", "Dynamic body contacts", "Exchange impulses with dynamic bodies. To collide two ragdolls, enable this on both."]
 ] as const;
 
+const driveInputs = [
+    ["stiffness", "Stiffness (1/s²)"],
+    ["damping", "Drive damping (1/s)"],
+    ["maxAcceleration", "Max acceleration (rad/s²)"]
+] as const;
+
+function RagdollNumber({ label, value, min = 0, max, wide, change }: {
+    label: string; value: number; min?: number; max: number; wide?: boolean; change(n: number): void;
+}) {
+    return <label style={{ ...labelStyle, minWidth: 0, alignSelf: "end", gridColumn: wide ? "1 / -1" : undefined }}>{label}
+        <input type="number" min={min} max={max} step="any" aria-label={"Ragdoll " + label}
+            value={Number.isFinite(value) ? value : ""} onChange={e => change(e.target.valueAsNumber)}
+            style={{ ...selectStyle, boxSizing: "border-box", padding: "2px 3px" }} />
+    </label>;
+}
+
 function RagdollFields({ settings, apply }: { settings: RagdollSettings; apply(next: RagdollSettings): void }) {
     const [draft, setDraft] = React.useState(settings);
+    const lastDrive = React.useRef(settings.drive ?? DEFAULT_RAGDOLL_DRIVE);
+    const drive = draft.drive;
     const error = ragdollSettingsError(draft);
     const dirty = ragdollInputs.some(([key]) => settings[key] !== draft[key]) || !!settings.onVelocity !== !!draft.onVelocity ||
+        driveInputs.some(([key]) => settings.drive?.[key] !== drive?.[key]) ||
         ragdollContacts.some(([key]) => !!settings[key] !== !!draft[key]);
     return <>
         <label style={labelStyle}>
@@ -79,13 +101,27 @@ function RagdollFields({ settings, apply }: { settings: RagdollSettings; apply(n
         <small>{draft.onVelocity ? "A velocity action starts the delay and supplies the impulse."
             : "The delay starts when this actor enters Play."}</small>
         <div style={gridStyle}>
-            {ragdollInputs.map(([key, label, max]) => <label key={key} style={{ ...labelStyle, minWidth: 0 }}>{label}
-                <input type="number" min={0} max={max} step="any" aria-label={"Ragdoll " + label}
-                    value={Number.isFinite(draft[key]) ? draft[key] : ""}
-                    onChange={e => setDraft({ ...draft, [key]: e.target.valueAsNumber })}
-                    style={{ ...selectStyle, boxSizing: "border-box" }} />
-            </label>)}
+            {ragdollInputs.map(([key, label, max]) => <RagdollNumber key={key} label={label} value={draft[key]}
+                max={max} change={v => setDraft({ ...draft, [key]: v })} />)}
         </div>
+        <label style={labelStyle}>
+            <input type="checkbox" aria-label="Active ragdoll" checked={!!drive} onChange={e => {
+                const next = { ...draft };
+                if (e.target.checked) next.drive = { ...lastDrive.current };
+                else if (drive) {
+                    lastDrive.current = drive;
+                    delete next.drive;
+                }
+                setDraft(next);
+            }} /> Active ragdoll
+        </label>
+        {drive && <>
+            <small>Joint motors follow the playing animation or bind pose within the limits. The root moves freely.</small>
+            <div style={gridStyle}>
+                {driveInputs.map(([key, label]) => <RagdollNumber key={key} label={label} value={drive[key]} wide={key === "maxAcceleration"}
+                    max={RAGDOLL_DRIVE_MAX[key]} change={v => setDraft({ ...draft, drive: { ...drive, [key]: v } })} />)}
+            </div>
+        </>}
         {ragdollContacts.map(([key, label, hint]) => <div key={key}>
             <label style={labelStyle}>
                 <input type="checkbox" aria-label={label} checked={!!draft[key]} onChange={e => {
@@ -103,12 +139,85 @@ function RagdollFields({ settings, apply }: { settings: RagdollSettings; apply(n
     </>;
 }
 
-function BoneBoxFields({ collider, write }: { collider: BoneCollider3D; write(next: BoneCollider3D): void }) {
+type JointMode = "actor" | "swing" | "hinge" | "locked";
+
+function JointFields({ bone, parent, apply }: {
+    bone: BoneBox3D; parent: BoneBox3D | null | undefined; apply(next: BoneBox3D): void;
+}) {
+    const saved = bone.jointLimit;
+    const [mode, setMode] = React.useState<JointMode>(!saved ? "actor" : saved.swingDegrees ? "swing"
+        : saved.twistMinDegrees || saved.twistMaxDegrees ? "hinge" : "locked");
+    const [limits, setLimits] = React.useState<RagdollJointLimit>({
+        axis: saved?.axis ?? "x", swingDegrees: saved?.swingDegrees || 45,
+        twistMinDegrees: saved && mode !== "locked" ? saved.twistMinDegrees : -90,
+        twistMaxDegrees: saved && mode !== "locked" ? saved.twistMaxDegrees : 90
+    });
+    const [weight, setWeight] = React.useState(bone.driveWeight ?? 1);
+    const next = { ...bone };
+    if (mode === "actor") delete next.jointLimit;
+    else next.jointLimit = {
+        axis: limits.axis,
+        swingDegrees: mode === "swing" ? limits.swingDegrees : 0,
+        twistMinDegrees: mode === "locked" ? 0 : limits.twistMinDegrees,
+        twistMaxDegrees: mode === "locked" ? 0 : limits.twistMaxDegrees
+    };
+    if (weight === 1) delete next.driveWeight;
+    else next.driveWeight = weight;
+    const error = jointSettingsError(next);
+    const dirty = weight !== (bone.driveWeight ?? 1) ||
+        (["axis","swingDegrees","twistMinDegrees","twistMaxDegrees"] as const).some(k => saved?.[k] !== next.jointLimit?.[k]);
+    return <Section title={`Joint · ${bone.name ?? bone.joint}`}>
+        <small>{bone.disabled ? "Enable this box to use its joint settings."
+            : parent === null ? "Root bone. Limits and motors only affect bones with an enabled ancestor."
+            : parent ? `Linked to ${parent.name ?? parent.joint}. Angles start at zero when physics takes over.`
+            : "Play links this joint to its nearest enabled ancestor."}</small>
+        <label style={labelStyle}>Joint limits
+            <select aria-label="Joint limits" style={selectStyle} value={mode} onChange={e => setMode(e.target.value as JointMode)}>
+                <option value="actor">Use actor limit</option>
+                <option value="swing">Swing and twist</option>
+                <option value="hinge">Hinge</option>
+                <option value="locked">Locked</option>
+            </select>
+        </label>
+        {(mode === "swing" || mode === "hinge") && <>
+            <small>Twist around a local axis of this bone. A hinge allows no swing.</small>
+            <div style={gridStyle}>
+                <label style={labelStyle}>Twist axis
+                    <select aria-label="Twist axis" style={selectStyle} value={limits.axis}
+                        onChange={e => setLimits({ ...limits, axis: e.target.value as RagdollJointLimit["axis"] })}>
+                        <option value="x">X</option><option value="y">Y</option><option value="z">Z</option>
+                    </select>
+                </label>
+                {mode === "swing" && <RagdollNumber label="Swing (°)" value={limits.swingDegrees} max={180}
+                    change={v => setLimits({ ...limits, swingDegrees: v })} />}
+            </div>
+            <div style={gridStyle}>
+                <RagdollNumber label="Min twist (°)" value={limits.twistMinDegrees} min={-180} max={0}
+                    change={v => setLimits({ ...limits, twistMinDegrees: v })} />
+                <RagdollNumber label="Max twist (°)" value={limits.twistMaxDegrees} max={180}
+                    change={v => setLimits({ ...limits, twistMaxDegrees: v })} />
+            </div>
+        </>}
+        <RagdollNumber label="Drive weight" value={weight} max={1} change={setWeight} />
+        <small>For active ragdolls, 0 leaves this joint passive and 1 uses full motor strength.</small>
+        {error && <div role="alert" style={{ color: "#ffc298" }}>{error}</div>}
+        <button type="button" style={selectStyle} disabled={!dirty || !!error} onClick={() => apply(next)}>Apply joint settings</button>
+        <button type="button" style={selectStyle} disabled={mode === "actor" && weight === 1}
+            onClick={() => { setMode("actor"); setWeight(1); }}>Reset joint</button>
+    </Section>;
+}
+
+function BoneBoxFields({ collider, motion, write }: {
+    collider: BoneCollider3D; motion?: MeshAsset3D["motion"]; write(next: BoneCollider3D): void;
+}) {
     const [selected, select] = React.useState(0);
     const index = Math.min(selected, collider.bones.length - 1), bone = collider.bones[index];
     const [draft, setDraft] = React.useState<Record<string, string>>({});
-    const signature = JSON.stringify(bone);
+    // Each draft resets only when the corresponding saved fields change.
+    const signature = JSON.stringify([bone.joint, bone.name, bone.center, bone.halfExtents]);
     React.useEffect(() => setDraft({}), [signature]);
+    const ancestor = motion && nearestEnabledJoint(bone.joint, motion, new Set(collider.bones.filter(b => !b.disabled).map(b => b.joint)));
+    const parent = ancestor === null ? null : collider.bones.find(b => b.joint === ancestor);
     const update = (key: "center" | "halfExtents") => {
         const vector = { ...bone[key] };
         for (const axis of ["x","y","z"] as const) {
@@ -117,9 +226,8 @@ function BoneBoxFields({ collider, write }: { collider: BoneCollider3D; write(ne
         }
         return vector;
     };
-    const replace = (patch: Partial<typeof bone>): BoneCollider3D =>
-        ({ ...collider, bones: collider.bones.map((b,i) => i === index ? { ...b, ...patch } : b) });
-    const next = replace({ center: update("center"), halfExtents: update("halfExtents") });
+    const replace = (box: BoneBox3D): BoneCollider3D => ({ ...collider, bones: collider.bones.map((b,i) => i === index ? box : b) });
+    const next = replace({ ...bone, center: update("center"), halfExtents: update("halfExtents") });
     const error = boneColliderError(next, SPATIAL_3D_VALUE_MAX);
     return <>
         <label style={labelStyle}>Bone
@@ -130,7 +238,7 @@ function BoneBoxFields({ collider, write }: { collider: BoneCollider3D; write(ne
         </label>
         <label style={labelStyle}><input type="checkbox" aria-label="Enable bone box" checked={!bone.disabled}
             disabled={!bone.disabled && collider.bones.every(b => b === bone || b.disabled)}
-            onChange={e => write(replace({ disabled: !e.target.checked }))} /> Enable box</label>
+            onChange={e => write(replace({ ...bone, disabled: !e.target.checked }))} /> Enable box</label>
         {(["center", "halfExtents"] as const).map(key => <div key={key} style={labelStyle}>
             {key === "center" ? "Local center" : "Half size"} · X Y Z
             <div style={{ ...gridStyle, gridTemplateColumns: "repeat(3, minmax(0, 1fr))" }}>
@@ -143,12 +251,16 @@ function BoneBoxFields({ collider, write }: { collider: BoneCollider3D; write(ne
         {error && <small role="alert" style={{ color: "#ffc298" }}>{error}</small>}
         <button type="button" disabled={!!error || !Object.keys(draft).length} style={selectStyle}
             onClick={() => write(next)}>Apply bone box</button>
-        <small>Use joint-local units. Refitting replaces all box edits.</small>
+        <small>Refitting replaces box edits. Joint settings carry over when the index and name match.</small>
         <label style={labelStyle}><input type="checkbox" aria-label="Ragdoll physics" checked={!!collider.ragdoll}
             onChange={e => write(e.target.checked ? { ...collider, ragdoll: { ...DEFAULT_RAGDOLL } }
                 : { kind: "bones", bones: collider.bones })} /> Ragdoll physics</label>
         {collider.ragdoll && <RagdollFields key={JSON.stringify(collider.ragdoll)} settings={collider.ragdoll}
             apply={ragdoll => write({ ...collider, ragdoll })} />}
+        {collider.ragdoll && <div style={{ overflowWrap: "anywhere" }}>
+            <JointFields key={JSON.stringify([bone.joint, bone.name, bone.jointLimit, bone.driveWeight])}
+                bone={bone} parent={parent} apply={box => write(replace(box))} />
+        </div>}
     </>;
 }
 
@@ -175,17 +287,23 @@ function MeshCollision({ spatial, mesh, failure, onChange }: {
     const vector = (v: Vec3, factor = 1) => [v.x, v.y, v.z].map(n => format(n * factor)).join(factor === 1 ? ", " : " × ");
     const write = (collider?: Collider3D) => {
         setError("");
-        const next = copySpatial3D(spatial);
-        if (collider) next.collider = collider;
-        else delete next.collider;
-        onChange(next);
+        onChange(copySpatial3D({ ...spatial, collider }));
     };
     const fit = () => {
         if (!valid || failure || !mesh) return;
         try {
             const shape = fitMeshCollider3D(mesh.instances, kind, distance, undefined, maxParts, mesh.motion);
-            write(shape.kind === "bones" && current?.kind === "bones" && current.ragdoll
-                ? { ...shape, ragdoll: current.ragdoll } : shape);
+            if (shape.kind === "bones" && current?.kind === "bones") {
+                const old = new Map(current.bones.map(b => [b.joint,b]));
+                if (current.ragdoll) shape.ragdoll = current.ragdoll;
+                for (const box of shape.bones) {
+                    const saved = old.get(box.joint);
+                    if (!saved || saved.name !== box.name) continue;
+                    if (saved.jointLimit) box.jointLimit = { ...saved.jointLimit };
+                    if (saved.driveWeight !== undefined) box.driveWeight = saved.driveWeight;
+                }
+            }
+            write(shape);
         }
         catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     };
@@ -201,8 +319,8 @@ function MeshCollision({ spatial, mesh, failure, onChange }: {
                 : <>{current.simplified ? "Simplified convex hull" : "Convex hull"} · {current.vertices.length} vertices · {current.faces.length} faces</>}
             {current.kind !== "bones" && <div>{current.center ? "Local center " + vector(current.center) : "Centered on pivot"}</div>}
         </div>}
-        {current?.kind === "bones" && kind === "bones" && <BoneBoxFields collider={current} write={write} />}
-        <div style={gridStyle}>
+        {current?.kind === "bones" && kind === "bones" && <BoneBoxFields collider={current} motion={mesh?.motion} write={write} />}
+        <div style={{ ...gridStyle, gridTemplateColumns: "minmax(0, 2fr) minmax(0, 1fr)" }}>
             <label style={labelStyle}>Shape
                 <select aria-label="Mesh collider shape" style={selectStyle} value={kind}
                     onChange={e => { setKind(e.target.value as Collider3D["kind"]); setError(""); }}>

@@ -76,10 +76,14 @@ export function copySpatial3D(s: DeepReadonly<Spatial3D>): Spatial3D {
             ...(s.renderable.materialAssetIds ? { materialAssetIds: [...s.renderable.materialAssetIds] } : {})
         } } : {}),
         ...(s.collider ? { collider: s.collider.kind === "bones"
-            ? { kind: "bones" as const, ...(s.collider.ragdoll && { ragdoll: { ...s.collider.ragdoll } }),
+            ? { kind: "bones" as const,
+                ...(s.collider.ragdoll && { ragdoll: { ...s.collider.ragdoll,
+                    ...(s.collider.ragdoll.drive && { drive: { ...s.collider.ragdoll.drive } })
+                } }),
                 bones: s.collider.bones.map(b => ({
-                ...b, rest: [...b.rest], center: { ...b.center }, halfExtents: { ...b.halfExtents }
-            })) } : {
+                    ...b, rest: [...b.rest], center: { ...b.center }, halfExtents: { ...b.halfExtents },
+                    ...(b.jointLimit && { jointLimit: { ...b.jointLimit } })
+                })) } : {
             ...(s.collider.kind === "box"
                 ? { kind: "box" as const, halfExtents: { ...s.collider.halfExtents } }
                 : s.collider.kind === "convex" ? { kind: "convex" as const, ...copyHull(s.collider) }

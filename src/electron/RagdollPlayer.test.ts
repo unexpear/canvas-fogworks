@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { serializeDocument } from "../core/document/Serializer";
 import { type SkeletalLodLevel } from "../core/document/Spatial3D";
 import { animatedTriangle } from "../core/examples/AnimatedTriangle";
-import { DEFAULT_RAGDOLL } from "../core/geometry/BoneCollision3D";
+import { DEFAULT_RAGDOLL, DEFAULT_RAGDOLL_DRIVE } from "../core/geometry/BoneCollision3D";
 import { fitMeshCollider3D } from "../core/geometry/MeshCollision3D";
 import { parseGltf, nodeMatrix } from "../core/import/Gltf";
 import { readGltfMotion, sampleGltfMotion, sampleGltfPose } from "../core/import/GltfMotion";
@@ -17,7 +17,7 @@ import { gameplayFrame3D } from "../core/runtime/GameplayFrame";
 import { interact3D } from "../core/runtime/Gameplay3D";
 import { poseBoneBodies3D } from "../core/runtime/BodyContact3D";
 import { simulatedJoints } from "../core/runtime/Ragdoll3D";
-import { world3DFrom } from "../core/runtime/World3D";
+import { FIXED_STEP_3D, stepWorld3D, world3DFrom } from "../core/runtime/World3D";
 import { gameplayFixture } from "../core/tests/fixtures/GameplayFixture";
 import { meshColliderPath3D } from "../renderer/Gizmo3D";
 import { buildFrame3D } from "../renderer/Scene3D";
@@ -31,11 +31,25 @@ import { collectGamePackage, externalizePackageStreams } from "./GamePackageExpo
 
 const gameId = "a".repeat(64);
 
-function level(actor = "player") {
-    const { json, buffer } = animatedTriangle();
+function level(actor = "player", rotateHand = false) {
+    const { json, buffer: original } = animatedTriangle();
+    let buffer = original;
     json.nodes![1].children = [2];
     json.nodes!.push({ name: "Hand" });
     json.skins![0].joints.push(2);
+    if (rotateHand) {
+        // Animate the hand through a quarter turn independently of the root translation.
+        const keys = new Float32Array([0,0,0,1, 0,0,Math.SQRT1_2,Math.SQRT1_2]);
+        buffer = new Uint8Array(original.length + keys.byteLength);
+        buffer.set(original);
+        buffer.set(new Uint8Array(keys.buffer), original.length);
+        json.buffers![0].byteLength = buffer.length;
+        const bufferView = json.bufferViews!.push({ buffer: 0, byteOffset: original.length, byteLength: keys.byteLength }) - 1;
+        const output = json.accessors!.push({ type: "VEC4", count: 2, bufferView, componentType: 5126 }) - 1;
+        const clip = json.animations![0];
+        const sampler = clip.samplers.push({ input: clip.samplers[0].input, output }) - 1;
+        clip.channels.push({ sampler, target: { node: 2, path: "rotation" } });
+    }
     const index = json.meshes![0].primitives[0].attributes.JOINTS_0;
     const offset = json.bufferViews![json.accessors![index].bufferView!].byteOffset;
     new Uint16Array(buffer.buffer, offset, 12)[4] = 1;
@@ -106,6 +120,7 @@ test("campaign v7 keeps both an activated spawn and an armed delay and checks th
     const spawned = interact3D(doc, world3DFrom(doc, meshes), "player");
     const progress = captureProgress3D(spawned, gameId, "arena", "player");
     expect(progress.version).toBe(7);
+    expect(progress.ragdollTime).toBeUndefined();
     expect(progress.ragdolls![0].id).toBe("runtime-spawn-0");
     expect(progress.ragdolls![0].state.links![0].matrix).not.toBe(
         spawned.bodies.get("runtime-spawn-0")!.ragdoll!.links![0].matrix);
@@ -142,6 +157,43 @@ test("campaign v7 keeps both an activated spawn and an armed delay and checks th
     expect(() => serializeProgress({ ...progress, ragdolls: [...progress.ragdolls!, ...progress.ragdolls!] })).toThrow(/duplicate/);
 });
 
+test("a driven level restores its own clock, start event and pending delays across campaign visits", () => {
+    const { doc, collider, meshes } = level();
+    collider.ragdoll = { ...DEFAULT_RAGDOLL, drive: { ...DEFAULT_RAGDOLL_DRIVE } };
+    doc.nodes.get("lever")!.entity = { behavior: { version: 2, enabled: true, nodes: [
+        { id: "start", kind: "event", event: "start", other: "any", next: "count" },
+        { id: "count", kind: "action", target: "self", action: { kind: "score", key: "starts" }, next: "pause" },
+        { id: "pause", kind: "delay", seconds: .1, next: "finish" },
+        { id: "finish", kind: "action", target: "self", action: { kind: "score", key: "done" }, next: null }
+    ] } };
+    const fresh = () => world3DFrom(doc, meshes);
+    const initial = captureProgress3D(fresh(), gameId, "arena", "player");
+    expect(initial.ragdollTime).toBe(0);
+    let world = restoreProgress3D(doc, fresh(), initial);
+    for (let i = 0; i < 4; i++) world = stepWorld3D(doc, world);
+    expect(world.tallies?.get("starts")).toBe(1);
+    const saved = captureProgress3D(world, gameId, "arena", "player");
+    for (const ragdollTime of [-1, 1e9 + 1, NaN, null, "1"]) {
+        expect(() => parseProgress(JSON.stringify({ ...saved, ragdollTime }), gameId, "3d")).toThrow(/ragdoll time/);
+    }
+    const lobby = captureProgress3D(world3DFrom(gameplayFixture()), gameId, "lobby", "player");
+    const campaign = withCampaign(lobby, rememberLevel(emptyCampaign(), saved));
+    expect(campaign.ragdollTime).toBeUndefined();
+    expect(() => serializeProgress({ ...campaign, ragdollTime: 5 })).toThrow(/ragdoll time/);
+    const progress = parseProgress(serializeProgress(campaign), gameId, "3d");
+    let resumed = openCampaignLevel(doc, campaignFromProgress(progress), "arena", "3d", gameId, meshes).world3d;
+    expect(resumed.time).toBe(world.time);
+    for (let i = 0; i < 2; i++) resumed = stepWorld3D(doc, resumed);
+    expect(resumed.tallies?.has("done")).toBe(false);
+    resumed = stepWorld3D(doc, resumed);
+    expect(resumed.tallies?.get("done")).toBe(1);
+    expect(resumed.tallies?.get("starts")).toBe(1);
+    // A migration may remove the drive or adopt a save from a version without this clock.
+    expect(restoreProgress3D(doc, fresh(), { ...saved, ragdollTime: undefined }).time).toBe(FIXED_STEP_3D);
+    collider.ragdoll = { ...DEFAULT_RAGDOLL };
+    expect(restoreProgress3D(doc, fresh(), saved).time).toBe(FIXED_STEP_3D);
+});
+
 async function streamLevel({ doc, buffer, json }: ReturnType<typeof level>) {
     const dir = mkdtempSync(join(tmpdir(), "fogworks-ragdoll-"));
     try {
@@ -161,6 +213,45 @@ async function streamLevel({ doc, buffer, json }: ReturnType<typeof level>) {
         rmSync(dir, { recursive: true, force: true });
     }
 }
+
+test("a streamed powered hinge follows its clip within limits and continues at the same phase after load", async () => {
+    const scene = level("player", true);
+    const { collider } = scene;
+    collider.ragdoll = { ...DEFAULT_RAGDOLL, gravity: 0, drive: { ...DEFAULT_RAGDOLL_DRIVE } };
+    for (const bone of collider.bones) {
+        bone.center = { x: 0, y: 0, z: 0 };
+        bone.halfExtents = { x: .25, y: .25, z: .25 };
+    }
+    collider.bones[1].jointLimit = { axis: "z", swingDegrees: 0, twistMinDegrees: 0, twistMaxDegrees: 40 };
+    collider.bones[1].driveWeight = .8;
+    const { player, build } = await streamLevel(scene);
+    const actor = () => player.world!.bodies.get("player")!;
+    const twist = () => {
+        const [root, hand] = actor().ragdoll!.links!.map(({ turn }) => 360 * Math.atan2(turn[2], turn[3]) / Math.PI);
+        return hand - root;
+    };
+    try {
+        expect(await player.start()).toBe(true);
+        expect(actor().collider).toEqual(collider);
+        for (let tick = 0; tick <= 24; tick++) player.advance(tick * 1000 / 60);
+        const angle = twist();
+        expect(angle).toBeGreaterThan(1);
+        expect(angle).toBeLessThan(40);
+        const text = player.saveProgress(), savedTime = player.world!.time;
+        await expect(checkSaveCompatibility(build, text)).resolves.toMatchObject({ compatible: true, version: 7 });
+        for (let tick = 25; tick <= 54; tick++) player.advance(tick * 1000 / 60);
+        const expected = actor().ragdoll;
+        expect(twist()).toBeGreaterThan(angle);
+        expect(twist()).toBeLessThanOrEqual(40.0001);
+        expect(await player.restoreProgress(text)).toBe(true);
+        expect(player.world!.time).toBe(savedTime);
+        player.resume();
+        for (let tick = 0; tick <= 30; tick++) player.advance(tick * 1000 / 60);
+        expect(actor().ragdoll).toEqual(expected);
+    } finally {
+        player.stop();
+    }
+});
 
 test("a streamed player can push an opted-in ragdoll and resume its motion after loading a save", async () => {
     const scene = level("lever");

@@ -8,47 +8,16 @@ import { multiplyMat4 } from "../import/Gltf";
 import { bodyWorldMatrix3D, localDisplacement3D, worldDisplacement3D, worldShape } from "./BodyContact3D";
 import { convexContact3D, sphereConvexContact3D, type ConvexHull3D, type ContactSphere3D } from "./ConvexContact3D";
 import { ragdollInverse, type RagdollLink3D, type V3 as V, type Rotation as Q } from "./Ragdoll3D";
+import type { GltfPose } from "../import/GltfMotion";
+import { add, sub, scale, dot, cross, length, column, clamp, product, conjugate, rotate, turn, difference } from "./RagdollMath3D";
+import { angularJoint, applyMotor, limitRotation, type AngularJoint } from "./RagdollJoint3D";
 import type { Contact3D } from "./Collision3D";
 import type { Body3D } from "./World3D";
 
-const add = (a: V, b: V): V => [a[0]+b[0],a[1]+b[1],a[2]+b[2]];
-const sub = (a: V, b: V): V => [a[0]-b[0],a[1]-b[1],a[2]-b[2]];
-const scale = (a: V, k: number): V => [a[0]*k,a[1]*k,a[2]*k];
-const dot = (a: V, b: V) => a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
-const cross = (a: V, b: V): V => [a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
-const length = (a: V) => Math.sqrt(dot(a,a));
 const vector = (v: Vec3): V => [v.x,v.y,v.z];
 const xyz = ([x,y,z]: V): Vec3 => ({ x,y,z });
-const column = (m: number[], i: number): V => [m[i],m[i+1],m[i+2]];
 function point(m: number[], [x,y,z]: V): V {
     return [m[0]*x+m[4]*y+m[8]*z+m[12], m[1]*x+m[5]*y+m[9]*z+m[13], m[2]*x+m[6]*y+m[10]*z+m[14]];
-}
-function clamp(v: V, limit: number) {
-    const n = length(v);
-    return n > limit ? scale(v,limit/n) : v;
-}
-
-const conjugate = ([x,y,z,w]: Q): Q => [-x,-y,-z,w];
-function product([x,y,z,w]: Q, [a,b,c,d]: Q): Q {
-    const q: Q = [w*a+x*d+y*c-z*b,w*b+y*d+z*a-x*c,w*c+z*d+x*b-y*a,w*d-x*a-y*b-z*c];
-    const n = Math.hypot(...q);
-    return [q[0]/n,q[1]/n,q[2]/n,q[3]/n];
-}
-function rotate(q: Q, v: V): V {
-    const xyz: V = [q[0],q[1],q[2]];
-    const u = scale(cross(xyz,v),2);
-    return add(v,add(scale(u,q[3]),cross(xyz,u)));
-}
-function turn(q: Q, axis: V): Q {
-    const n = length(axis);
-    if (n < 1e-12) return q;
-    const [x,y,z] = scale(axis,Math.sin(n/2)/n);
-    return product([x,y,z,Math.cos(n/2)],q);
-}
-function difference(a: Q, b: Q, limit = 0): V {
-    const [x,y,z,w] = product(a,conjugate(b)), s = Math.hypot(x,y,z);
-    const angle = 2*Math.atan2(s,Math.abs(w));
-    return angle <= limit || s < 1e-12 ? [0,0,0] : scale([x,y,z],(angle-limit)*(w<0?-1:1)/s);
 }
 
 /** The original affine axes include all import, rig and ancestor scaling. Only the
@@ -68,7 +37,7 @@ interface Link {
     correction?: V;
     rotation?: Q;
 }
-interface Joint { child: Link; parent: Link; anchor: V }
+interface Joint extends AngularJoint<Link> { anchor: V }
 const delta = (b: Link) => product(b.q,conjugate(b.source.turn));
 function link(source: RagdollLink3D, box: BoneBox3D, model: number[]): Link {
     const basis = multiplyMat4(model,source.matrix);
@@ -91,9 +60,15 @@ function project(b: Link, arm: V, push: V) {
     b.p = add(b.p,push);
     b.q = turn(b.q,clamp(scale(cross(arm,push),b.invI),.4));
 }
-function connect({ child, parent, anchor }: Joint, limit: number) {
+function connect(joint: Joint, fixedRotation = false) {
+    const { child, parent, anchor } = joint;
     const a = rotate(delta(child),child.offset), b = rotate(delta(parent),anchor);
     const error = sub(add(parent.p,b),add(child.p,a));
+    if (fixedRotation) {
+        child.p = add(child.p,scale(error,.5));
+        parent.p = sub(parent.p,scale(error,.5));
+        return;
+    }
     const distance = length(error);
     if (distance > 1e-9) {
         const n = scale(error,1/distance);
@@ -101,14 +76,7 @@ function connect({ child, parent, anchor }: Joint, limit: number) {
         project(child,a,push);
         project(parent,b,scale(push,-1));
     }
-    // A ball joint has no preferred hinge axis. Constrain total relative swing
-    // and twist around the pose at activation, even for mirrored characters.
-    if (limit < Math.PI) {
-        const excess = difference(child.q,parent.q,limit);
-        const sum = child.invI + parent.invI;
-        child.q = turn(child.q,scale(excess,-child.invI/sum));
-        parent.q = turn(parent.q,scale(excess,parent.invI/sum));
-    }
+    limitRotation(joint);
 }
 
 interface Solid { min: V; max: V; hull?: ConvexHull3D; sphere?: ContactSphere3D }
@@ -151,7 +119,7 @@ function boxHull(p: V, [x,y,z]: V[], sphere: boolean): ConvexHull3D {
 function bounds(axes: V[]) {
     return [0,1,2].map(k => Math.abs(axes[0][k])+Math.abs(axes[1][k])+Math.abs(axes[2][k])) as V;
 }
-function collide(b: Link, solid: Solid) {
+function collide(b: Link, solid: Solid, fixedRotation = false) {
     const q = delta(b), axes = b.axes.map(a => rotate(q,a));
     const extent = bounds(axes);
     if (!nearby(solid,b.p,extent)) return;
@@ -165,8 +133,9 @@ function collide(b: Link, solid: Solid) {
         const d = dot(n,axis);
         if (Math.abs(d) > 1e-6*length(axis)) r = add(r,scale(axis,d>0?-1:1));
     }
-    const push = hit.depth / weight(b,r,n);
-    project(b,r,scale(n,push));
+    const push = fixedRotation ? hit.depth : hit.depth / weight(b,r,n);
+    if (fixedRotation) b.p = add(b.p,scale(n,push));
+    else project(b,r,scale(n,push));
     b.contact = { n,r,push:push+(b.contact?.push ?? 0) };
 }
 function friction(b: Link, dt: number) {
@@ -185,8 +154,8 @@ function friction(b: Link, dt: number) {
     }
 }
 
-function prepare(bodies: ReadonlyMap<string,Body3D>, body: Body3D, walls: Solid[],
-                 imported: readonly number[] | undefined, dt: number, restitution: number) {
+function prepare(bodies: ReadonlyMap<string,Body3D>, actor: RagdollActor3D, walls: Solid[], dt: number, diagnostics: string[]) {
+    const { body, imported, restitution, target } = actor;
     const state = body.ragdoll, collider = body.collider;
     if (!state?.links || collider?.kind !== "bones" || !collider.ragdoll) throw new Error("Missing ragdoll pose.");
     const world = bodyWorldMatrix3D(bodies,body);
@@ -198,11 +167,13 @@ function prepare(bodies: ReadonlyMap<string,Body3D>, body: Body3D, walls: Solid[
     const joints: Joint[] = [];
     let steps = 1;
     const min: V = [Infinity,Infinity,Infinity], max: V = [-Infinity,-Infinity,-Infinity];
-    for (const child of links) {
+    let invalid = false;
+    for (const [i,child] of links.entries()) {
         const s = child.source;
         if (s.parent !== null) {
             const parent = byId.get(s.parent)!;
-            joints.push({ child,parent,anchor:sub(point(parent.basis,s.anchor),parent.p) });
+            const angular = angularJoint(child,parent,boxes[i],collider.ragdoll,target,() => { invalid = true; });
+            joints.push({ ...angular,anchor:sub(point(parent.basis,s.anchor),parent.p) });
         }
         const travel = (length(child.v) + collider.ragdoll.gravity*dt)*dt;
         const r = child.radius + travel;
@@ -216,8 +187,22 @@ function prepare(bodies: ReadonlyMap<string,Body3D>, body: Body3D, walls: Solid[
             steps = Math.max(steps, travelSteps(child,child.v,collider.ragdoll.gravity,dt));
         }
     }
+    if (invalid && diagnostics.length<32) diagnostics.push(body.nodeId + ": skipped invalid ragdoll drive target.");
     const nearbyWalls = walls.filter(w => w.max.every((x,k) => x >= min[k] && w.min[k] <= max[k]));
-    return { body, links, joints, steps, boxes, settings: collider.ragdoll, restitution, walls:nearbyWalls, imported, inverse };
+    // A glTF node index need not follow its parent. Visit roots first when
+    // closing any residual angular errors left by the last contact iteration.
+    const ordered: Joint[] = [];
+    if (joints.some(j => j.motor || typeof j.limit !== "number")) {
+        const pending = new Map(joints.map(j => [j.child,j]));
+        function collect(joint: Joint) {
+            if (!pending.delete(joint.child)) return;
+            const ancestor = pending.get(joint.parent);
+            if (ancestor) collect(ancestor);
+            ordered.push(joint);
+        }
+        joints.forEach(collect);
+    }
+    return { body, links, joints, ordered, steps, boxes, settings: collider.ragdoll, restitution, walls:nearbyWalls, imported, inverse };
 }
 type Rig = ReturnType<typeof prepare>;
 function travelSteps(child: Link, velocity: V, gravity: number, dt: number) {
@@ -374,13 +359,17 @@ function arm(axes: V[], n: V, toward: V): V {
     }
     return r;
 }
-function split(b: Link, r: V, amount: V) {
+function split(b: Link, r: V, amount: V, fixedRotation: boolean) {
+    b.correction = add(b.correction ?? zero,amount);
+    if (fixedRotation) {
+        b.p = add(b.p,amount);
+        return;
+    }
     const before = b.q;
     project(b,r,amount);
-    b.correction = add(b.correction ?? zero,amount);
     b.rotation = product(product(b.q,conjugate(before)),b.rotation ?? [0,0,0,1]);
 }
-function pairContact(pair: Pair) {
+function pairContact(pair: Pair, fixedRotation = false) {
     const { a,b } = pair;
     const qa = delta(a), axes = a.axes.map(x => rotate(qa,x)), extent = bounds(axes);
     let hit: Contact3D | null = null, other = zero, r = zero;
@@ -410,10 +399,10 @@ function pairContact(pair: Pair) {
         if (!hit) return;
     }
     const n = hit.normal;
-    const mass = weight(a,r,n)+("source" in b ? weight(b,other,n) : 1);
+    const mass = fixedRotation ? 2 : weight(a,r,n)+("source" in b ? weight(b,other,n) : 1);
     const push = scale(n,hit.depth/mass);
-    split(a,r,push);
-    if ("source" in b) split(b,other,scale(push,-1));
+    split(a,r,push,fixedRotation);
+    if ("source" in b) split(b,other,scale(push,-1),fixedRotation);
     else b.p = sub(b.p,push);
     const speed = dot(sub(add(a.v,cross(a.w,r)),"source" in b ? add(b.v,cross(b.w,other)) : b.v),n);
     pair.hit = { n,arm:r,other,bounce:pair.restitution*Math.max(0,-speed) };
@@ -448,7 +437,9 @@ function integrate(group: Island, dt: number, guard: (m: Mover)=>void) {
     const { rigs, movers, pairs } = group;
     const previous = new Map<Link,{p:V;q:Q}>();
     let energy = 0;
-    for (const { settings, links } of rigs) {
+    for (const { settings, links, joints } of rigs) {
+        // Account for work supplied by active motors in the island energy budget.
+        if (settings.drive) for (const joint of joints) applyMotor(joint,dt);
         const decay = Math.exp(-settings.damping*dt);
         for (const b of links) {
             previous.set(b,{p:b.p,q:b.q});
@@ -468,14 +459,23 @@ function integrate(group: Island, dt: number, guard: (m: Mover)=>void) {
         guard(b);
     }
     for (const pair of pairs) pair.hit = undefined;
-    for (let pass=0;pass<8;pass++) {
-        for (const { joints, settings } of rigs) {
-            const limit = settings.limitDegrees*Math.PI/180;
-            for (let i=0;i<joints.length;i++) connect(joints[pass%2 ? joints.length-1-i : i],limit);
+    for (let pass=0;pass<12;pass++) {
+        // Correct residual angles once, then keep them fixed while relaxing
+        // pivots and contacts displaced by the final orientation change.
+        if (pass===8) {
+            let changed = false;
+            for (const { ordered } of rigs) {
+                for (const joint of ordered) if (limitRotation(joint,true)) changed = true;
+            }
+            if (!changed) break;
         }
-        for (const pair of pairs) pairContact(pair);
+        const fixed = pass>=8;
+        for (const { joints } of rigs) {
+            for (let i=0;i<joints.length;i++) connect(joints[pass%2 ? joints.length-1-i : i],fixed);
+        }
+        for (const pair of pairs) pairContact(pair,fixed);
         for (const { links, walls } of rigs) {
-            for (const b of links) for (const solid of walls) if (nearby(solid,b.p,[b.radius,b.radius,b.radius])) collide(b,solid);
+            for (const b of links) for (const solid of walls) if (nearby(solid,b.p,[b.radius,b.radius,b.radius])) collide(b,solid,fixed);
         }
         for (const b of movers) guard(b);
     }
@@ -505,6 +505,7 @@ export interface RagdollActor3D {
     body: Body3D;
     restitution: number;
     imported?: readonly number[];
+    target?: GltfPose;
     extent?: number;
     trigger?: boolean;
 }
@@ -516,11 +517,13 @@ export function solveRagdolls3D(bodies: Map<string,Body3D>, actors: RagdollActor
     const rigs: Rig[] = [], movers: Mover[] = [];
     const moved = new Set<string>(), contacts = new Set<string>();
     let walls: Solid[] | undefined;
-    for (const { body, imported, restitution, trigger } of actors) if (body.ragdoll?.links) {
+    for (const actor of actors) {
+        const { body, trigger } = actor;
+        if (!body.ragdoll?.links) continue;
         moved.add(body.nodeId);
         try {
             walls ??= prepareSolids(bodies,statics);
-            const rig = prepare(bodies,body,walls,imported,dt,restitution);
+            const rig = prepare(bodies,actor,walls,dt,diagnostics);
             if (trigger) rig.settings = { ...rig.settings, dynamicContacts:false };
             rigs.push(rig);
         } catch (error) {

@@ -652,7 +652,8 @@ Preferences stay local to the browser storage available to the player.
 - Restart reloads the entry. Stop releases the session/GPU resources; Start creates a fresh run.
 - Set checkpoint and Respawn preserve runtime changes on the current level.
   Save progress and Load progress use a versioned, package-bound slot. Restore
-  leaves the 3D player paused for Resume. See [save limits](GAMEPLAY-FOUNDATIONS.md).
+  leaves the 3D player paused for Resume. A level with an [active ragdoll](3D-FOUNDATION.md#follow-animation-with-active-ragdolls)
+  retains its simulation time along with the physical pose. See [save limits](GAMEPLAY-FOUNDATIONS.md).
 - Blur or visibility loss clears held input and pauses. Choose **Resume**, release the
   buttons and center the stick before moving again. Hidden-page startup also begins paused.
 - Typed level transitions load automatically. A load failure preserves the prior world and frame,
