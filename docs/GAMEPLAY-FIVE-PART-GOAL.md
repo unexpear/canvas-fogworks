@@ -32,7 +32,8 @@ let the gamepad return to neutral before pressing again.
 The 3D runtime checks fast motion near obstacles in bounded steps.
 Schema 98 adds [per-bone LOD overrides](3D-FOUNDATION.md#override-individual-bones).
 [Active ragdolls](3D-FOUNDATION.md#ragdoll-physics) retain the full skeleton
-at every distance so rendering and collision share a pose. Schema 99
+at every distance. [Visual blending](3D-FOUNDATION.md#blend-physics-and-get-back-up)
+can soften the transition without weakening impacts. Schema 99
 allows non-adjacent limbs to collide and exchange momentum with movers. See
 [gameplay foundations](GAMEPLAY-FOUNDATIONS.md) for the limits.
 
@@ -215,8 +216,8 @@ Acceptance:
 
 Player-progress v6 stores visited levels and game-scoped values. 3D saves use
 v7 when any saved level contains a ragdoll, preserving its activation state,
-pose and velocities. A level with a driven rig also records its simulation
-time. Test a mid-fall restore and a [powered hinge](3D-FOUNDATION.md#set-limits-for-individual-joints)
+pose, velocities and get-up progress. Driven and blended rigs also record
+level time. Test a mid-fall restore and a [powered hinge](3D-FOUNDATION.md#set-limits-for-individual-joints)
 against the packaged rig.
 An explicit migration list can adopt those saves onto a later content hash. `npm run test:progress-crash`
 kills the progress writer at partial-write, flush, pre-rename, post-rename and directory-fsync, then

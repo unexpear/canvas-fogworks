@@ -8,7 +8,7 @@ import React from "react";
 import { Node } from "../core/document/Node";
 import { Asset3D, Collider3D, Light3D, Spatial3D, SPATIAL_3D_VALUE_MAX, Vec3 } from "../core/document/Spatial3D";
 import {
-    BoneBox3D, BoneCollider3D, boneColliderError, DEFAULT_RAGDOLL, DEFAULT_RAGDOLL_DRIVE, RAGDOLL_DRIVE_MAX,
+    BoneBox3D, BoneCollider3D, boneColliderError, DEFAULT_RAGDOLL, DEFAULT_RAGDOLL_DRIVE, DEFAULT_RAGDOLL_GET_UP, RAGDOLL_DRIVE_MAX,
     jointSettingsError, nearestEnabledJoint, ragdollSettingsError, RagdollJointLimit, RagdollSettings
 } from "../core/geometry/BoneCollision3D";
 import { fitMeshCollider3D } from "../core/geometry/MeshCollision3D";
@@ -85,12 +85,86 @@ function RagdollNumber({ label, value, min = 0, max, wide, change }: {
     </label>;
 }
 
-function RagdollFields({ settings, apply }: { settings: RagdollSettings; apply(next: RagdollSettings): void }) {
+function RagdollBlendFields({ draft, motion, change }: {
+    draft: RagdollSettings; motion?: MeshAsset3D["motion"]; change(settings: RagdollSettings): void;
+}) {
+    const { blendIn = 0, blendWeight = 1, getUp } = draft;
+    const lastGetUp = React.useRef(getUp ?? DEFAULT_RAGDOLL_GET_UP);
+    const setBlend = (key: "blendIn" | "blendWeight", value: number) => {
+        const next = { ...draft };
+        if (value === (key === "blendIn" ? 0 : 1)) delete next[key];
+        else next[key] = value;
+        change(next);
+    };
+    const clipPicker = (key: "clip" | "faceDownClip", label: string, fallback: string) => {
+        if (!getUp) return null;
+        const selected = getUp[key], clips = motion?.clips ?? [];
+        const missing = selected !== undefined && !clips[selected];
+        return <label style={labelStyle}>{label}
+            <select style={selectStyle} aria-label={label} value={selected ?? ""} onChange={e => {
+                const recovery = { ...getUp };
+                if (e.target.value === "") {
+                    delete recovery[key];
+                    if (key === "clip") delete recovery.faceDownClip;
+                } else recovery[key] = Number(e.target.value);
+                change({ ...draft, getUp: recovery });
+            }}>
+                <option value="">{fallback}</option>
+                {missing && <option disabled value={selected}>Missing clip · {selected}</option>}
+                {clips.map((clip, index) => <option key={index} value={index}>{clip.name} · {index}</option>)}
+            </select>
+            {missing && <small role="alert" style={{ color: "#ffc298" }}>
+                {!motion ? "Reload the model to check this clip."
+                    : key === "faceDownClip" && getUp.clip !== undefined && clips[getUp.clip]
+                        ? "Clip unavailable. Play uses the get-up clip."
+                        : "Clip unavailable. Play returns directly to animation for this pose."}
+            </small>}
+        </label>;
+    };
+    return <Section title="Ragdoll blending">
+        <div style={gridStyle}>
+            <RagdollNumber label="Blend in (s)" value={blendIn} max={60} change={v => setBlend("blendIn", v)} />
+            <RagdollNumber label="Physics weight" value={blendWeight} max={1} change={v => setBlend("blendWeight", v)} />
+        </div>
+        <small>0 shows animation, 1 shows physics. Collisions follow the simulated boxes.</small>
+        <label style={labelStyle}>
+            <input type="checkbox" aria-label="Automatic get-up" checked={!!getUp} onChange={e => {
+                const next = { ...draft };
+                if (e.target.checked) next.getUp = { ...lastGetUp.current };
+                else if (getUp) {
+                    lastGetUp.current = getUp;
+                    delete next.getUp;
+                }
+                change(next);
+            }} /> Automatic get-up
+        </label>
+        {getUp && <>
+            <div style={gridStyle}>
+                <RagdollNumber label="Get up after (s)" value={getUp.after} max={3600}
+                    change={after => change({ ...draft, getUp: { ...getUp, after } })} />
+                <RagdollNumber label="Blend (s)" value={getUp.blend} max={60}
+                    change={blend => change({ ...draft, getUp: { ...getUp, blend } })} />
+            </div>
+            {clipPicker("clip", "Get-up clip", "Return to animation")}
+            {getUp.clip !== undefined && <>
+                {clipPicker("faceDownClip", "Face-down clip", "Use get-up clip")}
+                <small>The clip plays once with a blend at each end. The alternate plays when the root bone’s +Z axis points down. </small>
+            </>}
+            <small>Timing starts when physics takes over. After recovery, a velocity command triggers another fall.</small>
+        </>}
+    </Section>;
+}
+
+function RagdollFields({ settings, motion, apply }: {
+    settings: RagdollSettings; motion?: MeshAsset3D["motion"]; apply(next: RagdollSettings): void;
+}) {
     const [draft, setDraft] = React.useState(settings);
     const lastDrive = React.useRef(settings.drive ?? DEFAULT_RAGDOLL_DRIVE);
     const drive = draft.drive;
     const error = ragdollSettingsError(draft);
     const dirty = ragdollInputs.some(([key]) => settings[key] !== draft[key]) || !!settings.onVelocity !== !!draft.onVelocity ||
+        (settings.blendIn ?? 0) !== (draft.blendIn ?? 0) || (settings.blendWeight ?? 1) !== (draft.blendWeight ?? 1) ||
+        (["after", "blend", "clip", "faceDownClip"] as const).some(key => settings.getUp?.[key] !== draft.getUp?.[key]) ||
         driveInputs.some(([key]) => settings.drive?.[key] !== drive?.[key]) ||
         ragdollContacts.some(([key]) => !!settings[key] !== !!draft[key]);
     return <>
@@ -133,6 +207,7 @@ function RagdollFields({ settings, apply }: { settings: RagdollSettings; apply(n
             </label>
             {draft[key] && <small>{hint}</small>}
         </div>)}
+        <RagdollBlendFields draft={draft} motion={motion} change={setDraft} />
         {error && <small role="alert" style={{ color: "#ffc298" }}>{error}</small>}
         <button type="button" style={selectStyle} disabled={!dirty || !!error} onClick={() => apply(draft)}>Apply ragdoll settings</button>
         <small>Play simulates enabled boxes with the full skeleton at all distances.</small>
@@ -255,7 +330,7 @@ function BoneBoxFields({ collider, motion, write }: {
         <label style={labelStyle}><input type="checkbox" aria-label="Ragdoll physics" checked={!!collider.ragdoll}
             onChange={e => write(e.target.checked ? { ...collider, ragdoll: { ...DEFAULT_RAGDOLL } }
                 : { kind: "bones", bones: collider.bones })} /> Ragdoll physics</label>
-        {collider.ragdoll && <RagdollFields key={JSON.stringify(collider.ragdoll)} settings={collider.ragdoll}
+        {collider.ragdoll && <RagdollFields key={JSON.stringify(collider.ragdoll)} settings={collider.ragdoll} motion={motion}
             apply={ragdoll => write({ ...collider, ragdoll })} />}
         {collider.ragdoll && <div style={{ overflowWrap: "anywhere" }}>
             <JointFields key={JSON.stringify([bone.joint, bone.name, bone.jointLimit, bone.driveWeight])}

@@ -38,3 +38,31 @@ export function difference(a: Q, b: Q, limit = 0): V {
     const angle = 2*Math.atan2(s,Math.abs(w));
     return angle <= limit || s < 1e-12 ? [0,0,0] : scale([x,y,z],(angle-limit)*(w<0?-1:1)/s);
 }
+
+function unit(v: V): V {
+    const n = length(v);
+    if (!(n>0) || !Number.isFinite(n)) throw new Error("Invalid ragdoll drive basis.");
+    return scale(v,1/n);
+}
+
+/** Orthonormalize with the chosen hinge axis first. Keep the third axis
+ * reflected on mirrored rigs, including mirrors above the imported skeleton. */
+export function frame(m: number[], k: number) {
+    const x = unit(column(m,k*4)), tangent = unit(column(m,((k+1)%3)*4));
+    const normal = cross(x,tangent);
+    const det = dot(normal,unit(column(m,((k+2)%3)*4)));
+    if (!(Math.abs(det)>1e-10)) throw new Error("Collapsed ragdoll drive basis.");
+    const z = unit(normal), sign = Math.sign(det);
+    return { x, y:cross(z,x), z:scale(z,sign), sign };
+}
+
+/** Shortest rotation mapping one orthonormal basis to another. */
+export function frameRotation(world: ReturnType<typeof frame>, x: V, y: V): Q {
+    const identity: Q = [0,0,0,1];
+    const axis = cross(world.x,x), n = length(axis);
+    const cosine = dot(world.x,x);
+    const swing = n>1e-12 ? turn(identity,scale(axis,Math.atan2(n,cosine)/n)) :
+        cosine<0 ? turn(identity,scale(world.y,Math.PI)) : identity;
+    const tangent = rotate(swing,world.y);
+    return turn(swing,scale(x,Math.atan2(dot(x,cross(tangent,y)),dot(tangent,y))));
+}

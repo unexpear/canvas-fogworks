@@ -53,6 +53,55 @@ async function checksums(directory, version) {
     return lines.join("");
 }
 
+/** Bind the exact notes, optional signatures and checksums to an output of the
+ * verification job. A modified or incomplete manifest must never reach GitHub. */
+function readManifest(directory, version, signed) {
+    const entries = fs.readdirSync(directory);
+    const names = ["NOTES.md","SHA256SUMS"];
+    if (signed) names.push(...[...filenames(version).slice(1),"SHA256SUMS"].map(name => name + ".asc"));
+    if (entries.length !== names.length || !names.every(name => entries.includes(name)))
+        throw new Error("Unexpected or incomplete release manifest.");
+    const hash = createHash("sha256");
+    const files = new Map();
+    for (const name of names) {
+        const file = path.join(directory,name), stat = fs.lstatSync(file);
+        if (!stat.isFile() || !stat.size || stat.size > 128 * 1024) throw new Error("Invalid manifest file " + name);
+        const bytes = fs.readFileSync(file);
+        hash.update(name + "\0" + bytes.length + "\0").update(bytes);
+        files.set(name,bytes);
+    }
+    return { files, digest:hash.digest("hex") };
+}
+
+function signingPolicy(env) {
+    const published = env.GITHUB_EVENT_NAME === "push";
+    function signed(platform, pin, length) {
+        const enabled = (env[platform + "_SIGNING_ENABLED"] || "false").toLowerCase();
+        const status = env[platform + "_SIGNED"];
+        if (!["true","false"].includes(enabled) || status !== String(published && enabled === "true"))
+            throw new Error("Unexpected " + platform + " signing status. Check the signing configuration.");
+        if (status !== "true") return;
+        if (!pin || pin.length !== length || !/^[0-9a-f]+$/i.test(pin))
+            throw new Error("Missing or invalid " + platform + " signing fingerprint.");
+        return pin.toUpperCase();
+    }
+    const windows = signed("WINDOWS",env.WINDOWS_CERTIFICATE_SHA256,64);
+    const linux = signed("LINUX",env.LINUX_SIGNING_FINGERPRINT,40);
+    const lines = [
+        windows ? "Windows uses Authenticode with certificate SHA-256 `" + windows + "`." : "The Windows installer has no Authenticode signature.",
+        linux ? "Linux downloads and `SHA256SUMS` have detached OpenPGP signatures (`.asc`). Verify signing fingerprint `" + linux + "` against a trusted source."
+            : "Linux downloads have no detached OpenPGP signatures."
+    ];
+    if (published) lines.push("Check the signed build provenance for a package or `SHA256SUMS` with `gh attestation verify FILE --repo " +
+        env.GITHUB_REPOSITORY + " --source-ref refs/tags/" + env.RELEASE_TAG + "`.");
+    return { linux:!!linux, text:lines.join("\n\n") };
+}
+
+function writeNotes(version, signing) {
+    const notes = fs.readFileSync("build/release-notes.md","utf8");
+    fs.writeFileSync("release/manifest/NOTES.md",notes.replaceAll("@VERSION@",version).replace("@SIGNING@",signing));
+}
+
 async function main(command) {
     const version = versionFromTag(process.env.RELEASE_TAG);
     const directory = "release/artifacts";
@@ -68,12 +117,18 @@ async function main(command) {
             const sums = await checksums(directory, version);
             fs.mkdirSync("release/manifest", { recursive: true });
             fs.writeFileSync("release/manifest/SHA256SUMS", sums);
-            const notes = fs.readFileSync("build/release-notes.md", "utf8");
-            fs.writeFileSync("release/manifest/NOTES.md", notes.replaceAll("@VERSION@", version));
+            writeNotes(version,"Local verification only. Signing has not been checked.");
             fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\n`);
             break;
         }
-        default: throw new Error("Expected stamp, windows or verify");
+        case "seal": {
+            const policy = signingPolicy(process.env);
+            writeNotes(version,policy.text);
+            const manifest = readManifest("release/manifest",version,policy.linux);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `digest=${manifest.digest}\n`);
+            break;
+        }
+        default: throw new Error("Expected stamp, windows, verify or seal");
     }
 }
 
@@ -82,4 +137,4 @@ if (require.main === module) main(process.argv[2]).catch(error => {
     process.exitCode = 1;
 });
 
-module.exports = { versionFromTag, stamp, filenames, checksums };
+module.exports = { versionFromTag, stamp, filenames, checksums, signingPolicy, readManifest };

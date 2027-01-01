@@ -173,7 +173,9 @@ editor bindings or template library.
 3D saves use **v7** whenever the current or a visited level has a waiting,
 delayed or active ragdoll. Loading preserves the trigger state, remaining delay
 and any simulated pose and velocities. Levels with [active motors](3D-FOUNDATION.md#follow-animation-with-active-ragdolls)
-also retain their simulation time so a moving target resumes in phase.
+or [ragdoll blending](3D-FOUNDATION.md#blend-physics-and-get-back-up)
+also retain simulation time. A save during get-up keeps the selected clip
+and the pose it started from, including during a campaign level change.
 **Respawn** still
 returns the player to the checkpoint. Other runs use v5 for one level
 or v6 for a campaign.

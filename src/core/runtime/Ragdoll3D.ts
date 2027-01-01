@@ -24,6 +24,10 @@ export interface RagdollState3D {
     waiting: boolean;
     remaining: number;
     links?: readonly RagdollLink3D[];
+    /** Only timed rigs need a physics clock. */
+    elapsed?: number;
+    /** Frozen handoff pose. Physics relinquishes control during the one-shot. */
+    recovery?: { time: number; clip?: number; from: readonly RagdollLink3D[] };
 }
 
 /** A render projection only. A Symbol survives spatial spreads without becoming a document field. */
@@ -60,18 +64,34 @@ export function readRagdoll3D(value: unknown, collider?: Collider3D | null): Rag
     if (value === undefined) return;
     const s = value as RagdollState3D;
     const rig = collider?.kind === "bones" ? collider : null;
-    if (!fields(s, ["remaining","waiting",...(s?.links === undefined ? [] : ["links"])]) ||
+    const settings = rig?.ragdoll;
+    const recovery = s?.recovery;
+    const optional = (key: "links" | "elapsed" | "recovery") => s?.[key] === undefined ? [] : [key];
+    if (!fields(s, ["remaining","waiting",...optional("links"),...optional("elapsed"),...optional("recovery")]) ||
         typeof s.waiting !== "boolean" || !Number.isFinite(s.remaining) || s.remaining < 0 || s.remaining > 3600 ||
-        (collider !== undefined && (!rig?.ragdoll || s.remaining > rig.ragdoll.delay ||
-            (s.waiting && (!rig.ragdoll.onVelocity || s.remaining !== rig.ragdoll.delay))))) {
+        (collider !== undefined && (!settings || s.remaining > settings.delay ||
+            (s.waiting && ((!settings.onVelocity && !settings.getUp) || s.remaining !== settings.delay))))) {
         throw new Error("Invalid ragdoll state or incompatible settings.");
     }
-    if (s.links === undefined) return { remaining: s.remaining, waiting: s.waiting };
+    if (s.elapsed !== undefined && (!s.links || !Number.isFinite(s.elapsed) || s.elapsed < 0 ||
+        s.elapsed > (settings ? (settings.getUp?.after ?? settings.blendIn ?? 0) : 3600))) {
+        throw new Error("Invalid ragdoll physics clock.");
+    }
+    if (recovery !== undefined) {
+        if (s.links !== undefined || !fields(recovery, ["time","from",...(recovery?.clip === undefined ? [] : ["clip"])]) ||
+            !Number.isFinite(recovery.time) || recovery.time < 0 || recovery.time > 1e9 ||
+            (recovery.clip !== undefined && (!Number.isInteger(recovery.clip) || recovery.clip < 0 || recovery.clip >= 256)) ||
+            (settings && (!settings.getUp || (recovery.clip !== undefined &&
+                recovery.clip !== settings.getUp.clip && recovery.clip !== settings.getUp.faceDownClip)))) {
+            throw new Error("Invalid ragdoll recovery.");
+        }
+    } else if (s.links === undefined) return { remaining: s.remaining, waiting: s.waiting };
+    const sources = recovery ? recovery.from : s.links;
     const active = rig?.bones.filter(box => !box.disabled);
-    if (s.waiting || s.remaining !== 0 || !Array.isArray(s.links) || !s.links.length || s.links.length > MAX_BONE_BOXES ||
-        (active && s.links.length !== active.length)) throw new Error("Incompatible ragdoll link count.");
+    if (s.waiting || s.remaining !== 0 || !Array.isArray(sources) || !sources.length || sources.length > MAX_BONE_BOXES ||
+        (active && sources.length !== active.length)) throw new Error("Incompatible ragdoll link count.");
     const parents = new Map<number, number | null>();
-    const links = Array.from(s.links, (l: RagdollLink3D, i): RagdollLink3D => {
+    const links = Array.from(sources, (l: RagdollLink3D, i): RagdollLink3D => {
         if (!fields(l, ["joint","parent","anchor","matrix","turn","velocity","spin"]) ||
             !Number.isInteger(l.joint) || l.joint < 0 || l.joint >= 4096 || parents.has(l.joint) ||
             (active && active[i].joint !== l.joint) || !numbers(l.anchor,3) || !numbers(l.turn,4) ||
@@ -89,7 +109,8 @@ export function readRagdoll3D(value: unknown, collider?: Collider3D | null): Rag
             at = parents.get(at)!;
         }
     }
-    return { remaining: 0, waiting: false, links };
+    return recovery ? { remaining:0, waiting:false, recovery:{ ...recovery, from:links } }
+        : { remaining:0, waiting:false, links, ...(s.elapsed !== undefined && { elapsed:s.elapsed }) };
 }
 
 export function ragdollMatchesRig(state: RagdollState3D, collider: Collider3D | null, motion?: GltfMotion): boolean {
@@ -97,9 +118,17 @@ export function ragdollMatchesRig(state: RagdollState3D, collider: Collider3D | 
     const boxes = collider.bones.filter(box => !box.disabled);
     const enabled = new Set(boxes.map(box => box.joint));
     const joints = new Set(motion.skins.flatMap(skin => skin.joints));
-    return (!state.links || state.links.length === boxes.length) && boxes.every(({ joint, name }, i) =>
-        joints.has(joint) && jointName(motion,joint) === name && (!state.links ||
-            (state.links[i].joint === joint && state.links[i].parent === nearestEnabledJoint(joint,motion,enabled))));
+    const links = state.links ?? state.recovery?.from;
+    const r = state.recovery, getUp = collider.ragdoll.getUp;
+    if (r) {
+        if (!getUp) return false;
+        const clip = r.clip === undefined ? undefined : motion.clips[r.clip];
+        if (r.clip !== undefined && !clip) return false;
+        if (r.time >= (clip ? clip.duration + 2*getUp.blend : getUp.blend)) return false;
+    }
+    return (!links || links.length === boxes.length) && boxes.every(({ joint, name }, i) =>
+        joints.has(joint) && jointName(motion,joint) === name && (!links ||
+            (links[i].joint === joint && links[i].parent === nearestEnabledJoint(joint,motion,enabled))));
 }
 
 /** Activate at the current animation pose, skipping disabled and unweighted ancestors. */
@@ -119,6 +148,7 @@ export function startRagdoll3D(collider: BoneCollider3D, motion: GltfMotion, pos
 
 /** A velocity command arms delayed ragdolls and can redirect an already falling actor. */
 export function commandRagdoll3D(state: RagdollState3D, change: Vec3): RagdollState3D {
+    if (state.recovery) return { waiting:false, remaining:0 };
     if (!state.links) return { ...state, waiting: false };
     return { ...state, links: state.links.map(l => ({ ...l, velocity:[
         l.velocity[0]+change.x, l.velocity[1]+change.y, l.velocity[2]+change.z

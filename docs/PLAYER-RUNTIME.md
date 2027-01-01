@@ -30,7 +30,9 @@ In 3D, the host supplies decoded mesh motion to the simulation when creating
 or restoring the world. The player derives reduced palettes from model import
 settings, including schema 98 [per-bone overrides](3D-FOUNDATION.md#override-individual-bones).
 Bone collision samples the full rig. [Active ragdolls](3D-FOUNDATION.md#ragdoll-physics)
-use the simulated joints for both skinning and contacts at every distance.
+keep full-resolution collision at every distance. During the fall,
+[visual weight](3D-FOUNDATION.md#blend-physics-and-get-back-up) can mix
+animation into the skin. During get-up the boxes follow the recovery pose.
 Each placement has its own pose, even when several actors share a mesh.
 
 A spawned hierarchy occupies consecutive records in the existing progress format.
@@ -235,10 +237,13 @@ for supported inputs and the limits of build-only reports.
 3D progress v7 preserves ragdoll activation, poses and velocities even in
 visited levels. Restoring an active pose requires matching enabled joints
 and parent links. An incompatible pose fails before the session switches.
-For a level with a driven rig, `ragdollTime` restores the simulation clock
-before the player samples motor targets and rebases behavior delays.
-Older v7 saves still work without this field. A save does not retain an
-in-progress clip transition or a fraction of a physics tick.
+For a level with a driven or blended rig, `ragdollTime` restores the simulation
+clock before the player samples animation and rebases behavior delays.
+Older v7 saves still work without this field. Timed poses save physics
+elapsed time or a recovery record with the frozen starting pose, selected
+clip and recovery time. Restoring checks the enabled hierarchy, selected
+clip and available duration. Ordinary clip changes and fractions of a
+physics tick remain transient.
 
 ## Verification and next work
 

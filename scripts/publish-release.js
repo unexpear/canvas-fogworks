@@ -6,7 +6,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { createHash } = require("node:crypto");
 const { setTimeout: sleep } = require("node:timers/promises");
-const { versionFromTag, filenames, checksums } = require("./release");
+const { versionFromTag, filenames, checksums, readManifest } = require("./release");
 
 const attempts = 5;
 const bot = "github-actions[bot]";
@@ -20,24 +20,24 @@ class Retry extends Error {
 }
 
 // Recompute the entire manifest, including the names, before making any requests.
-async function readBuild(directory, version) {
+async function readBuild(directory, version, manifestDigest) {
     const downloads = path.join(directory, "downloads");
     const sums = await checksums(downloads, version);
-    const read = name => {
-        const file = path.join(directory, "manifest", name);
-        const stat = fs.lstatSync(file);
-        if (!stat.isFile() || !stat.size || stat.size > 128 * 1024) throw new Error("Invalid manifest file " + name);
-        return fs.readFileSync(file, "utf8");
-    };
-    if (sums !== read("SHA256SUMS")) throw new Error("Release files do not match the verified manifest.");
+    const folder = path.join(directory, "manifest");
+    const signed = fs.existsSync(path.join(folder, "SHA256SUMS.asc"));
+    const manifest = readManifest(folder,version,signed);
+    if (manifest.digest !== manifestDigest) throw new Error("Release manifest changed after verification.");
+    if (sums !== manifest.files.get("SHA256SUMS").toString("utf8"))
+        throw new Error("Release files do not match the verified manifest.");
     const lines = sums.split("\n");
     const files = new Map(filenames(version).map((name, i) => {
         const file = path.join(downloads, name);
         return [name, { file, size: fs.statSync(file).size, digest: "sha256:" + lines[i].slice(0, 64) }];
     }));
-    files.set("SHA256SUMS", { file: path.join(directory, "manifest", "SHA256SUMS"),
-        size: Buffer.byteLength(sums), digest: digest(sums) });
-    return { files, notes: read("NOTES.md") };
+    for (const [name,bytes] of manifest.files) {
+        if (name !== "NOTES.md") files.set(name, { file:path.join(folder,name), size:bytes.length, digest:digest(bytes) });
+    }
+    return { files, notes:manifest.files.get("NOTES.md").toString("utf8") };
 }
 
 function retryDelay(response) {
@@ -105,11 +105,11 @@ function checkAssets(release, files) {
     return { seen, starters };
 }
 
-async function publishRelease({ repo, token, tag, commit, version, directory = ".", request = fetch,
+async function publishRelease({ repo, token, tag, commit, version, manifestDigest, directory = ".", request = fetch,
     delay = sleep, log = console.log }) {
     if (!token || !/^[\w.-]+\/[\w.-]+$/.test(repo) || !/^[a-f0-9]{40}$/.test(commit) ||
         versionFromTag(tag) !== version) throw new Error("Invalid release inputs.");
-    const { files, notes } = await readBuild(directory, version);
+    const { files, notes } = await readBuild(directory, version, manifestDigest);
     const api = github(repo, token, request);
     const name = "Canvas Fogworks " + version, prerelease = version.includes("-");
     let id, publishRequested = false;
@@ -178,7 +178,7 @@ async function publishRelease({ repo, token, tag, commit, version, directory = "
                 await fs.openAsBlob(file.file));
         }
 
-        // Check all six server-side digests and the tag again immediately before making anything public.
+        // Check all server-side digests and the tag again immediately before making anything public.
         release = await api("releases/" + id);
         const uploaded = validate(release);
         if (!release.draft) return;
@@ -219,7 +219,7 @@ async function publishRelease({ repo, token, tag, commit, version, directory = "
 
 if (require.main === module) {
     const { GITHUB_REPOSITORY: repo, GH_TOKEN: token, RELEASE_TAG: tag, COMMIT: commit, VERSION: version } = process.env;
-    publishRelease({ repo, token, tag, commit, version }).catch(error => {
+    publishRelease({ repo, token, tag, commit, version, manifestDigest:process.env.MANIFEST_DIGEST }).catch(error => {
         console.error(error.message);
         process.exitCode = 1;
     });

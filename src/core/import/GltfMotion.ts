@@ -31,6 +31,8 @@ export interface GltfMotion {
     importTransform?: readonly number[];
 }
 export interface MotionPlayback { clip: number; secondaryClip?: number; blend?: number; speed?: number; loop?: boolean; }
+/** Non-looping overlay with a clock independent of the actor's live animation. */
+export interface MotionOverlay { clip: number; time: number; weight: number }
 export type SkinningMode = "cpu" | "gpu";
 
 function required(json: GltfJson, index: number, buffer: Uint8Array, type: string): Float64Array {
@@ -300,12 +302,12 @@ function indexedTracks(clip: Clip) {
  * import transform. Simulated joints provide absolute glTF transforms. Their
  * descendants inherit them through the usual hierarchy, including attachments. */
 export function sampleGltfPose(motion: GltfMotion, seconds: number, playback?: MotionPlayback,
-                               jointTransforms?: ReadonlyMap<number, number[]>) {
-    const pose = (clipIndex: number | undefined) => {
+                               jointTransforms?: ReadonlyMap<number, number[]>, overlay?: MotionOverlay) {
+    const pose = (clipIndex: number | undefined, oneShotTime?: number) => {
         const clip = clipIndex === undefined ? undefined : motion.clips[clipIndex];
         const channels = clip && indexedTracks(clip);
-        let time = Math.max(0, seconds * (playback?.speed ?? 1));
-        if (clip) time = playback?.loop !== false && clip.duration > 0 ? time % clip.duration : Math.min(time, clip.duration);
+        let time = Math.max(0, oneShotTime ?? seconds * (playback?.speed ?? 1));
+        if (clip) time = oneShotTime === undefined && playback?.loop !== false && clip.duration > 0 ? time % clip.duration : Math.min(time, clip.duration);
         const samples: GltfNode[] = [];
         return (id: number) => {
             if (samples[id]) return samples[id];
@@ -321,23 +323,24 @@ export function sampleGltfPose(motion: GltfMotion, seconds: number, playback?: M
     const primary = pose(playback?.clip);
     const blend = Math.max(0, Math.min(1, playback?.blend ?? 0));
     const secondary = playback?.secondaryClip !== undefined && blend > 0 ? pose(playback.secondaryClip) : undefined;
+    const layer = overlay && overlay.weight > 0 ? pose(overlay.clip, overlay.time) : undefined;
     const worlds: number[][] = [];
     jointTransforms?.forEach((matrix, joint) => { worlds[joint] = matrix; });
+    const mixNode = (a: GltfNode, b: GltfNode | undefined, weight: number) => !b || b === a ? a : weight === 1 ? b : { ...a,
+        translation: mix(a.translation ?? [0,0,0], b.translation ?? [0,0,0], weight, false),
+        scale: mix(a.scale ?? [1,1,1], b.scale ?? [1,1,1], weight, false),
+        rotation: mix(a.rotation ?? [0,0,0,1], b.rotation ?? [0,0,0,1], weight, true) };
     const world = (id: number): number[] => {
         if (worlds[id]) return worlds[id];
-        const a = primary(id), b = secondary?.(id);
-        const local = nodeMatrix(b && b !== a ? { ...a,
-            translation: mix(a.translation ?? [0,0,0], b.translation ?? [0,0,0], blend, false),
-            scale: mix(a.scale ?? [1,1,1], b.scale ?? [1,1,1], blend, false),
-            rotation: mix(a.rotation ?? [0,0,0,1], b.rotation ?? [0,0,0,1], blend, true) } : a);
+        const live = mixNode(primary(id), secondary?.(id), blend);
+        const local = nodeMatrix(layer ? mixNode(live,layer(id),overlay!.weight) : live);
         const parent = motion.parents[id];
         return worlds[id] = parent === -1 ? local : multiplyMat4(world(parent), local);
     };
     const weightsFor = (morph: Morph) => {
         const from = primary(morph.node).weights ?? Array.from(morph.base);
-        if (!secondary) return from;
-        const to = secondary(morph.node).weights ?? Array.from(morph.base);
-        return mix(from, to, blend, false);
+        const live = secondary ? mix(from, secondary(morph.node).weights ?? Array.from(morph.base), blend, false) : from;
+        return layer ? mix(live, layer(morph.node).weights ?? Array.from(morph.base), overlay!.weight, false) : live;
     };
     return { world, weightsFor };
 }

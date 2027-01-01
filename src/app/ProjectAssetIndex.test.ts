@@ -9,6 +9,9 @@ import { TransactionAction } from "../core/actions/TransactionAction";
 import { createEmptyDocument } from "../core/document/Document";
 import { Node } from "../core/document/Node";
 import { IDENTITY_TRANSFORM_3D } from "../core/document/Spatial3D";
+import { animatedTriangle } from "../core/examples/AnimatedTriangle";
+import { DEFAULT_RAGDOLL, DEFAULT_RAGDOLL_GET_UP } from "../core/geometry/BoneCollision3D";
+import { fitMeshCollider3D } from "../core/geometry/MeshCollision3D";
 import { meshPlacementActions, prepareAssetReload, projectAssetIndex, unusedAssetIds } from "./ProjectAssetIndex";
 
 const fixture = readFileSync(resolve(__dirname, "../core/tests/fixtures/triangle.gltf"), "utf8");
@@ -183,4 +186,28 @@ it("refuses invalid settings and disabled clips used by unplaced prefab owners b
     await expect(prepareAssetReload(doc, "lamp", api, project, undefined, { animations: false })).rejects.toThrow(/Lamp fixture/);
     expect(api.readProject3DFile).not.toHaveBeenCalled();
     expect(doc.assets3d).toEqual(catalog().assets3d);
+});
+
+it("protects get-up clips on an unplaced prefab when relinking or reimporting an alias", async () => {
+    const doc = catalog(), api = readers(), actor = node("actor");
+    doc.assets3d = doc.assets3d!.slice(0, 2);
+    const { json, buffer, instances, motion } = animatedTriangle();
+    json.buffers![0].uri = "rig.bin";
+    api.readProject3DFile.mockResolvedValue(Buffer.from(JSON.stringify(json)).toString("base64"));
+    api.readProject3DSidecar.mockResolvedValue(Buffer.from(buffer).toString("base64"));
+    const collider = fitMeshCollider3D(instances, "bones", 0, undefined, undefined, motion);
+    if (collider.kind !== "bones") throw new Error("Missing bone boxes.");
+    collider.ragdoll = { ...DEFAULT_RAGDOLL, getUp: { ...DEFAULT_RAGDOLL_GET_UP, clip: 0, faceDownClip: 1 } };
+    actor.spatial3d = { transform: IDENTITY_TRANSFORM_3D, renderable: { meshAssetId: "lamp-copy" }, collider };
+    doc.prefabs = [{ id: "actor", name: "Actor", rootId: actor.id, nodes: [actor], instances: [] }];
+    const disable = () => prepareAssetReload(doc, "lamp", api, project, undefined, { animations: false });
+    await expect(disable()).rejects.toThrow(/get-up clip/);
+    expect(api.readProject3DFile).not.toHaveBeenCalled();
+    await expect(prepareAssetReload(doc, "lamp", api, project)).resolves.toMatchObject({ reload: { kind: "mesh" } });
+    collider.ragdoll.getUp = { ...DEFAULT_RAGDOLL_GET_UP, clip: 0, faceDownClip: 2 };
+    await expect(prepareAssetReload(doc, "lamp", api, project)).rejects.toThrow("get-up clip used by actor");
+    collider.ragdoll.getUp = { ...DEFAULT_RAGDOLL_GET_UP, clip: 2 };
+    await expect(prepareAssetReload(doc, "lamp", api, project, "/replacement.gltf")).rejects.toThrow("get-up clip used by actor");
+    collider.ragdoll.getUp = DEFAULT_RAGDOLL_GET_UP;
+    await expect(disable()).resolves.toMatchObject({ reload: { importSettings: { animations: false } } });
 });

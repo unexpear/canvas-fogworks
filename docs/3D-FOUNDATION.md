@@ -124,8 +124,8 @@ after changing the rig, especially when reordering unnamed joints.
 
 Each enabled box links to its nearest enabled ancestor. Disable a box to
 skip that joint. The actor follows the first root. Active ragdolls use
-the full skeleton at every distance so rendering and contacts share the
-same joint transforms. Triangle LODs still apply. The solver checks static
+the full skeleton at every distance. At full physics weight the skin and
+collision boxes share the same joint transforms. Triangle LODs still apply. The solver checks static
 solids and reports overlaps with goal and deadly triggers.
 Each link and each ordinary dynamic body has unit mass. An impact can
 turn a link. Ordinary bodies translate without rotating. For collisions
@@ -140,8 +140,8 @@ the simulation.
 
 Saving with a waiting, delayed or active ragdoll in the current level
 or a visited level uses progress format 7. It preserves the countdown,
-joint poses and velocities. A level with a driven rig also saves its
-simulation time. Large crowds can reach the 2 MiB save limit.
+joint poses, velocities and recovery progress. A level using drives,
+blending or get-up also saves its simulation time. Large crowds can reach the 2 MiB save limit.
 Check save compatibility before changing the rig, enabled boxes or joint
 hierarchy in a shipped game.
 
@@ -187,6 +187,40 @@ name. After eight solver passes, the runtime corrects remaining angular
 errors from parent to child. It can take four more passes to reposition
 boxes without changing those angles. Test long chains for brief gaps
 between joint pivots under heavy impacts.
+
+#### Blend physics and get back up
+
+Under **Ragdoll blending**, start with **Blend in (s)** at 0.2 and
+**Physics weight** at 1. On a hit, the skin eases from the live animation
+to the simulated pose over 0.2 seconds. A weight of 0.5 keeps half the
+animation in the visible pose. The actor still moves with the physical
+root and all boxes keep colliding at full strength, even at weight 0.
+**Drive weight** on a bone controls its motor separately.
+
+1. Enable **Automatic get-up**. Set **Get up after (s)** to the duration
+   of the fall and **Blend (s)** to the length of each transition. The
+   defaults are 2 seconds and 0.25 seconds. Timing starts when physics
+   takes over, after any activation delay.
+2. Choose a **Get-up clip** from the imported model. Use an in-place clip
+   that starts on the ground and finishes in the standing pose. Choose
+   **Return to animation** for a single fade directly to the live pose.
+3. If the rig faces along local +Z, select a second **Face-down clip**.
+   The runtime chooses it when the first simulated root's +Z axis points
+   down in world space at the start of recovery. Leave it unset for rigs
+   with a different forward axis.
+4. Click **Apply ragdoll settings** and test in Play. The runtime stops
+   the fall, blends from the visible pose into the first frame, plays the
+   whole clip once at its own speed, then fades the final frame into the
+   ongoing animation. Collision follows the recovering pose. A new
+   velocity command can trigger the next fall.
+
+The timer does not wait for a landing or test for headroom. Choose a
+delay that covers the fall and try the clip near walls and slopes. The
+runtime adjusts the actor vertically to preserve the lowest box height
+during recovery. There is no foot IK. A missing
+alternate falls back to the primary clip. A missing primary falls back
+to a direct transition. Check diagnostics and repair the clip binding
+before exporting.
 
 ### What a fixed shape covers
 
@@ -241,6 +275,7 @@ instance creates a local override. Apply the edit to the prefab to share it,
 or keep the override for just that instance. Rebuild the game and check save
 compatibility when changing collision in a released level.
 
+Schema 101 adds optional [blending and get-up settings](#blend-physics-and-get-back-up).
 Schema 100 adds [joint limits and active ragdolls](DOCUMENT-SCHEMA.md#joint-limits-and-active-ragdolls-schema-100).
 Schema 99 adds optional `selfCollision` and `dynamicContacts` booleans.
 Earlier projects retain their original static contact behavior.

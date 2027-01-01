@@ -8,7 +8,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { NtExecutable, NtExecutableResource, Resource } from "resedit";
+import { Format, NtExecutable, NtExecutableResource, Resource } from "resedit";
 import { brandWindowsExecutable, publishDesktopGame } from "./DesktopExport";
 
 let root: string, destination: string;
@@ -106,6 +106,26 @@ test("Windows sets game title, version and PNG icon on a new executable and pres
         expect(strings).not.toHaveProperty("CompanyName");
         expect(Buffer.from(entries.find(item => item.type === 3)!.bin).toString("base64")).toBe(branding.icon);
     }
+});
+
+test("a signed editor exports a separate unsigned game without transferring its signature or changing the editor", async () => {
+    const host = runtime("win32");
+    const unsigned = makePE();
+    // Model a PE certificate table. The exporter never needs signing credentials.
+    const marker = Buffer.from("editor certificate table");
+    const editor = Buffer.concat([unsigned, marker]);
+    const dos = Format.ImageDosHeader.from(editor);
+    const nt = Format.ImageNtHeaders.from(editor, dos.newHeaderAddress);
+    nt.optionalHeaderDataDirectory.set(Format.ImageDirectoryEntry.Certificate, {
+        virtualAddress:unsigned.length, size:marker.length
+    });
+    writeFileSync(host.executable, editor);
+    expect(() => brandWindowsExecutable(editor, branding)).toThrow(/signed executable/);
+    const launcher = await publishDesktopGame(destination, { ...entry, branding }, host);
+    const game = readFileSync(launcher);
+    expect(game.includes(marker)).toBe(false);
+    expect(NtExecutable.from(game).newHeader.optionalHeaderDataDirectory.get(Format.ImageDirectoryEntry.Certificate).size).toBe(0);
+    expect(readFileSync(host.executable)).toEqual(editor);
 });
 
 test("two writers cannot share a destination and existing builds, empty folders and links survive untouched", async () => {

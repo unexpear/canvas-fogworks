@@ -8,7 +8,7 @@ const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { filenames, checksums } = require("./release");
+const { filenames, checksums, readManifest } = require("./release");
 const { publishRelease } = require("./publish-release");
 
 const bot = { login: "github-actions[bot]" };
@@ -28,6 +28,7 @@ async function fixture(t, tag = "v0.0.21") {
     fs.writeFileSync(path.join(manifest, "NOTES.md"), "Notes for " + version + "\n");
     const calls = [], delays = [], logs = [];
     const state = { releases: [], calls, logs, delays, downloads, sha: commit, files, manifest };
+    state.manifestDigest = readManifest(manifest,version,false).digest;
     const request = async (url, { method, headers, body, redirect }) => {
         const u = new URL(url);
         assert.equal(redirect, "error");
@@ -67,14 +68,14 @@ async function fixture(t, tag = "v0.0.21") {
             result = new Response(null, { status: 204 });
         } else if (route === "PATCH releases/42") {
             assert.ok(current.draft);
-            assert.equal(current.assets.length, 6);
+            assert.equal(current.assets.length, state.signed ? 11 : 6);
             assert.deepEqual(JSON.parse(body), { draft: false });
             current.draft = false;
             result = reply(current);
         } else assert.fail(route);
         return await state.after?.(route) ?? result;
     };
-    state.run = () => publishRelease({ token: "token", repo: "owner/app", version, tag, commit, directory, request,
+    state.run = () => publishRelease({ token: "token", repo: "owner/app", version, tag, commit, directory, request, manifestDigest:state.manifestDigest,
         delay: async ms => delays.push(ms), log: message => logs.push(message) });
     state.count = route => calls.filter(s => s === route).length;
     return state;
@@ -216,4 +217,30 @@ test("a conflicting upload detected during publication leaves the draft intact",
     assert.equal(s.count("PATCH releases/42"), 0);
     assert.equal(s.releases[0].draft, true);
     assert.deepEqual(s.delays, []);
+});
+
+test("OpenPGP signatures survive a dropped upload response and a read-only rerun", async t => {
+    const s = await fixture(t,"v1.2.3");
+    s.signed = true;
+    const names = [...s.files.slice(1),"SHA256SUMS"].map(name => name + ".asc");
+    for (const name of names) fs.writeFileSync(path.join(s.manifest,name),"fixture signature " + name);
+    s.manifestDigest = readManifest(s.manifest,"1.2.3",true).digest;
+    s.after = route => {
+        if (route === "POST releases/42/assets" && s.count(route) === 9) throw new TypeError("lost response");
+    };
+    await s.run();
+    assert.deepEqual(s.delays,[2000]);
+    assert.deepEqual(s.releases[0].assets.map(a => a.name),[...s.files,"SHA256SUMS",...names]);
+    assert.equal(s.count("POST releases/42/assets"),11);
+    s.calls.length = 0;
+    await s.run();
+    assert.ok(s.calls.every(route => route.startsWith("GET ")));
+    s.calls.length = 0;
+    fs.appendFileSync(path.join(s.manifest,names[0]),"changed");
+    await assert.rejects(s.run(),/manifest changed/);
+    fs.unlinkSync(path.join(s.manifest,names[0]));
+    await assert.rejects(s.run(),/incomplete release manifest/);
+    for (const name of names.slice(1)) fs.unlinkSync(path.join(s.manifest,name));
+    await assert.rejects(s.run(),/manifest changed/);
+    assert.deepEqual(s.calls,[]);
 });

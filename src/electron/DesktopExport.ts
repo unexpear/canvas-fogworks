@@ -30,15 +30,17 @@ const LOCALES = new Set(("af am ar bg bn ca cs da de el en-GB en-US es-419 es et
     .split(" ").map(locale => locale + ".pak"));
 
 /**
- * Stamp the unsigned game executable. resedit's default reader rejects signed
- * binaries. The CLI uses an ASAR whose integrity record must stay intact.
+ * Generate a new unsigned game launcher. Only the installed editor path
+ * reads a signed runtime. Its Authenticode certificate and ASAR digest
+ * belong to the editor and cannot be carried into the new executable.
+ * The CLI requires an unsigned template and keeps its own ASAR digest.
  */
 export function brandWindowsExecutable(binary: Buffer, branding?: GameBranding, unpacked = false): Buffer {
     // Use the CJS entry. The ESM wrapper uses createRequire(import.meta.url),
     // which cannot locate its sibling file in the bundled Electron main process.
     const { Data, NtExecutable, NtExecutableResource, Resource } = require("resedit") as typeof import("resedit");
     const { productName, version } = desktopIdentity(branding);
-    const exe = NtExecutable.from(binary);
+    const exe = NtExecutable.from(binary, { ignoreCert: unpacked });
     const resources = NtExecutableResource.from(exe);
     // An unpacked resources/app has no ASAR. Don't ship the editor archive's digest.
     if (unpacked) resources.removeResourceEntry("INTEGRITY", "ELECTRONASAR");

@@ -230,14 +230,22 @@ export function importSettingsError(kind: Asset3DKind, source: string, settings?
     return null;
 }
 
+export function usesAnimationClips(spatial: ReadonlyNode["spatial3d"]): boolean {
+    return !!spatial?.animation ||
+        (spatial?.collider?.kind === "bones" && spatial.collider.ragdoll?.getUp?.clip !== undefined);
+}
+
 /** A clip may stay on a temporarily unresolved mesh, but not on a deliberately clipless import. */
 export function animationImportError(doc: ReadonlyDocument, assets: ReadonlyDocument["assets3d"]): string | null {
     const disabled = new Set(assets?.filter(a => a.kind === "mesh" && a.importSettings?.animations === false).map(a => a.id));
     if (!disabled.size) return null;
     const check = (node: ReadonlyNode) => {
         const s = node.spatial3d;
-        if (s?.animation && s.renderable && disabled.has(s.renderable.meshAssetId)) {
-            return `Keep Import animations enabled or choose Bind pose on ${node.name || node.id} first.`;
+        if (s?.renderable && disabled.has(s.renderable.meshAssetId) && usesAnimationClips(s)) {
+            const actions = [];
+            if (s.animation) actions.push("choose Bind pose");
+            if (s.collider?.kind === "bones" && s.collider.ragdoll?.getUp?.clip !== undefined) actions.push("clear the get-up clip");
+            return `Keep Import animations enabled or ${actions.join(" and ")} on ${node.name || node.id} first.`;
         }
         return null;
     };

@@ -242,7 +242,7 @@ const LEGACY_SCHEMA = "1";
  *
  * - Current schema           → pass through.
  * - Legacy semver-stamped    → same shape as schema 1; re-stamp and accept.
- * - Older known schema       → run the migration chain (none needed yet).
+ * - Older known schema       → run the migration chain.
  * - Newer/unknown schema     → throw; we cannot safely read the future.
  */
 export function migrateIfNeeded(raw: any, currentSchema: string = SCHEMA_VERSION): SerializedDocument {
@@ -421,6 +421,8 @@ export function migrateIfNeeded(raw: any, currentSchema: string = SCHEMA_VERSION
     if (version === "98") { raw = { ...raw, version: "99" }; version = "99"; }
     // 99 -> 100: older ragdolls keep the shared joint limit and remain passive.
     if (version === "99") { raw = { ...raw, version: "100" }; version = "100"; }
+    // 100 -> 101: keep the immediate handoff to physics and leave automatic recovery off.
+    if (version === "100") { raw = { ...raw, version: "101" }; version = "101"; }
 
     // 4. Fully migrated?
     if (version === currentSchema) {

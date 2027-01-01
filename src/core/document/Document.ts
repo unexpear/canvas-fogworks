@@ -187,6 +187,7 @@ export const CURRENT_VERSION: string = version;
  *   "98" — optional per-joint LOD overrides and simulated ragdoll settings.
  *   "99" — optional ragdoll self-collision and dynamic contacts.
  *   "100" — optional swing and twist limits, active ragdoll drives and per-bone weights.
+ *   "101" — optional ragdoll blending and timed get-up animations.
  */
 import type { TimelineSettings } from "./Timeline";
 import type { Light } from "./Light";
@@ -194,7 +195,7 @@ import type { Tileset } from "./Tileset";
 import type { Asset3D } from "./Spatial3D";
 import type { DocumentSaveMigration } from "./SaveMigrations";
 
-export const SCHEMA_VERSION = "100";
+export const SCHEMA_VERSION = "101";
 
 /**
  * Recursively strips mutability. `Date` is left intact (it is a value here, and

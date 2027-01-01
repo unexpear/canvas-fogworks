@@ -31,3 +31,10 @@ possable tools/
 
 # Private desktop game update signing keys
 *.cfkey
+
+# Local release signing material
+*.pfx
+*.p12
+*.key
+*.asc
+*.gpg

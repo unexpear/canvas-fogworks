@@ -15,6 +15,7 @@ import { GpuSkin, MeshInstance, MeshPrimitive } from "../core/import/MeshData";
 import { DEFAULT_LOD_LEVELS } from "../core/export/ExportPresets";
 import { gpuSkinBounds, GltfMotion, type GltfPose, sampleGltfMotion, sampleGltfPose } from "../core/import/GltfMotion";
 import type { SkeletalLods } from "../core/import/SkeletalLod";
+import { renderedRagdollPose } from "../core/runtime/RagdollBlend3D";
 import { simulatedJoints } from "../core/runtime/Ragdoll3D";
 import { HdrEnvironmentImage } from "./HdrEnvironment";
 import { EnvironmentIbl3D, preparedEnvironment3D } from "./EnvironmentIbl3D";
@@ -442,7 +443,7 @@ export function buildFrame3D(doc: ReadonlyDocument, meshes: MeshLibrary3D, width
                 // A ragdoll belongs to this placement. Keep its full skin at every
                 // distance so collider motion is visible, even on a reduced mesh.
                 const playback = node.spatial3d?.animation;
-                const pose = sampleGltfPose(asset.motion, animationSeconds, playback, simulated);
+                const pose = renderedRagdollPose(node.spatial3d, asset.motion, animationSeconds, playback, simulated);
                 instances = sampleGltfMotion(asset.motion, asset.instances, animationSeconds, playback, "gpu", pose);
             } else if (asset.motion) {
                 let samples = poses.get(asset);

@@ -18,7 +18,7 @@
      sentence about a grid inheriting an object layer's opacity lived in the code comment, the
      mutant note and ACTION-SYSTEM.md — not here; `TilePlacement` is not part of this surface. -->
 
-> 🔒 Frozen contract · schema v100 (app v0.0.5) · current through gameplay rules, native mesh playback and production workflow seams. The public surface each layer depends on.
+> 🔒 Frozen contract · schema v101 (app v0.0.5) · current through gameplay rules, native mesh playback and production workflow seams. The public surface each layer depends on.
 
 `ProjectSession` owns acknowledged saves and recovery; `stepGameplay` is shared by the editor and offline 2D player. `readGltfMotion`/`sampleGltfMotion` handle bounded imported TRS/skin playback, and `contact3D` supplies oriented collision contacts. Current scope and limits: [Production workflows](PRODUCTION-WORK.md).
 
@@ -3199,7 +3199,9 @@ type Collider3D =
     | { kind: "bones"; bones: readonly BoneBox3D[];
         ragdoll?: { delay: number; gravity: number; damping: number; limitDegrees: number; onVelocity?: boolean;
             selfCollision?: boolean; dynamicContacts?: boolean;
-            drive?: { stiffness: number; damping: number; maxAcceleration: number } } };
+            drive?: { stiffness: number; damping: number; maxAcceleration: number };
+            blendIn?: number; blendWeight?: number;
+            getUp?: { after: number; blend: number; clip?: number; faceDownClip?: number } } };
 interface BoneBox3D {
     joint: number; name?: string; center: Vec3; halfExtents: Vec3;
     rest: readonly number[]; disabled?: boolean;
@@ -3272,6 +3274,9 @@ contact controls for the same actor's limbs and nearby dynamic bodies.
 [Schema 100](DOCUMENT-SCHEMA.md#joint-limits-and-active-ragdolls-schema-100)
 adds per-bone angular stops and an optional animation drive. The solver
 applies the drive weight after limiting angular acceleration.
+[Schema 101](DOCUMENT-SCHEMA.md#ragdoll-blending-and-get-up-animations-schema-101)
+adds a visual physics weight, a blend-in time and timed recovery. The actor
+can return directly to animation or play a get-up clip first.
 The cooker preserves the near indices for skinned or morphing meshes.
 Additional levels use the same joint weights and morph targets. Projected
 size comes from the sampled pose.

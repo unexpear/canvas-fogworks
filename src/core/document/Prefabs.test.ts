@@ -18,6 +18,9 @@ import {
     PREFAB_TOTAL_NODE_LIMIT, ProjectPrefab
 } from "./Prefabs";
 import { deserializeDocument, migrateIfNeeded, serializeDocument } from "./Serializer";
+import { IDENTITY_TRANSFORM_3D } from "./Spatial3D";
+import { DEFAULT_RAGDOLL, DEFAULT_RAGDOLL_DRIVE } from "../geometry/BoneCollision3D";
+import { nodeMatrix } from "../import/Gltf";
 
 function rectangle(id: string, parent: string | null = null, children: string[] = []): Node {
     return {
@@ -55,7 +58,7 @@ function scene() {
 }
 
 test("schema 91 upgrades without adding templates or modifying the scene", () => {
-    expect(SCHEMA_VERSION).toBe("100");
+    expect(SCHEMA_VERSION).toBe("101");
     const doc = scene();
     delete doc.prefabs;
     const original = JSON.parse(serializeDocument(doc));
@@ -66,12 +69,36 @@ test("schema 91 upgrades without adding templates or modifying the scene", () =>
     expect(JSON.parse(serializeDocument(restored))).toEqual(original);
 });
 
-test.each(["94", "95", "96", "97", "98", "99"])("schema %s upgrades retain prefab bindings and the original data", version => {
+test.each(["94", "95", "96", "97", "98", "99", "100"])("schema %s upgrades retain prefab bindings and the original data", version => {
     const original = JSON.parse(serializeDocument(scene()));
     const previous = { ...original, version };
     expect(migrateIfNeeded(previous)).toEqual(original);
     expect(previous.version).toBe(version);
     expect(JSON.parse(serializeDocument(deserializeDocument(JSON.stringify(previous))))).toEqual(original);
+});
+
+test("schema 100 prefab ragdolls retain their drives without opting into get-up playback", () => {
+    const doc = scene();
+    doc.prefabs![0].instances = [];
+    doc.prefabs![0].nodes[0].spatial3d = {
+        transform: IDENTITY_TRANSFORM_3D,
+        renderable: { meshAssetId: "actor" },
+        collider: {
+            kind: "bones",
+            bones: [{ joint: 1, center: { x: 0, y: 0, z: 0 }, halfExtents: { x: 1, y: 1, z: 1 },
+                rest: nodeMatrix({}), driveWeight: 0.5 }],
+            ragdoll: { ...DEFAULT_RAGDOLL, drive: DEFAULT_RAGDOLL_DRIVE }
+        }
+    };
+    const current = JSON.parse(serializeDocument(doc));
+    const previous = { ...current, version: "100" };
+    const upgraded = deserializeDocument(JSON.stringify(previous));
+    expect(JSON.parse(serializeDocument(upgraded))).toEqual(current);
+    expect(() => migrateIfNeeded(current, "100")).toThrow(/newer/);
+
+    // The same validation applies to old envelopes and to unplaced prefab templates.
+    previous.document.prefabs[0].nodes[0].spatial3d.collider.ragdoll.drive.stiffness = -1;
+    expect(() => deserializeDocument(JSON.stringify(previous))).toThrow(/stiffness/);
 });
 
 test("a resting template may have stale targets and uses its own node ID space", () => {

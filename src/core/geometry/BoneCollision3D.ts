@@ -27,6 +27,18 @@ export interface RagdollDrive {
 export const DEFAULT_RAGDOLL_DRIVE: RagdollDrive = { stiffness: 100, damping: 20, maxAcceleration: 80 };
 export const RAGDOLL_DRIVE_MAX: Readonly<RagdollDrive> = { stiffness: 400, damping: 60, maxAcceleration: 500 };
 
+export interface RagdollGetUp {
+    /** Seconds in physics before starting recovery. */
+    after: number;
+    /** Seconds for each transition into and out of the get-up pose. */
+    blend: number;
+    /** One-shot glTF clip. Omit to blend directly to the actor's animation. */
+    clip?: number;
+    /** Alternate clip when the physical root's local +Z axis points down. */
+    faceDownClip?: number;
+}
+export const DEFAULT_RAGDOLL_GET_UP: RagdollGetUp = { after: 2, blend: .25 };
+
 export interface RagdollSettings {
     /** Seconds after creation, or after the first authored velocity command. */
     delay: number;
@@ -42,12 +54,19 @@ export interface RagdollSettings {
     dynamicContacts?: boolean;
     /** When present, drive joint rotations toward the current animation. */
     drive?: RagdollDrive;
+    /** Seconds to reach the visual physics weight. Defaults to immediate. */
+    blendIn?: number;
+    /** 0 shows animation, 1 (default) shows physics. Collision still uses simulated boxes. */
+    blendWeight?: number;
+    /** When present, recover after a fall and wait for a new velocity command. */
+    getUp?: RagdollGetUp;
 }
 export const DEFAULT_RAGDOLL: RagdollSettings = { delay: 0, gravity: 9.81, damping: 1, limitDegrees: 90 };
 
 export function ragdollSettingsError(value: unknown): string | null {
     if (!value || typeof value !== "object" || Array.isArray(value) ||
-        Object.keys(value).some(k => !["delay","gravity","damping","limitDegrees","onVelocity","selfCollision","dynamicContacts","drive"].includes(k)))
+        Object.keys(value).some(k => !["delay","gravity","damping","limitDegrees","onVelocity","selfCollision","dynamicContacts",
+            "drive","blendIn","blendWeight","getUp"].includes(k)))
         return "Invalid ragdoll settings.";
     const settings = value as RagdollSettings;
     if (settings.onVelocity !== undefined && typeof settings.onVelocity !== "boolean") return "Invalid ragdoll trigger.";
@@ -59,7 +78,26 @@ export function ragdollSettingsError(value: unknown): string | null {
         const n = settings[key];
         if (!Number.isFinite(n) || n < 0 || n > max) return label + " must be between 0 and " + max + ".";
     }
-    const drive = settings.drive;
+    const { blendIn, blendWeight, getUp, drive } = settings;
+    if (blendIn !== undefined && (!Number.isFinite(blendIn) || blendIn < 0 || blendIn > 60))
+        return "Ragdoll blend in must be between 0 and 60 seconds.";
+    if (blendWeight !== undefined && (!Number.isFinite(blendWeight) || blendWeight < 0 || blendWeight > 1))
+        return "Ragdoll physics weight must be between 0 and 1.";
+    if (getUp !== undefined) {
+        if (!getUp || typeof getUp !== "object" || Array.isArray(getUp) ||
+            Object.keys(getUp).some(k => !["after","blend","clip","faceDownClip"].includes(k)))
+            return "Invalid ragdoll get-up settings.";
+        if (!Number.isFinite(getUp.after) || getUp.after < 0 || getUp.after > 3600)
+            return "Ragdoll get-up delay must be between 0 and 3600 seconds.";
+        if (!Number.isFinite(getUp.blend) || getUp.blend < 0 || getUp.blend > 60)
+            return "Ragdoll get-up blend must be between 0 and 60 seconds.";
+        if (getUp.faceDownClip !== undefined && getUp.clip === undefined)
+            return "Choose a ragdoll get-up clip before the face-down clip.";
+        for (const index of [getUp.clip, getUp.faceDownClip]) {
+            if (index !== undefined && (!Number.isInteger(index) || index < 0 || index >= 256))
+                return "Invalid ragdoll get-up clip index.";
+        }
+    }
     if (drive !== undefined) {
         if (!drive || typeof drive !== "object" || Array.isArray(drive) ||
             Object.keys(drive).some(k => !Object.prototype.hasOwnProperty.call(RAGDOLL_DRIVE_MAX, k)))

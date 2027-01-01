@@ -3,7 +3,11 @@
 > The engine is built in **layers**, where each milestone proves **one new
 > architectural capability** before the next begins. This is the canonical roadmap.
 > Status reconciled **2026-09-05** against the shared animation-controller implementation and the 2026-08-21
-> mutation-battery close-out; engine **v0.0.5**, schema **100**.
+> mutation-battery close-out; engine **v0.0.5**, schema **101**.
+
+**2027-01-01 ragdoll recovery and editor release signing.** Schema 101
+adds [visual physics weights and one-shot get-up clips](docs/3D-FOUNDATION.md#blend-physics-and-get-back-up).
+Editor tag builds support [signed provenance, Authenticode and OpenPGP](docs/RELEASING.md#configure-editor-signing).
 
 **2027-01-01 active ragdolls and editor release recovery.** Schema 100 adds
 [per-joint limits](docs/3D-FOUNDATION.md#set-limits-for-individual-joints) and

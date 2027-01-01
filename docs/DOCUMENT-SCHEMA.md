@@ -1,6 +1,6 @@
 # Document Schema
 
-<!-- describes: src/core/document, src/core/geometry/ConvexCollider3D.ts, src/core/export/ExportPresets.ts -->
+<!-- describes: src/core/document, src/core/geometry/BoneCollision3D.ts, src/core/geometry/ConvexCollider3D.ts, src/core/export/ExportPresets.ts -->
 <!-- re-read 2026-10-20: schema 91 adds optional Spatial3D fog, particles and lightString. Older documents stay without them. -->
 <!-- re-read 2026-10-04: schema 90 adds optional document saveMigrations. Older documents stay without a list. -->
 <!-- re-read 2026-09-03 for the Canvas Fogworks rename: persisted schema and compatibility
@@ -21,7 +21,7 @@
 <!-- re-read 2026-08-10 for schema 64: `Node.className` and `Node.userData` are documented
      below. The earlier note stands — the rectangle gesture added no field. -->
 
-> 🔒 Frozen contract · schema v100 (app v0.0.5). Types are in `src/core/document/`.
+> 🔒 Frozen contract · schema v101 (app v0.0.5). Types are in `src/core/document/`.
 
 Schema 86 adds optional `Node.spatial3d.blockout`: editable box/wall/ramp dimensions, stair
 count, or room thickness/ceiling. Geometry buffers are derived, not persisted. Dimensions are
@@ -129,6 +129,31 @@ from the established 2D transform and deformation mesh contracts.
 Asset `source` values are bounded, normalized project-relative paths. They are provenance for
 reimport, not identity; scene references use `Asset3D.id`. References are allowed to be unresolved
 so an asset removal leaves an inert component rather than a document that cannot be opened.
+
+### Ragdoll blending and get-up animations (schema 101)
+
+Migrating schema 100 changes only the version. Existing actors switch to
+full physics immediately on activation and stay simulated until reset.
+These optional fields live in `spatial3d.collider.ragdoll` on a bone collider.
+
+- `blendIn` sets how long the visible pose takes to reach its physics weight,
+  from 0 to 60 seconds. The default is 0.
+- `blendWeight` ranges from 0 for the animated pose to 1 for full physics
+  (the default). Collision boxes continue to simulate at full strength.
+- Adding `getUp` enables automatic recovery. Its `after` field sets the time
+  in physics before recovery begins, from 0 to 3,600 seconds. Its `blend`
+  field sets each transition's duration, from 0 to 60 seconds.
+- With no `getUp.clip`, the actor blends directly back to its animation.
+  Otherwise it plays that glTF clip once. An optional `getUp.faceDownClip`
+  replaces it when the root bone's local +Z axis points down. Both indices
+  are integers from 0 to 255. A face-down clip requires a primary clip.
+  After recovery, another velocity command can trigger a new fall.
+
+Player-progress v7 stores the level clock for actors with blending or get-up
+settings. During a fall it can also store the elapsed physics time. During
+recovery it stores the starting joint poses, the selected clip if any and
+the elapsed recovery time. These are runtime values and stay outside the
+project file.
 
 ### Joint limits and active ragdolls (schema 100)
 

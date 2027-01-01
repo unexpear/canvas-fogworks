@@ -31,7 +31,7 @@ export interface PlayerProgress {
     campaign?: { shared: SavedGameplayData["game"]; levels: PlayerProgress[] };
     /** Only present on 3D v7 records. Never persist geometry, rig data or sampled meshes. */
     ragdolls?: SavedRagdoll[];
-    /** Level clock in seconds for live animation targets on driven 3D rigs. */
+    /** Level clock in seconds for animation targets on driven or blended 3D rigs. */
     ragdollTime?: number;
 }
 function fields(value: any, names: string[]) {
@@ -132,13 +132,17 @@ function base(gameId: string, level: string, playerId: string, position: Positio
     return { format: "canvas-fogworks-progress", version: 5, profile, gameId, level, playerId, position,
         spawns: [], despawned: [], tallies: [], power: 0, cells: [], behaviors:[],lifecycle:{spawned:[],retired:[]},data:{game:[],entities:[]} };
 }
+function usesRagdollClock(actor: import("../core/runtime/World3D").Body3D) {
+    const settings = actor.collider?.kind === "bones" && actor.collider.ragdoll;
+    return settings && (settings.drive || settings.getUp || settings.blendIn || settings.blendWeight !== undefined);
+}
 export function captureProgress3D(world: World3DState, gameId: string, level: string, playerId: string): PlayerProgress {
     const body = world.bodies.get(playerId); if (!body) throw new Error("No live player to save.");
     const progress = base(gameId,level,playerId,{ ...(world.checkpoint?.position ?? body.transform.position) },"3d");
     for (const [id, actor] of world.bodies) {
         if (!actor.ragdoll) continue;
         progress.version = 7;
-        if (actor.collider?.kind === "bones" && actor.collider.ragdoll?.drive) progress.ragdollTime = world.time;
+        if (usesRagdollClock(actor)) progress.ragdollTime = world.time;
         (progress.ragdolls ??= []).push({ id, state: readRagdoll3D(actor.ragdoll, actor.collider)!,
             position: { ...actor.transform.position }, velocity: { ...actor.velocity } });
     }
@@ -177,7 +181,7 @@ export function restoreProgress3D(doc: ReadonlyDocument, fresh: World3DState, pr
     world.time = FIXED_STEP_3D;
     // The player may have fallen away from a checkpoint. Move the camera to
     // the current root position, retaining the checkpoint for a later respawn.
-    const current = progress.ragdolls?.find(actor => actor.id === progress.playerId && actor.state.links);
+    const current = progress.ragdolls?.find(actor => actor.id === progress.playerId && (actor.state.links || actor.state.recovery));
     const checkpoint = world.checkpoint;
     world = respawnCheckpoint3D({ ...world, bodies, checkpoint: current
         ? { playerId: progress.playerId, position: current.position } : checkpoint });
@@ -191,10 +195,10 @@ export function restoreProgress3D(doc: ReadonlyDocument, fresh: World3DState, pr
             throw new Error("Saved ragdoll needs a matching rig and collider.");
         }
         // Restore time before posing or rebasing behavior delays. Zero is a save before the first tick.
-        if (progress.ragdollTime !== undefined && actor.collider?.kind === "bones" && actor.collider.ragdoll?.drive)
+        if (progress.ragdollTime !== undefined && usesRagdollClock(actor))
             world.time = progress.ragdollTime;
         // An armed player still follows ordinary checkpoint rules until physics takes control.
-        const atCheckpoint = id === progress.playerId && !ragdoll.links;
+        const atCheckpoint = id === progress.playerId && !ragdoll.links && !ragdoll.recovery;
         resumed.set(id, { ...actor, ragdoll,
             transform: atCheckpoint ? actor.transform : { ...actor.transform, position: { ...position } },
             velocity: atCheckpoint && ragdoll.waiting ? actor.velocity : { ...velocity } });

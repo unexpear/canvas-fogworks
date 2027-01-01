@@ -78,7 +78,8 @@ export function copySpatial3D(s: DeepReadonly<Spatial3D>): Spatial3D {
         ...(s.collider ? { collider: s.collider.kind === "bones"
             ? { kind: "bones" as const,
                 ...(s.collider.ragdoll && { ragdoll: { ...s.collider.ragdoll,
-                    ...(s.collider.ragdoll.drive && { drive: { ...s.collider.ragdoll.drive } })
+                    ...(s.collider.ragdoll.drive && { drive: { ...s.collider.ragdoll.drive } }),
+                    ...(s.collider.ragdoll.getUp && { getUp: { ...s.collider.ragdoll.getUp } })
                 } }),
                 bones: s.collider.bones.map(b => ({
                     ...b, rest: [...b.rest], center: { ...b.center }, halfExtents: { ...b.halfExtents },

@@ -7,6 +7,8 @@ import { spatial3DError } from "../document/Spatial3D";
 import { animatedTriangle } from "../examples/AnimatedTriangle";
 import { DEFAULT_RAGDOLL, DEFAULT_RAGDOLL_DRIVE, type BoneBox3D, type BoneCollider3D } from "../geometry/BoneCollision3D";
 import { multiplyMat4, nodeMatrix } from "../import/Gltf";
+import { sampleGltfPose } from "../import/GltfMotion";
+import { blendRagdollJoints, renderedRagdollPose } from "./RagdollBlend3D";
 import { gameplayFixture } from "../tests/fixtures/GameplayFixture";
 import { bodyWorldMatrix3D } from "./BodyContact3D";
 import { convexContact3D, transformedHull3D } from "./ConvexContact3D";
@@ -504,4 +506,102 @@ test.each([4,128])("a %i-link driven chain respects alternating hinges and locks
     expect(lowestPoint).toBeCloseTo(0,5);
     expect(worstAngle).toBeLessThan(.001);
     expect(worstGap).toBeLessThan(.03);
+});
+
+test("physics weight ramps visually while the solver and hit boxes keep the unblended pose", () => {
+    const { doc,spatial,asset,collider,run } = level(1);
+    spatial.animation = { clip:0,loop:false };
+    collider.ragdoll = { ...DEFAULT_RAGDOLL,gravity:0,blendIn:1,blendWeight:.8 };
+    const at = (steps: number) => {
+        const world = run(steps), body = world.bodies.get("lever")!;
+        const s = applyWorld3D(doc,world).nodes.get("lever")!.spatial3d!;
+        const physical = simulatedJoints(s)!;
+        expect(physical.get(1)![12]).toBeCloseTo(0);
+        expect(body.boneParts![0].vertices[0][0]).toBeCloseTo(0);
+        return renderedRagdollPose(s,asset.motion,world.time,s.animation,physical).world(1)[12];
+    };
+    expect(at(30)).toBeCloseTo(.6);
+    expect(at(60)).toBeCloseTo(.4);
+    collider.ragdoll.blendWeight = 0;
+    expect(at(60)).toBeCloseTo(2);
+});
+
+test("a mirrored half turn preserves limb lengths and anchors when children precede parents", () => {
+    const { asset, start } = level(2);
+    asset.motion.nodes[1].scale = [-1,2,1];
+    const [root,child] = start().bodies.get("lever")!.ragdoll!.links!;
+    const turned = nodeMatrix({rotation:[0,0,1,0],scale:[-1,2,1]});
+    const hand = multiplyMat4(turned,nodeMatrix({translation:[.5,-.5,0]}));
+    const pose = blendRagdollJoints([{ ...child,matrix:hand },{ ...root,matrix:turned }],sampleGltfPose(asset.motion,0),.5);
+    const r = pose.get(1)!, h = pose.get(2)!;
+    expect(Math.hypot(r[0],r[1])).toBeCloseTo(1);
+    expect(r[0]*r[5]-r[1]*r[4]).toBeCloseTo(-2);
+    expect(h[12]).toBeCloseTo(.5*r[0]-.5*r[4]);
+    expect(h[13]).toBeCloseTo(.5*r[1]-.5*r[5]);
+    expect(Math.hypot(h[12],h[13])).toBeCloseTo(Math.hypot(.5,1));
+});
+
+test("a direct get-up holds the support height and rearms only after another velocity action", () => {
+    const { doc,collider,run } = level(2);
+    collider.ragdoll!.getUp = { after:2.5,blend:.5 };
+    const down = run(150), before = lowest(down);
+    expect(before).toBeCloseTo(0,3);
+    const up = run(15,down), actor = up.bodies.get("lever")!;
+    expect(actor.ragdoll!.links).toBeUndefined();
+    expect(actor.ragdoll!.recovery!.time).toBeCloseTo(.25);
+    expect(actor.velocity).toEqual({ x:0,y:0,z:0 });
+    expect(lowest(up)).toBeCloseTo(before,6);
+    const standing = run(15,up);
+    expect(lowest(standing)).toBeCloseTo(before,6);
+    expect(standing.bodies.get("lever")!.ragdoll).toEqual({waiting:true,remaining:0});
+    expect(simulatedJoints(applyWorld3D(doc,standing).nodes.get("lever")!.spatial3d)).toBeUndefined();
+    expect(run(30,standing).bodies.get("lever")!.ragdoll!.waiting).toBe(true);
+    const hit = applyRules3D(doc,standing,[{self:"lever",other:null,event:"start",
+        rules:[{event:"start",other:"any",target:"self",action:{kind:"velocity",x:1,y:1}}]}]);
+    expect(run(1,hit).bodies.get("lever")!.ragdoll!.links).toHaveLength(2);
+});
+
+test("face-down selection respects import axes, plays once on local time, and fades into the live clip", () => {
+    const { collider,asset,run,spatial } = level(1);
+    spatial.animation = {clip:0,loop:false,speed:2};
+    asset.motion.importTransform = nodeMatrix({rotation:[Math.SQRT1_2,0,0,Math.SQRT1_2]});
+    collider.ragdoll = { ...DEFAULT_RAGDOLL,gravity:0, getUp:{ after:.5,blend:.2,clip:0,faceDownClip:1 } };
+    const at = (steps: number) => run(steps).bodies.get("lever")!;
+    const entry = at(36);
+    expect(entry.ragdoll!.recovery!.clip).toBe(1);
+    // No influence from the live clip on the way to the first get-up frame.
+    expect(entry.getUpPose!.joints.get(1)![12]).toBeCloseTo(0);
+    const mid = at(72), matrix = mid.getUpPose!.joints.get(1)!;
+    expect(matrix[12]).toBeCloseTo(0);
+    expect(matrix[13]).toBeCloseTo(1);
+    expect(mid.boneParts![0].vertices[0][2]).toBeCloseTo(.5);
+    const exit = at(108).getUpPose!.joints.get(1)!;
+    expect(exit[12]).toBeCloseTo(1);
+    expect(exit[13]).toBeCloseTo(1);
+    expect(at(114).ragdoll!.waiting).toBe(true);
+    expect(at(114).getUpPose).toBeUndefined();
+    delete asset.motion.importTransform;
+    expect(at(36).ragdoll!.recovery!.clip).toBe(0);
+});
+
+test("a missing clip falls back safely and recovery saves reject impossible clocks and mismatched settings", () => {
+    const { collider,asset,run } = level(1);
+    collider.ragdoll = { ...DEFAULT_RAGDOLL,gravity:0,getUp:{ after:0,blend:.25,clip:9 } };
+    const world = run(1);
+    expect(world.diagnostics!.join(" ")).toMatch(/Missing get-up clip/);
+    const state = world.bodies.get("lever")!.ragdoll!, recovery = state.recovery!;
+    expect(recovery.clip).toBeUndefined();
+    expect(readRagdoll3D(state,collider)).toEqual(state);
+    expect(ragdollMatchesRig(state,collider,asset.motion)).toBe(true);
+    for (const patch of [{time:-1},{time:Infinity},{clip:4},{clip:-1},{clip:256},{from:[]},{bad:true}]) {
+        expect(() => readRagdoll3D({ ...state,recovery:{ ...recovery,...patch } },collider)).toThrow(/ragdoll/);
+    }
+    expect(() => readRagdoll3D({ ...state,links:recovery.from },collider)).toThrow(/ragdoll/);
+    expect(() => readRagdoll3D({ ...state,elapsed:0 },collider)).toThrow(/ragdoll/);
+    for (const patch of [{time:1},{clip:9}]) {
+        expect(ragdollMatchesRig({ ...state,recovery:{ ...recovery,...patch } },collider,asset.motion)).toBe(false);
+    }
+    expect(run(15).bodies.get("lever")!.ragdoll!.waiting).toBe(true);
+    collider.ragdoll.getUp = {after:0,blend:0};
+    expect(run(1).bodies.get("lever")!.ragdoll!.waiting).toBe(true);
 });

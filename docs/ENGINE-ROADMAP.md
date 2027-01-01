@@ -323,8 +323,8 @@ are implemented; see [Behavior graphs](BEHAVIOR-GRAPHS.md). Full runtime program
   detection, convex/static-mesh colliders, scalable broad phase and physics debugging.
   [Ragdoll self-collision and dynamic contacts](3D-FOUNDATION.md#ragdoll-physics)
   are available, along with [per-joint limits](3D-FOUNDATION.md#set-limits-for-individual-joints)
-  and animation drives. Balance and getting back up after a fall remain
-  future work. Ordinary bodies still lack rotation and general dynamic-pair
+  and animation drives. [Blending and get-up clips](3D-FOUNDATION.md#blend-physics-and-get-back-up)
+  can hand control back to animation. Automatic balance remains open. Ordinary bodies still lack rotation and general dynamic-pair
   simulation. Vehicles, cloth, fracture and fluids remain future work.
 - **Depends:** ENG-03 lifecycle, ENG-02 collider products, ENG-16 measurements; ENG-14 before
   claiming networked physics. No specific physics dependency is selected in this document.
@@ -593,8 +593,8 @@ dependencies. Root replacements and type changes still require manual repair.
   against [official Electron security guidance](https://www.electronjs.org/docs/latest/tutorial/security).
 - **Acceptance:** malicious paths, malformed payloads, decompression bombs and untrusted
   commands fail without external reads/writes or unbounded resource use; updates rerun
-  relevant tests. No personal publisher metadata/signing is required under the user's current
-  anonymous/unsigned policy. Do not imply that an unsigned build guarantees anonymity.
+  relevant tests. Editor releases support [verified platform signatures](RELEASING.md#configure-editor-signing).
+  Keep credentials outside project files. Signing can identify the publisher.
 
 Local ignored assets and their license/credit files remain intact. They are not automatically
 redistributable fixtures. Releases/examples use original or explicitly approved content and
@@ -771,7 +771,7 @@ The history-based documentation gate must be reported honestly until reviewed do
 - Both visual/pixel design and game authoring remain first-class.
 - Preserve the current authoring model and isolated Morphic reference; no wholesale rewrite.
 - Keep ignored local assets and their credit files; do not restore tracking or purge Git history.
-- Keep anonymous publisher metadata and unsigned distribution unless the user changes that policy.
+- Keep signing credentials out of source and require verified signatures whenever platform signing is enabled.
 - Keep generative assistance, full plugins and live collaboration deferred while the core matures.
 
 ### Decisions to make at the relevant gate

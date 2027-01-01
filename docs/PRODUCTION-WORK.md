@@ -18,9 +18,10 @@ images. An oversized edit stays in memory and leaves the last readable save and 
 recovery intact. Reduce the image data before closing. This limit is separate from
 the game packaging and linked-level budgets.
 
-**Project format 95** adds per-mesh detail settings and convex colliders. Opening an older project does not
-rewrite it. The first in-place desktop upgrade offers a copy or **Back Up and Upgrade**.
-Upgrading `level.vde` saves the exact old file as `level.vde.pre-v100.bak` beside it,
+**Project format 101** adds [ragdoll blending and get-up animations](DOCUMENT-SCHEMA.md#ragdoll-blending-and-get-up-animations-schema-101).
+Opening an older project leaves it unchanged. The first in-place desktop
+upgrade offers a copy or **Back Up and Upgrade**.
+Upgrading `level.vde` saves the exact old file as `level.vde.pre-v101.bak` beside it,
 adding a number if needed. To reopen that version with an older editor, copy the backup
 to a fresh `.vde` name in the same folder. Keep its assets with it. A backup of the
 project file does not include external dependencies.
@@ -47,7 +48,7 @@ Open **Library** beside **Logic** in the toolbar. Stop Play first. Choose **Asse
 
 - Search by name, path, asset ID or owner. Filter by type and usage, or choose **Missing / failed**. Expand a record to see who uses it. Select an owner to open it in the Inspector. A prefab may own an asset even when it has no placements.
 - Use **Browse folders** on desktop to import new files. Image search and paging cover the files returned by the desktop scanner, up to 4,000 per scan. **Place image** and **Place model** reuse assets already in the project. Models keep their asset IDs and available material slots.
-- Save the project before using **Reload** or **Relink…** on a model or HDR environment. Reload rereads its source. A failed manual reload keeps the last good preview and shows a warning. Relink chooses a replacement under the project folder, validates it against the existing clip and material assignments and updates all records sharing that exact source. The scene and prefab references keep their IDs.
+- Save the project before using **Reload** or **Relink…** on a model or HDR environment. Reload rereads its source. A failed manual reload keeps the last good preview and shows a warning. Relink chooses a replacement under the project folder, checks material slots and clip indices (including get-up clips), and updates all records sharing that exact source. The scene and prefab references keep their IDs.
 - Rename changes the display name on a 3D record. Undo restores a rename, a relink or a cleanup. Reload only refreshes the decoded data. **Review all unused** lists records eligible for removal, including unused material slots. Removing records leaves source files on disk. Embedded 2D images live in their owners and leave the library when the last use is removed.
 
 ### Keep models up to date
@@ -75,8 +76,9 @@ custom setup, choose **Reset to defaults** and apply again. Save to keep the cha
   The range is 0.0001–10000 and the default is 1. Choose **Z up** if the model was
   authored with a vertical Z axis. The default is **Y up**. The geometry and animation
   change together. Check any colliders separately because their authored sizes stay fixed.
-- **Import animations** starts enabled. Switch existing clip users to **Bind pose**
-  first, including users in unplaced prefabs.
+- **Import animations** starts enabled. Before disabling it, switch existing clip
+  users to **Bind pose** and set **Get-up clip** to **Return to animation** on
+  ragdolls. Include unplaced prefabs.
 - HDR environments accept exposure from −16 to +16 EV and a horizontal flip.
   One extra EV doubles the linear light intensity. Defaults are 0 EV and no flip.
 

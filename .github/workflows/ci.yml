@@ -10,6 +10,15 @@ on:
       release_tag:
         type: string
         required: true
+    secrets:
+      WINDOWS_CERTIFICATE:
+        required: false
+      WINDOWS_CERTIFICATE_PASSWORD:
+        required: false
+    outputs:
+      windows_signed:
+        description: Whether the Windows app and installer passed Authenticode verification
+        value: ${{ jobs.verify.outputs.windows_signed }}
 
 permissions:
   contents: read
@@ -18,6 +27,8 @@ jobs:
   verify:
     runs-on: windows-latest
     timeout-minutes: 30
+    outputs:
+      windows_signed: ${{ steps.signed.outcome == 'success' && 'true' || 'false' }}
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -46,8 +57,25 @@ jobs:
       - name: Test release archive checks and smoke profile isolation
         run: npm run test:package
 
+      - name: Build and sign the Windows editor and NSIS installer
+        id: signed
+        if: >-
+          github.event_name == 'push' && github.ref_type == 'tag' && github.event.created &&
+          !github.event.deleted && inputs.release_tag != '' && inputs.release_tag == github.ref_name &&
+          vars.WINDOWS_SIGNING_ENABLED == 'true'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          WINDOWS_CERTIFICATE_SHA256: ${{ vars.WINDOWS_CERTIFICATE_SHA256 }}
+        run: ./scripts/sign-windows.ps1
+
+      - name: Build the unsigned editor and NSIS installer
+        if: steps.signed.outcome == 'skipped'
+        run: npx --no-install electron-builder --win nsis --x64 --publish never -c.directories.output=release
+
       - name: Verify archive and smoke-test packaged app
-        run: npm run smoke:package
+        run: npm run smoke:packaged-windows
 
       - name: Stage the tested Windows installer
         if: inputs.release_tag != ''

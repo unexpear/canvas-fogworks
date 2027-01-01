@@ -25,7 +25,9 @@ Authors can [protect or collapse a joint](3D-FOUNDATION.md#override-individual-b
 and [switch from animation to physics](3D-FOUNDATION.md#ragdoll-physics).
 Ragdolls can collide with their own limbs and exchange impulses with dynamic actors.
 [Joint limits](3D-FOUNDATION.md#set-limits-for-individual-joints) can restrict
-each limb while motors follow animation.
+each limb while motors follow animation. Characters can
+[blend physics and play a get-up clip](3D-FOUNDATION.md#blend-physics-and-get-back-up)
+before returning to normal playback.
 Publishers can [monitor opt-in startup reports and pause delivery](STANDALONE-PLAYER.md#monitor-and-pause-a-rollout),
 [resume automatically](STANDALONE-PLAYER.md#resume-a-rollout-automatically) or
 [withdraw a release](STANDALONE-PLAYER.md#roll-back-a-release-across-the-fleet).

@@ -22,7 +22,7 @@
      not its readers; API-CONTRACTS carries the reader's surface. -->
 
 
-> 🔒 Frozen contract · schema v100 (app v0.0.5). Includes typed gameplay rules, offline 2D delivery, native mesh playback and opt-in oriented 3D contact resolution.
+> 🔒 Frozen contract · schema v101 (app v0.0.5). Includes typed gameplay rules, offline 2D delivery, native mesh playback and opt-in oriented 3D contact resolution.
 
 The file lifecycle is separate from editor history (`ProjectSession`); runtime event/command execution is shared with the standalone player (`GameplaySession`). Imported skeletal buffers remain transient and derive from confined source files, not document history. [Production workflows](PRODUCTION-WORK.md) records the current limits and measurements.
 
@@ -148,8 +148,11 @@ The motor samples the animated skeleton separately from the physical pose.
 Nearby movers and active rigs that can collide share
 a bounded set of substeps. Self-collision excludes direct joint neighbors.
 The solver reports impacts to gameplay rules after separating the bodies.
-Rendering, collision and checkpoints share the per-actor
-pose. `BoneCollision3D` samples that full rig in the simulation. Static fits
+`RagdollBlend3D` interpolates transforms relative to each enabled parent.
+During simulation the visual weight affects skinning alone. During recovery
+the physical solver yields to the animated boxes. Checkpoints store the
+frozen pose and recovery clock so the renderer and collision sampler
+reconstruct the same frame. `BoneCollision3D` samples that full rig in the simulation. Static fits
 keep their imported shapes. See [collision generation](3D-FOUNDATION.md#generate-collision-for-imported-3d-models).
 
 ### Desktop content delivery

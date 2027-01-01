@@ -253,6 +253,98 @@ test("a streamed powered hinge follows its clip within limits and continues at t
     }
 });
 
+test("a streamed get-up resumes with the same skin, collision boxes and live animation clock", async () => {
+    const scene = level("player", true);
+    // Live animation moves up at one unit per second. The get-up moves right
+    // at two units per second while turning the hand through a quarter turn.
+    scene.doc.nodes.get("player")!.spatial3d!.animation = { clip:1, speed:.5 };
+    scene.doc.nodes.get("lever")!.entity = { rules:[{ event:"interact", other:"player", target:"other",
+        range:10, action:{ kind:"velocity", x:3, y:0 } }] };
+    scene.collider.ragdoll = { ...DEFAULT_RAGDOLL, blendIn:.2, blendWeight:.5, getUp:{ after:.2, blend:.1, clip:0 } };
+    const { player, build } = await streamLevel(scene);
+    const actor = () => player.world!.bodies.get("player")!;
+    const palette = () => player.frame(160,160)!.draws.find(d => d.nodeId === "player")!.skin!.palette;
+    const sample = () => ({ time:player.world!.time, palette:palette(), boxes:actor().boneParts,
+        position:actor().transform.position, state:actor().ragdoll });
+    const advance = (tick: number) => player.advance(tick * 1000 / 60);
+    try {
+        expect(await player.start()).toBe(true);
+        player.checkpoint();
+        for (let tick = 0; tick <= 6; tick++) advance(tick);
+        // Halfway into the fall, the visual physics weight is .25. The solver is independent.
+        expect(palette()[13]).toBeCloseTo(.075);
+        expect(actor().ragdoll!.links![0].matrix[13]).toBeCloseTo(0);
+        for (let tick = 7; tick <= 15; tick++) advance(tick);
+        expect(palette()[13]).toBeCloseTo(.05);
+        for (let tick = 16; tick <= 48; tick++) advance(tick);
+        const midway = sample(), saved = player.saveProgress();
+        expect(midway.state!.recovery!.clip).toBe(0);
+        expect(midway.palette).toHaveLength(32);
+        expect(midway.palette[12]).toBeCloseTo(1);
+        expect(midway.palette[17]).toBeCloseTo(Math.SQRT1_2);
+        const hand = midway.boxes![1].vertices;
+        expect((hand[0][0] + hand[7][0]) / 2).toBeCloseTo(midway.palette[28] + midway.palette[16]);
+        expect((hand[0][1] + hand[7][1]) / 2).toBeCloseTo(midway.palette[29] + midway.palette[17]);
+        await expect(checkSaveCompatibility(build,saved)).resolves.toMatchObject({ compatible:true, version:7 });
+        const remaining = () => Array.from({ length:42 }, (_,i) => { advance(49 + i); return sample(); });
+        const expected = remaining();
+        // Frame 81 crossfades the held final pose into the running clip. Normal LOD resumes at 84.
+        expect(expected[81 - 49].palette[12]).toBeCloseTo(1);
+        expect(expected[81 - 49].palette[13]).toBeCloseTo(.675);
+        expect(expected[84 - 49].palette).toHaveLength(16);
+        expect(expected[84 - 49].state).toEqual({ waiting:true, remaining:0 });
+        expect(palette()[13]).toBeCloseTo(1.5);
+        await player.restart();
+        expect(await player.restoreProgress(saved)).toBe(true);
+        expect(sample()).toEqual(midway);
+        player.resume();
+        advance(48);
+        expect(remaining()).toEqual(expected);
+        player.interact();
+        advance(91);
+        expect(actor().ragdoll!.links![0].velocity[0]).toBeGreaterThan(0);
+    } finally {
+        player.stop();
+    }
+});
+
+test("a face-down get-up preserves the entry blend and rejects mismatched saved recovery data", async () => {
+    const scene = level("player", true);
+    const spatial = scene.doc.nodes.get("player")!.spatial3d!;
+    spatial.transform.rotation = { x:Math.SQRT1_2, y:0, z:0, w:Math.SQRT1_2 };
+    spatial.animation = { clip:1 };
+    scene.collider.ragdoll = { ...DEFAULT_RAGDOLL, gravity:0, blendIn:.2,
+        getUp:{ after:.1, blend:.2, clip:1, faceDownClip:0 } };
+    const { player, build } = await streamLevel(scene);
+    const actor = () => player.world!.bodies.get("player")!;
+    const palette = () => player.frame(160,160)!.draws.find(d => d.nodeId === "player")!.skin!.palette;
+    try {
+        await player.start();
+        for (let i = 0; i <= 12; i++) player.advance(i * 1000 / 60);
+        const saved = player.saveProgress(), before = player.world;
+        expect(actor().ragdoll!.recovery!.clip).toBe(0);
+        const pose = palette(), boxes = actor().boneParts;
+        expect(pose[13]).toBeCloseTo(.05);
+        for (const patch of [{ clip:2 }, { time:2 }, { from:[] }]) {
+            const damaged = JSON.parse(saved);
+            Object.assign(damaged.ragdolls[0].state.recovery,patch);
+            const text = JSON.stringify(damaged);
+            await expect(checkSaveCompatibility(build,text)).resolves.toMatchObject({ compatible:false });
+            await expect(player.restoreProgress(text)).rejects.toThrow(/ragdoll/i);
+            expect(player.world).toBe(before);
+        }
+        expect(await player.restoreProgress(saved)).toBe(true);
+        expect(palette()).toEqual(pose);
+        expect(actor().boneParts).toEqual(boxes);
+        player.resume();
+        for (let i = 0; i <= 36; i++) player.advance(i * 1000 / 60);
+        expect(palette()[12]).toBeCloseTo(1);
+        expect(palette()[13]).toBeCloseTo(0);
+    } finally {
+        player.stop();
+    }
+});
+
 test("a streamed player can push an opted-in ragdoll and resume its motion after loading a save", async () => {
     const scene = level("lever");
     const { collider } = scene;

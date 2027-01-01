@@ -8,7 +8,7 @@ const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
-const { versionFromTag, stamp, filenames, checksums } = require("./release");
+const { versionFromTag, stamp, filenames, checksums, signingPolicy, readManifest } = require("./release");
 
 function temporaryDirectory(t) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fogworks-release-"));
@@ -54,4 +54,54 @@ test("the manifest covers only the five matching, nonempty packages", async t =>
     await assert.rejects(sums(), /Invalid release file/);
     fs.writeFileSync(path.join(dir, "unexpected"), "");
     await assert.rejects(sums(), /exactly five/);
+});
+
+test("the release notes reflect verified platform signatures and reject a silent downgrade", () => {
+    const env = { GITHUB_EVENT_NAME:"push", RELEASE_TAG:"v1.2.3", GITHUB_REPOSITORY:"owner/repo",
+        WINDOWS_SIGNED:"false", LINUX_SIGNED:"false" };
+    const unsigned = signingPolicy(env);
+    assert.equal(unsigned.linux,false);
+    assert.match(unsigned.text,/no Authenticode/);
+    assert.match(unsigned.text,/no detached OpenPGP/);
+    assert.match(unsigned.text,/gh attestation verify FILE --repo owner\/repo --source-ref refs\/tags\/v1.2.3/);
+    for (const platform of ["WINDOWS","LINUX"]) {
+        assert.throws(() => signingPolicy({ ...env,[platform+"_SIGNING_ENABLED"]:"true" }),/status/);
+        assert.throws(() => signingPolicy({ ...env,[platform+"_SIGNED"]:"true" }),/status/);
+        assert.throws(() => signingPolicy({ ...env,[platform+"_SIGNING_ENABLED"]:"typo" }),/status/);
+    }
+    const policy = { ...env, WINDOWS_SIGNING_ENABLED:"true", LINUX_SIGNING_ENABLED:"true" };
+    const manual = signingPolicy({ ...policy,GITHUB_EVENT_NAME:"workflow_dispatch" });
+    assert.equal(manual.linux,false);
+    assert.doesNotMatch(manual.text,/attestation/);
+    const signed = { ...policy, WINDOWS_SIGNED:"true", LINUX_SIGNED:"true" };
+    assert.throws(() => signingPolicy(signed),/fingerprint/);
+    const result = signingPolicy({ ...signed,WINDOWS_CERTIFICATE_SHA256:"a".repeat(64),LINUX_SIGNING_FINGERPRINT:"b".repeat(40) });
+    assert.equal(result.linux,true);
+    assert.match(result.text,/A{64}/);
+    assert.match(result.text,/B{40}/);
+});
+
+test("sealing unsigned tag and manual builds binds exactly the notes and checksums without claiming publisher identities", t => {
+    const { execFileSync } = require("node:child_process");
+    const dir = temporaryDirectory(t);
+    fs.mkdirSync(path.join(dir,"build"));
+    fs.copyFileSync(path.join(__dirname,"../build/release-notes.md"),path.join(dir,"build/release-notes.md"));
+    const assets = path.join(dir,"release","artifacts"), folder = path.join(dir,"release","manifest");
+    fs.mkdirSync(assets,{ recursive:true });
+    for (const name of filenames("1.2.3")) fs.writeFileSync(path.join(assets,name),name);
+    for (const event of ["push","workflow_dispatch"]) {
+        const env = { ...process.env, GITHUB_EVENT_NAME:event, RELEASE_TAG:"v1.2.3",
+            GITHUB_REPOSITORY:"owner/repo", GITHUB_OUTPUT:path.join(dir,event),
+            WINDOWS_SIGNING_ENABLED:"", LINUX_SIGNING_ENABLED:"", WINDOWS_SIGNED:"false", LINUX_SIGNED:"false" };
+        for (const command of ["verify","seal"]) {
+            execFileSync(process.execPath,[path.join(__dirname,"release.js"),command],{ cwd:dir,env });
+        }
+        const manifest = readManifest(folder,"1.2.3",false);
+        assert.equal(fs.readFileSync(env.GITHUB_OUTPUT,"utf8"),"version=1.2.3\ndigest=" + manifest.digest + "\n");
+        const notes = manifest.files.get("NOTES.md").toString();
+        assert.equal(notes.includes("gh attestation verify"),event === "push");
+        assert.match(notes,/no Authenticode signature/);
+        assert.match(notes,/no detached OpenPGP/);
+        assert.doesNotMatch(notes,/@SIGNING@|@VERSION@|Local verification/);
+    }
 });

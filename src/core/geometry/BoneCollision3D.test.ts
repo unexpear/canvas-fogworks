@@ -3,8 +3,9 @@
  * @description Bone-local fitting, sampled collision, authored limits, spawning and save projection.
  */
 import { mergePrefabNode } from "../document/PrefabInstances";
+import { SetSpatial3DAction } from "../actions/SetSpatial3DAction";
 import { deserializeDocument, serializeDocument } from "../document/Serializer";
-import { SPATIAL_3D_VALUE_MAX, spatial3DError } from "../document/Spatial3D";
+import { animationImportError, SPATIAL_3D_VALUE_MAX, spatial3DError } from "../document/Spatial3D";
 import { animatedTriangle } from "../examples/AnimatedTriangle";
 import { nodeMatrix } from "../import/Gltf";
 import { interact3D } from "../runtime/Gameplay3D";
@@ -223,6 +224,52 @@ test("joint labels skip disabled ancestors and stop on broken replacement hierar
     expect(nearestEnabledJoint(2,motion,new Set([2]))).toBeNull();
     motion.parents[2] = 2;
     expect(nearestEnabledJoint(2,motion,new Set([2]))).toBeNull();
+});
+
+test("ragdoll blending and get-up clips are independent of normal playback and copied by value", () => {
+    const { doc, spatial } = level(), collider = spatial.collider as BoneCollider3D;
+    delete spatial.animation;
+    for (const extra of [
+        { blendIn:0, blendWeight:1, getUp:{ after:0, blend:0 } },
+        { blendIn:60, blendWeight:0, getUp:{ after:3600, blend:60, clip:0, faceDownClip:255 } }
+    ]) {
+        collider.ragdoll = { ...DEFAULT_RAGDOLL, ...extra };
+        expect(deserializeDocument(serializeDocument(doc)).nodes.get("lever")!.spatial3d!.collider).toEqual(collider);
+        const copy = copySpatial3D(spatial).collider as BoneCollider3D;
+        expect(copy).toEqual(collider);
+        expect(copy.ragdoll!.getUp).not.toBe(collider.ragdoll.getUp);
+    }
+    doc.assets3d![0].importSettings = { animations:false };
+    expect(animationImportError(doc, doc.assets3d)).toContain("get-up clip");
+    expect(new SetSpatial3DAction(doc,"lever",spatial).validate()).toBe(false);
+    collider.ragdoll!.getUp = { after:2, blend:.3 };
+    expect(animationImportError(doc, doc.assets3d)).toBeNull();
+    expect(new SetSpatial3DAction(doc,"lever",spatial).validate()).toBe(true);
+});
+
+test("rejects malformed ragdoll transitions, clip indices and face-down clips without a primary", () => {
+    const { doc, spatial } = level();
+    (spatial.collider as BoneCollider3D).ragdoll = { ...DEFAULT_RAGDOLL };
+    const valid = serializeDocument(doc);
+    const check = (patch: object) => {
+        const saved = JSON.parse(valid), actor = saved.document.nodes.lever.spatial3d;
+        Object.assign(actor.collider.ragdoll,patch);
+        expect(spatial3DError(actor)).toMatch(/ragdoll/i);
+        expect(() => deserializeDocument(JSON.stringify(saved))).toThrow(/ragdoll/i);
+    };
+    for (const bad of [null, false, "1", -.01, 61, NaN, Infinity]) {
+        check({ blendIn:bad });
+        check({ blendWeight:bad });
+    }
+    check({ blendWeight:1.01 });
+    const validGetUp = { after:1, blend:.25 };
+    for (const getUp of [null, [], true, {}, {after:1}, {blend:.25}, { ...validGetUp, extra:0 },
+        { ...validGetUp, after:-1 }, { ...validGetUp, after:3601 }, { ...validGetUp, blend:61 },
+        { ...validGetUp, blend:-.01 }, { ...validGetUp, faceDownClip:0 }]) check({ getUp });
+    for (const bad of [null, 256, -1, .5, "2", false]) {
+        check({ getUp:{ ...validGetUp, clip:bad } });
+        check({ getUp:{ ...validGetUp, clip:1, faceDownClip:bad } });
+    }
 });
 
 test("invalid angular controls fail both editor validation and document loading", () => {

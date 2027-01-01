@@ -7,7 +7,7 @@
      The frozen contracts summarised here are unchanged.
      api surface pins exact history retention. Schema and milestone claims are unchanged. -->
 
-> **Frozen contracts · schema v100 (app v0.0.5) · current through project recovery, gameplay rules, offline 2D export and native mesh playback.**
+> **Frozen contracts · schema v101 (app v0.0.5) · current through project recovery, gameplay rules, offline 2D export and native mesh playback.**
 
 Open **Library** beside **Logic** for [asset management and linked prefabs](PRODUCTION-WORK.md#project-library).
 The [scene transfer guide](PRODUCTION-WORK.md#move-a-scene-between-projects) explains how to share a single-root `.vde` between projects.
@@ -24,7 +24,9 @@ and [publish signed patches to update channels](STANDALONE-PLAYER.md#publish-sig
 [set up ragdoll physics and contact responses](3D-FOUNDATION.md#ragdoll-physics).
 [Limit individual joints](3D-FOUNDATION.md#set-limits-for-individual-joints)
 and [drive the character from animation](3D-FOUNDATION.md#follow-animation-with-active-ragdolls).
-For editor builds, see [GitHub release recovery](RELEASING.md#recover-a-failed-release).
+[Blend into physics and play get-up clips](3D-FOUNDATION.md#blend-physics-and-get-back-up).
+For editor builds, see [signing](RELEASING.md#configure-editor-signing)
+and [GitHub release recovery](RELEASING.md#recover-a-failed-release).
 Learn about [rollout monitoring](STANDALONE-PLAYER.md#monitor-and-pause-a-rollout), [staged rollouts](STANDALONE-PLAYER.md#staged-rollouts) and
 [automatic rollback](STANDALONE-PLAYER.md#automatic-rollback).
 Publishers can [schedule retries](STANDALONE-PLAYER.md#resume-a-rollout-automatically)

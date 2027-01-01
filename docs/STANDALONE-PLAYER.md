@@ -769,7 +769,10 @@ a real release certificate and publisher, camera-driven world-partition paging, 
 Asset redistribution and attribution remain the game author's responsibility: an ignored pack
 does not become redistributable just because a project references it.
 
-The editor installer lifecycle is separate from this player package. It still omits personal publisher metadata and signing; see [Installer lifecycle testing](INSTALLER-TESTING.md).
+[Editor release signing](RELEASING.md#configure-editor-signing) is separate from
+game exports. The installed editor generates a new unsigned game launcher.
+It leaves the signed editor file intact and excludes the editor's certificate
+and archive digest from the game. The [installer lifecycle tests](INSTALLER-TESTING.md) use unsigned local builds.
 
 Implementation was checked against [Electron security](https://www.electronjs.org/docs/latest/tutorial/security),
 [request interception](https://www.electronjs.org/docs/latest/api/web-request),

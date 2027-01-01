@@ -217,7 +217,7 @@ function travelSteps(child: Link, velocity: V, gravity: number, dt: number) {
     return steps;
 }
 
-function finish(bodies: ReadonlyMap<string,Body3D>, rig: Rig): Body3D {
+function finish(bodies: ReadonlyMap<string,Body3D>, rig: Rig, dt: number): Body3D {
     const { body, links, boxes, imported, inverse } = rig;
     const root = links.find(b => b.source.parent === null)!;
     const travel = sub(root.p,root.origin);
@@ -237,7 +237,10 @@ function finish(bodies: ReadonlyMap<string,Body3D>, rig: Rig): Body3D {
         if (!part) throw new Error("Invalid ragdoll collision pose.");
         return part;
     });
-    return { ...body, transform:{ ...body.transform, position:xyz(position) }, velocity, boneParts, ragdoll:{ ...body.ragdoll!, links:solved } };
+    const ragdoll = { ...body.ragdoll!, links:solved };
+    const duration = rig.settings.getUp?.after ?? rig.settings.blendIn;
+    if (duration) ragdoll.elapsed = Math.min(duration, (ragdoll.elapsed ?? 0) + dt);
+    return { ...body, transform:{ ...body.transform, position:xyz(position) }, velocity, boneParts, ragdoll };
 }
 
 /** Ordinary dynamic bodies translate in their parent's space. Use world velocity
@@ -562,7 +565,7 @@ export function solveRagdolls3D(bodies: Map<string,Body3D>, actors: RagdollActor
                 integrate(group,dt/steps,guard);
                 for (const pair of group.pairs) if (pair.hit && pair.first!==pair.second) hits.add(pair);
             }
-            const solved = [...group.rigs.map(r=>finish(bodies,r)), ...group.movers.map(m=>translated(bodies,m))];
+            const solved = [...group.rigs.map(r=>finish(bodies,r,dt)), ...group.movers.map(m=>translated(bodies,m))];
             for (const body of solved) bodies.set(body.nodeId,body);
             for (const {first,second} of hits) {
                 contacts.add(JSON.stringify([first,second]));

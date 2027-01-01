@@ -151,10 +151,14 @@ export function meshPlacementActions(doc: ReadonlyDocument, id: string, newId: (
 }
 
 function checkPlayback(node: DeepReadonly<Node>, mesh: MeshAsset3D): void {
-    const { animation, renderable } = node.spatial3d!;
+    const { animation, renderable, collider } = node.spatial3d!;
     const clips = mesh.motion?.clips.length ?? 0;
     if (animation && (animation.clip >= clips || (animation.secondaryClip ?? 0) >= clips)) {
         throw new Error(`The model lacks an animation clip used by ${node.name || node.id}.`);
+    }
+    const recovery = collider?.kind === "bones" && collider.ragdoll?.getUp;
+    if (recovery && recovery.clip !== undefined && (recovery.clip >= clips || (recovery.faceDownClip ?? 0) >= clips)) {
+        throw new Error(`The model lacks a get-up clip used by ${node.name || node.id}.`);
     }
     if ((renderable?.materialAssetIds?.length ?? 0) > (mesh.materials?.length ?? 0)) {
         throw new Error(`The model lacks a material slot used by ${node.name || node.id}.`);

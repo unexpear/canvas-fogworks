@@ -11,6 +11,7 @@ import {sampleGltfPose, type GltfPose} from "../import/GltfMotion";
 import {transformedHull3D} from "./ConvexContact3D";
 import {CollisionShape3D,contact3D} from "./Collision3D";
 import {contactMeshes3D} from "./CompoundContact3D";
+import { getUpPose, startGetUp, type GetUpPose } from "./RagdollBlend3D";
 import { ragdollMatchesRig, ragdollPose3D, startRagdoll3D } from "./Ragdoll3D";
 
 const identity=nodeMatrix({});
@@ -30,14 +31,41 @@ export function poseBoneBodies3D(doc: ReadonlyDocument, bodies: Map<string, Body
         // elapsed is zero and we still need to rebuild the previous frame.
         const simulated = elapsed > 0 && body.ragdoll?.links && body.boneParts;
         const settings = body.collider.ragdoll;
-        if (simulated && !settings?.drive) continue;
+        const getUp = settings?.getUp;
+        const ready = simulated && getUp && (body.ragdoll?.elapsed ?? 0) + 1e-10 >= getUp.after;
+        if (simulated && !ready && !settings?.drive) continue;
         if (!sample) {
             sample = boneSampler3D(clock.time, SPATIAL_3D_VALUE_MAX);
             doc = applyMotionFades(doc, stepMotionFades(doc, clock.motionFades, clock.time), clock.time);
         }
         const spatial = doc.nodes.get(id)?.spatial3d;
         const mesh = spatial?.renderable && clock.collisionMeshes?.get(spatial.renderable.meshAssetId);
-        if (simulated) {
+        const motion = mesh?.motion;
+        let ragdoll = body.ragdoll;
+        let projection: GetUpPose | undefined;
+        const recovering = !!(ready || ragdoll?.recovery);
+        if (recovering && ragdoll && settings && getUp) {
+            const warn = (message: string) => {
+                if (diagnostics && diagnostics.length < 32) diagnostics.push(id + ": " + message);
+            };
+            if (motion && ragdollMatchesRig(ragdoll,body.collider,motion)) {
+                try {
+                    const before = ragdoll.recovery ?? startGetUp(ragdoll,settings,bodyWorldMatrix3D(bodies,body),
+                        motion,clock.time-elapsed,spatial?.animation,warn);
+                    const recovery = { ...before, time:before.time + elapsed };
+                    projection = getUpPose(recovery,getUp,motion,clock.time,spatial?.animation);
+                    ragdoll = projection ? { waiting:false,remaining:0,recovery } : { waiting:true,remaining:settings.delay };
+                } catch (error) {
+                    if (requireRagdollPose) throw error;
+                    warn("Invalid get-up pose. Returning to animation.");
+                    ragdoll = { waiting:true,remaining:settings.delay };
+                }
+            } else {
+                if (requireRagdollPose) throw new Error("Incompatible ragdoll recovery rig.");
+                warn("Get-up needs a matching rig. Returning to animation.");
+                ragdoll = { waiting:true,remaining:settings.delay };
+            }
+        } else if (simulated) {
             // Motors need the full unmodified animation, never the simulated pose
             // fed back through the renderer. Keep physical collision geometry.
             try {
@@ -53,12 +81,11 @@ export function poseBoneBodies3D(doc: ReadonlyDocument, bodies: Map<string, Body
             }
             continue;
         }
-        let ragdoll = body.ragdoll;
         if (settings && !ragdoll) ragdoll = { waiting: !!settings.onVelocity, remaining: settings.delay };
-        const transforms = ragdoll && ragdollPose3D(ragdoll);
+        const transforms = projection?.joints ?? (ragdoll && ragdollPose3D(ragdoll));
         const { parts, fallback, pose } = sample(body.collider, mesh?.motion, spatial?.animation, transforms);
-        if (fallback && ragdoll?.links && requireRagdollPose) throw new Error("Invalid ragdoll collision pose.");
-        if (ragdoll && !ragdoll.links && !ragdoll.waiting) {
+        if (fallback && transforms && requireRagdollPose) throw new Error("Invalid ragdoll collision pose.");
+        if (ragdoll && !ragdoll.links && !ragdoll.recovery && !ragdoll.waiting) {
             const remaining = Math.max(0,ragdoll.remaining - elapsed);
             ragdoll = { waiting:false, remaining:remaining < 1e-10 ? 0 : remaining };
             if (!ragdoll.remaining && !fallback && mesh?.motion && pose) {
@@ -71,7 +98,26 @@ export function poseBoneBodies3D(doc: ReadonlyDocument, bodies: Map<string, Body
         }
         if (fallback && diagnostics && diagnostics.length < 32)
             diagnostics.push(id + ": unavailable bone pose, using saved rest boxes. Check the rig and refit.");
-        bodies.set(id, { ...body, boneParts: parts, ...(ragdoll && { ragdoll }) });
+        const next = { ...body, boneParts:parts, ...(ragdoll && { ragdoll }) };
+        if (projection) next.getUpPose = projection;
+        else delete next.getUpPose;
+        if (ready) next.velocity = { x:0,y:0,z:0 };
+        if (recovering && elapsed > 0 && body.boneParts && !fallback) {
+            // Keep the bottom of the recovering rig at its last support height.
+            // The actor's origin followed the tumbling root, not its feet.
+            const m = bodyWorldMatrix3D(bodies,body);
+            const bottom = (boxes: NonNullable<Body3D["boneParts"]>) => {
+                let y = Infinity;
+                for (const box of boxes) for (const [x,h,z] of box.vertices) y = Math.min(y,m[1]*x+m[5]*h+m[9]*z);
+                return y;
+            };
+            const d = localDisplacement3D(bodies,body,{ x:0,y:bottom(body.boneParts)-bottom(parts),z:0 });
+            const p = body.transform.position;
+            const position = { x:p.x+d.x,y:p.y+d.y,z:p.z+d.z };
+            if (Object.values(position).every(n => Number.isFinite(n) && Math.abs(n)<=SPATIAL_3D_VALUE_MAX))
+                next.transform = { ...body.transform,position };
+        }
+        bodies.set(id,next);
     }
     return targets;
 }

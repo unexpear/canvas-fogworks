@@ -12,6 +12,7 @@ import { convexInnerRadius, type ConvexMesh3D } from "../geometry/ConvexCollider
 import type { BoneMeshes3D } from "../geometry/BoneCollision3D";
 import { contactMeshes3D } from "./CompoundContact3D";
 import { RAGDOLL_POSE, ragdollPose3D, type RagdollState3D } from "./Ragdoll3D";
+import { RAGDOLL_LAYER, ragdollLayer, type GetUpPose } from "./RagdollBlend3D";
 import { solveRagdolls3D, type RagdollActor3D } from "./RagdollSolver3D";
 import { animateWorld3D } from "./AnimationWorld";
 import { bodyContact3D,bodyGeometry3D,localDisplacement3D,worldDisplacement3D,parentMinimumScale3D,poseBoneBodies3D } from "./BodyContact3D";
@@ -23,6 +24,7 @@ export const MAX_STEPS_PER_FRAME_3D = 5;
 export interface Body3D {
     boneParts?: readonly ConvexMesh3D[];
     ragdoll?: RagdollState3D;
+    getUpPose?: GetUpPose;
     parentBodyId?: string | null;
     solidParts?: readonly import("../geometry/Blockout3D").BlockoutPart[];
     nodeId: string;
@@ -421,9 +423,12 @@ export function applyWorld3D(doc: ReadonlyDocument, world: World3DState): Readon
     for (const [id, body] of world.bodies) {
         const node = nodes.get(id);
         if (!node?.spatial3d) continue;
-        const pose = body.ragdoll && ragdollPose3D(body.ragdoll);
+        const state = body.ragdoll;
+        const pose = state?.recovery ? body.getUpPose?.joints : state && ragdollPose3D(state);
+        const layer = state && body.collider?.kind === "bones" && body.collider.ragdoll &&
+            ragdollLayer(state,body.collider.ragdoll,body.getUpPose);
         nodes.set(id, { ...node, spatial3d: { ...node.spatial3d, transform: copyTransform(body.transform),
-            ...(pose && { [RAGDOLL_POSE]: pose }) } });
+            ...(pose && { [RAGDOLL_POSE]: pose }), ...(layer && { [RAGDOLL_LAYER]:layer }) } });
     }
     return { ...doc, nodes };
 }
