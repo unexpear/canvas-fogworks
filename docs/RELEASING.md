@@ -17,6 +17,11 @@ The tag supplies the version. Each build updates the runner’s copies of `packa
 
 In **Actions → Release → Run workflow**, choose the branch and enter the tag you want to simulate. This runs the build and verification jobs without creating a tag or a release. Download the **packages-windows**, **packages-linux** and **manifest** artifacts from the run summary within seven days.
 
+On Windows, run `npm run smoke:package` to build the unsigned installer
+and test the unpacked app. When invoking Electron Builder directly from PowerShell,
+quote `"-c.directories.output=release"` so the output setting reaches the
+builder as one argument.
+
 ## What ships
 
 The Windows job runs full CI, builds the x64 NSIS installer and tests

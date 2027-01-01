@@ -72,7 +72,7 @@ jobs:
 
       - name: Build the unsigned editor and NSIS installer
         if: steps.signed.outcome == 'skipped'
-        run: npx --no-install electron-builder --win nsis --x64 --publish never -c.directories.output=release
+        run: npx --no-install electron-builder --win nsis --x64 --publish never "-c.directories.output=release"
 
       - name: Verify archive and smoke-test packaged app
         run: npm run smoke:packaged-windows
